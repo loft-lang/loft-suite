@@ -1,0 +1,44 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#2691 — `@FR-O-Witness`: a witnessed local's store is released through its witness on
+// every path that does not hand it out.  `x = alt(p) ?? p; x = p; alt(x) ?? x`: the rebind copies
+// `p` into a store of `x`'s own, and the `??` tail answers either `alt`'s fresh record or `x`.
+// The return treated `x` as handed out on every run, so where `alt` answered, `x`'s copy was
+// owned by nobody: one record per such call, both backends.  Its witness now releases it where
+// the value returned is another store.
+//
+// Every value by hand: `alt(S { v })` is `S { v: v + 100, … }` for an odd `v`, else null; `val`
+// reads `v` (or `x` of an `A`).
+//
+// Axes this file MOVES:  the first bind (a `??`, absent); the rebind (present, absent); the tail
+// (a `??` join, bound first, the local alone); both answers of `alt`; backends.
+// Axes it HOLDS FIXED:   a struct-enum local; one parameter.
+//
+// @falsified-at: ebff34f71e — interpret exit 1 -> 0, interpret leaked kt=102 S×2, kt=100 E×1 -> clean, native exit 1 -> 0, native leaked kt=102 S×2, kt=100 E×1 -> clean
+// CHANNEL: the leak check — the copy `x` held was owned by nobody where `alt` answered.
+//   ARMED: `LOFT_LEAK_CHECK=1`, which the suite runner arms for every cell.
+//   HOLDS: every value is right on both trees; only the leak moves.
+
+enum E { A { x: integer }, S { v: integer, inner: E } }
+
+fn alt(a: E) -> E? {
+  match a { S { v } => if v % 2 == 1 { S { v: v + 100, inner: A { x: v + 101 } } } else { null }, _ => null }
+}
+fn val(a: E) -> integer { match a { S { v } => v, A { x } => x } }
+
+fn issue(p: E) -> E { x = alt(p) ?? p; x = p; alt(x) ?? x }
+fn no_first_bind(p: E) -> E { x = p; alt(x) ?? x }
+fn no_rebind(p: E) -> E { x = alt(p) ?? p; alt(x) ?? x }
+fn bound_tail(p: E) -> E { x = alt(p) ?? p; x = p; r = alt(x) ?? x; r }
+fn plain_tail(p: E) -> E { x = alt(p) ?? p; x = p; x }
+
+fn test_a_witnessed_source_of_a_join_return_is_released_where_another_is_answered() {
+  q = S { v: 4, inner: A { x: 5 } };
+  r = S { v: 7, inner: A { x: 8 } };
+  assert(val(issue(q)) == 4 && val(issue(r)) == 107, "issue");
+  assert(val(no_first_bind(q)) == 4 && val(no_first_bind(r)) == 107, "no_first_bind");
+  assert(val(no_rebind(q)) == 4 && val(no_rebind(r)) == 207, "no_rebind");
+  assert(val(bound_tail(q)) == 4 && val(bound_tail(r)) == 107, "bound_tail");
+  assert(val(plain_tail(q)) == 4 && val(plain_tail(r)) == 7, "plain_tail");
+}
