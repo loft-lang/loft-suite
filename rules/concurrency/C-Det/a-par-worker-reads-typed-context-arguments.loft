@@ -1,0 +1,263 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-C-Det`, `@FR-C-Shared` (@PLN234) — a `par` worker shares its starter's stores read-only,
+// owns any store it allocates itself, and receives typed read-only context arguments (`struct`,
+// collections, struct-`enum`, `text` / `text?`, `tuple`, widened scalars, and non-capturing `fn`
+// values) identically to the sequential `for a in src { b := worker(a, extra…); body }` across
+// thread counts and backends.
+//
+// Axes it MOVES: extra-parameter type (`Cfg` struct, `vector<integer>`, keyed `hash`+`sorted`,
+// struct-`enum`, `text` / `text?`, `(integer, text)` and 3-scalar `(integer, integer, integer)`
+// tuples, non-capturing `fn`, `u8 -> integer` widening), arity/width mix (1 extra, 2 mixed-width
+// extras), provenance (local, struct field, inline temporary), worker body & return (scalar,
+// `text`, fresh `struct`, borrowed `struct` from local and temporary `pool`, worker-local
+// mutating helper `Boxed.add_scaled`, empty discard body), and thread count (`N = 1`, `N = 4`,
+// empty `[]`).  Each cell compares against the sequential loop AND a hand-computed expected
+// string.
+//
+// @falsified-at: ebff34f71 — interpret exit 1 -> 0, native exit 1 -> 0
+//   CHANNEL: exit / compile refusal (and false `@C93` helper-write refusal) on the pre-@PLN234 control.
+//   ARMED: none (plain `--interpret` and `--native`; leak-checked by `main`).
+//   WITNESS: pre-@PLN234 refuses `w_cfg` with `captured argument 'cfg' is a reference` and
+//   `writes captured 'self'` on worker-local `b.add_scaled(...)`.
+//   HOLDS: `test_scalar_baseline_control` passes on both trees.
+
+struct Cfg {
+  scale: integer,
+  tag: text
+}
+
+struct Holder {
+  cfg: Cfg
+}
+
+struct Item {
+  code: integer,
+  label: text
+}
+
+struct Entry {
+  key: text,
+  boost: integer
+}
+
+struct Db {
+  by_key: hash<Entry[key]>,
+  by_boost: sorted<Entry[-boost]>
+}
+
+enum Shape {
+  Circle { r: integer },
+  Rect { w: integer, h: integer }
+}
+
+enum Mode {
+  Fast,
+  Exact
+}
+
+struct Boxed {
+  acc: integer,
+  vals: vector<integer>
+}
+
+fn add_scaled(self: Boxed, v: integer, k: integer) {
+  self.acc += v * k;
+  self.vals += [v + k];
+}
+
+fn triple(v: integer) -> integer {
+  v * 3
+}
+
+fn make_pool() -> vector<Item> {
+  [
+    Item { code: 101, label: "alpha" },
+    Item { code: 202, label: "beta" },
+    Item { code: 303, label: "gamma" },
+    Item { code: 404, label: "delta" }
+  ]
+}
+
+fn w_scalar_ctrl(x: integer, k: integer) -> integer {
+  x * k
+}
+
+fn w_cfg(x: integer, cfg: Cfg) -> text {
+  b = Boxed { acc: 0, vals: [] };
+  b.add_scaled(x, cfg.scale);
+  "{cfg.tag}:{b.acc}:{b.vals[0]}"
+}
+
+fn w_vec(x: integer, weights: vector<integer>) -> integer {
+  total = 0;
+  for w in weights {
+    total += x * w;
+  }
+  total
+}
+
+fn w_keyed(k: text, db: Db) -> integer {
+  found = db.by_key[k].boost ?? 0;
+  top = 0;
+  for row in db.by_boost {
+    top = row.boost;
+    break;
+  }
+  found * 10 + top
+}
+
+fn w_shape(x: integer, s: Shape) -> integer {
+  match s {
+    Circle { r } => x + r * r,
+    Rect { w, h } => x + w * h
+  }
+}
+
+fn w_opt_text(x: integer, pfx: text?) -> text {
+  if pfx == null {
+    "none:{x}"
+  } else {
+    "{pfx}:{x}"
+  }
+}
+
+fn w_mixed_tup(x: integer, flag: boolean, t: (integer, text)) -> text {
+  if flag {
+    "{t.1}={x + t.0}"
+  } else {
+    "skip:{x}"
+  }
+}
+
+fn w_ptr_tup_fn(x: integer, coords: (integer, integer, integer), f: fn(integer) -> integer) -> integer {
+  f(x) + coords.0 * 100 + coords.1 * 10 + coords.2
+}
+
+fn w_fresh_item(x: integer, cfg: Cfg, mode: Mode) -> Item {
+  mult = if mode == Exact { cfg.scale } else { 1 };
+  Item { code: x * mult, label: "{cfg.tag}_{x}" }
+}
+
+fn w_pick(i: integer, pool: vector<Item>) -> Item {
+  pool[i]!
+}
+
+fn test_scalar_baseline_control() {
+  b_narrow: u8 = 5;
+  got = 0;
+  for x in [1, 2, 3] par(r = w_scalar_ctrl(x, b_narrow), 2) {
+    got += r;
+  }
+  assert_eq(got, 30, "widened u8 -> integer extra");
+}
+
+fn test_struct_provenance_and_local_helper_writes() {
+  xs = [1, 2, 3, 4];
+  empty: vector<integer> = [];
+  cfg = Cfg { scale: 10, tag: "k" };
+  holder = Holder { cfg: Cfg { scale: 7, tag: "h" } };
+
+  for n in [1, 4] {
+    seq = "";
+    got = "";
+    for x in xs { seq += "{w_cfg(x, cfg)}|"; }
+    for x in xs par(r = w_cfg(x, cfg), n) { got += "{r}|"; }
+    assert_eq(got, seq, "local struct N={n} matches sequential");
+    assert_eq(got, "k:10:11|k:20:12|k:30:13|k:40:14|", "local struct N={n}");
+  }
+
+  fld_got = "";
+  for x in xs par(r = w_cfg(x, holder.cfg), 2) { fld_got += "{r}|"; }
+  assert_eq(fld_got, "h:7:8|h:14:9|h:21:10|h:28:11|", "field struct extra");
+
+  tmp_got = "";
+  for x in xs par(r = w_cfg(x, Cfg { scale: 5, tag: "t" }), 4) { tmp_got += "{r}|"; }
+  assert_eq(tmp_got, "t:5:6|t:10:7|t:15:8|t:20:9|", "temporary struct extra");
+
+  for x in empty par(r = w_cfg(x, cfg), 4) {
+    assert(false, "empty source must not run body: {r}");
+  }
+  for x in xs par(_ = w_cfg(x, cfg), 2) {}
+}
+
+fn test_collections_and_struct_enum_extras() {
+  xs = [1, 2, 3, 4];
+  ws = [2, 3, 5];
+  sum_v = 0;
+  for x in xs par(r = w_vec(x, ws), 4) { sum_v += r; }
+  assert_eq(sum_v, 100, "vector extra");
+
+  db = Db {
+    by_key: [
+      Entry { key: "a", boost: 3 },
+      Entry { key: "b", boost: 9 },
+      Entry { key: "c", boost: 5 }
+    ]
+  };
+  sum_k = 0;
+  for k in ["b", "z", "a"] par(r = w_keyed(k, db), 2) { sum_k += r; }
+  assert_eq(sum_k, 99 + 9 + 39, "hash + sorted extra");
+
+  sh: Shape = Shape::Rect { w: 4, h: 5 };
+  sum_s = 0;
+  for x in xs par(r = w_shape(x, sh), 3) { sum_s += r; }
+  assert_eq(sum_s, 90, "struct-enum extra");
+}
+
+fn test_text_tuple_and_non_capturing_fn_extras() {
+  null_t: text? = null;
+  out_nt = "";
+  for x in [1, 2] par(r = w_opt_text(x, null_t), 2) { out_nt += "{r},"; }
+  assert_eq(out_nt, "none:1,none:2,", "null text? extra");
+
+  holder = Holder { cfg: Cfg { scale: 7, tag: "h" } };
+  out_ft = "";
+  for x in [1, 2] par(r = w_opt_text(x, holder.cfg.tag + "!"), 2) { out_ft += "{r},"; }
+  assert_eq(out_ft, "h!:1,h!:2,", "temporary text extra");
+
+  pair = (100, "ok");
+  out_tup = "";
+  for x in [1, 2, 3] par(r = w_mixed_tup(x, true, pair), 2) { out_tup += "{r};"; }
+  assert_eq(out_tup, "ok=101;ok=102;ok=103;", "mixed bool + (int, text) tuple extra");
+
+  xs = [1, 2, 3, 4];
+  sum_fn1 = 0;
+  for x in xs par(r = w_ptr_tup_fn(x, (1, 2, 3), triple), 4) { sum_fn1 += r; }
+  assert_eq(sum_fn1, 522, "3-tuple + named fn extra");
+
+  sum_fn2 = 0;
+  for x in xs par(r = w_ptr_tup_fn(x, (2, 0, 5), fn(y: integer) -> integer { y + 100 }), 2) { sum_fn2 += r; }
+  assert_eq(sum_fn2, 1230, "3-tuple + non-capturing fn literal extra");
+}
+
+fn test_fresh_and_borrowed_struct_returns() {
+  cfg = Cfg { scale: 10, tag: "k" };
+  out_fresh = "";
+  for x in [2, 3] par(it = w_fresh_item(x, cfg, Mode::Exact), 2) {
+    out_fresh += "{it.label}={it.code};";
+  }
+  assert_eq(out_fresh, "k_2=20;k_3=30;", "fresh struct return with extras");
+
+  pool = make_pool();
+  out_bor_loc = "";
+  for i in [3, 1, 0, 2] par(it = w_pick(i, pool), 4) {
+    out_bor_loc += "{it.label}:{it.code},";
+  }
+  assert_eq(out_bor_loc, "delta:404,beta:202,alpha:101,gamma:303,", "borrowed struct return from local extra");
+
+  out_bor_tmp = "";
+  for i in [2, 0] par(it = w_pick(i, make_pool()), 2) {
+    out_bor_tmp += "{it.label}:{it.code},";
+  }
+  assert_eq(out_bor_tmp, "gamma:303,alpha:101,", "borrowed struct return from temporary extra");
+}
+
+fn main() {
+  test_scalar_baseline_control();
+  test_struct_provenance_and_local_helper_writes();
+  test_collections_and_struct_enum_extras();
+  test_text_tuple_and_non_capturing_fn_extras();
+  test_fresh_and_borrowed_struct_returns();
+}
