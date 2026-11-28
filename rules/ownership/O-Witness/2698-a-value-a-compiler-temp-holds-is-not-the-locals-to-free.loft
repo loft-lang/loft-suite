@@ -1,0 +1,59 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// The rule this cell guards: `@FR-O-Witness`, with `@FR-O-Owner`.
+// @catches: LOFT_NO_TEMP_HELD_VIEW — the switch records a local bound from a value every store of which a compiler temp holds as owning it, so a later bind of a view frees that store and the temp frees it again at exit: the double free this program checks.
+// @ARMED: LOFT_STRICT_STORES=1
+//
+// A VALUE A COMPILER TEMP HOLDS IS NOT THE LOCAL'S TO FREE.  `x = alt(x) ?? P { v: 7 }` answers
+// the `??` subject temp's store or the default literal's work-ref: each of those temps releases
+// its store (`(O-Witness)`: a store a compiler temp holds is a view), so `x` only views it.  The
+// scope pass recorded the bind as OWNED, because the value mints on both arms; a later bind of a
+// VIEW (`x = alt(p) ?? p`) then freed the store `x` displaced as its own, and the temp freed it
+// again at exit (loft#2698, both backends).  The bind is now recorded as a view.
+//
+// Axes this file MOVES:  the bind after the temp-held one (`alt(p) ?? p`, `p`, `alt(x) ?? x`);
+//                        what the temp-held bind is (`?? <literal>`, `?? x`); a read of `x`
+//                        between; how often the function is called.
+// Axes it HOLDS FIXED:   the first bind is a view of `p` through `??`; one record type.
+//
+// Values by hand: alt(a) is P{a.v + 100} for an odd a.v, else null.
+//
+//   CHANNEL: the freed-twice refusal (always on `--native`, under `LOFT_STRICT_STORES=1` on the
+//   interpreter); the values hold.
+//   ARMED: LOFT_LEAK_CHECK=1 (the suite runner) and LOFT_STRICT_STORES=1 (`@ARMED`).
+struct P2698 { v: integer }
+
+fn alt2698(a: P2698) -> P2698? { if a.v % 2 == 1 { P2698 { v: a.v + 100 } } else { null } }
+fn mk2698(n: integer) -> P2698 { P2698 { v: n } }
+
+fn three(p: P2698) -> P2698 { x = alt2698(p) ?? p; x = alt2698(x) ?? P2698 { v: 7 }; x = alt2698(p) ?? p; x }
+fn then_p(p: P2698) -> P2698 { x = mk2698(1); x = alt2698(p) ?? P2698 { v: 8 }; x = p; x }
+fn read_between(p: P2698) -> integer { x = alt2698(p) ?? P2698 { v: 8 }; s = x.v; x = alt2698(p) ?? p; s + x.v }
+
+fn test_the_later_view() {
+  a = three(P2698 { v: 4 });
+  b = three(P2698 { v: 7 });
+  assert(a.v == 4 && b.v == 107, "three {a.v} {b.v}");
+  c = then_p(P2698 { v: 4 });
+  d = then_p(P2698 { v: 7 });
+  assert(c.v == 4 && d.v == 7, "p {c.v} {d.v}");
+  e = read_between(P2698 { v: 4 });
+  f = read_between(P2698 { v: 7 });
+  // 8 + 4; 107 + 107
+  assert(e == 12 && f == 214, "between {e} {f}");
+}
+
+fn test_many_calls() {
+  t = 0;
+  for i in 0..50 { r = three(P2698 { v: i }); t += r.v; }
+  // an even i answers i, an odd one i + 100: 1225 + 25 * 100
+  assert(t == 3725, "calls {t}");
+}
+
+fn self_coalesce(p: P2698) -> P2698 { x = alt2698(p) ?? p; x = alt2698(x) ?? x; x = alt2698(p) ?? p; x }
+
+fn test_the_controls() {
+  a = self_coalesce(P2698 { v: 4 });
+  b = self_coalesce(P2698 { v: 7 });
+  assert(a.v == 4 && b.v == 107, "self {a.v} {b.v}");
+}
