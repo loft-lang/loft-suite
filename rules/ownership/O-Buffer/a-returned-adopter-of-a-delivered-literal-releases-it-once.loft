@@ -1,0 +1,120 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// The rule this cell guards: `@FR-O-Buffer`, with `@FR-H-FreeTwice` and `@FR-O-Owner`.
+// @catches: LOFT_NO_RETURNED_ADOPTER_DISARM — the switch keeps the literal buffer's exit free guarded against an adopter the exit RETURNS, so the adopter's rebind and the buffer both release the literal's store: the double free this program checks.
+// @ARMED: LOFT_STRICT_STORES=1
+//
+// A RETURNED ADOPTER OF A DELIVERED LITERAL RELEASES IT ONCE.  `x = id(P { … })` adopts the
+// literal's store (`id` hands its parameter back on every path, loft#2674), so the literal's
+// buffer and `x` name one store.  An owning `x` assigned again releases that store on every
+// path — its rebind's displaced free where it moved on, its own release where it did not — so
+// the buffer takes no exit free (`@FR-H-FreeTwice`).  Where the tail is a join that may answer
+// `x` (`alt(x) ?? x`), `x` is a RETURN SOURCE: its release is the return's (handed out, or
+// freed by identity against the value returned), so the sweep saw no free of it and kept the
+// buffer's free, guarded against `x`.  After `x = mk(…)` the guard read "distinct" and freed
+// the literal's store the rebind had already released.  The C backend double-freed every
+// time; the interpreter frees the displaced store before the call, the next mint reused its
+// number and the guard declined by luck — except where the rebind's callee mints after its
+// own argument (`w(mk(…))`), which double-freed there too.
+//
+// Axes this file MOVES:  the rebind (a fresh call, a delivered literal, `w` over a fresh call,
+//                        on one path only, in a loop, twice); the record (plain, struct-enum,
+//                        one with a vector field); how often the function is called (2, 50).
+// Axes it HOLDS FIXED:   the first bind is `id(<literal>)`.
+//
+// The controls were already right: a single bind, an early `return x` ahead of the rebind, a
+// tail branch answering `x`, a copy of `x` read after the rebind.
+//
+// Values by hand: id(a) is a; mk(n) is P{n}; w(a) is P{a.v + 100} for an odd a.v, else a;
+// alt(a) is P{a.v + 100} for an odd a.v, else null.
+//
+//   CHANNEL: the freed-twice refusal (always on `--native`, under `LOFT_STRICT_STORES=1` on the
+//   interpreter); the values hold.
+//   ARMED: LOFT_LEAK_CHECK=1 (the suite runner) and LOFT_STRICT_STORES=1 (`@ARMED`).
+struct Pra { v: integer }
+struct Rra { v: integer, xs: vector<integer> }
+enum Era { A { x: integer }, S { v: integer, inner: Era } }
+
+fn idra(a: Pra) -> Pra { a }
+fn mkra(n: integer) -> Pra { Pra { v: n } }
+fn wra(a: Pra) -> Pra { if a.v % 2 == 1 { return Pra { v: a.v + 100 }; } a }
+fn altra(a: Pra) -> Pra? { if a.v % 2 == 1 { Pra { v: a.v + 100 } } else { null } }
+fn idrra(a: Rra) -> Rra { a }
+fn mkrra(n: integer) -> Rra { Rra { v: n, xs: [n, n + 1] } }
+fn altrra(a: Rra) -> Rra? { if a.v % 2 == 1 { Rra { v: a.v + 100, xs: [a.v] } } else { null } }
+fn idera(a: Era) -> Era { a }
+fn mkera(n: integer) -> Era { S { v: n, inner: A { x: n + 1 } } }
+fn altera(a: Era) -> Era? { match a { S { v } => if v % 2 == 1 { S { v: v + 100, inner: A { x: v + 101 } } } else { null }, _ => null } }
+fn vera(a: Era) -> integer { match a { S { v } => v, A { x } => x } }
+
+fn then_mk(n: integer) -> Pra { x = idra(Pra { v: n }); x = mkra(n + 2); altra(x) ?? x }
+fn then_lit(n: integer) -> Pra { x = idra(Pra { v: n }); x = idra(Pra { v: n + 2 }); altra(x) ?? x }
+fn then_w(n: integer) -> Pra { x = idra(Pra { v: n }); x = wra(mkra(n + 2)); altra(x) ?? x }
+fn then_r(n: integer) -> Rra { x = idrra(Rra { v: n, xs: [1, 2, 3] }); x = mkrra(n + 2); altrra(x) ?? x }
+fn then_e(n: integer) -> Era { x = idera(S { v: n, inner: A { x: n + 1 } }); x = mkera(n + 2); altera(x) ?? x }
+
+fn test_the_rebind() {
+  a = then_mk(32);
+  b = then_mk(33);
+  assert(a.v == 34 && b.v == 135, "mk {a.v} {b.v}");
+  c = then_lit(32);
+  d = then_lit(33);
+  assert(c.v == 34 && d.v == 135, "lit {c.v} {d.v}");
+  // w(P{34}) is P{34}; w(P{35}) is P{135}, which alt makes P{235}.
+  e = then_w(32);
+  f = then_w(33);
+  assert(e.v == 34 && f.v == 235, "w {e.v} {f.v}");
+}
+
+fn test_the_record() {
+  a = then_r(32);
+  b = then_r(33);
+  assert(a.v == 34 && len(a.xs) == 2 && a.xs[1] == 35, "r {a.v}");
+  assert(b.v == 135 && len(b.xs) == 1 && b.xs[0] == 35, "r {b.v}");
+  c = then_e(32);
+  d = then_e(33);
+  assert(vera(c) == 34 && vera(d) == 135, "e {vera(c)} {vera(d)}");
+}
+
+fn on_one_path(n: integer) -> Pra { x = idra(Pra { v: n }); if n > 40 { x = mkra(n + 2); } altra(x) ?? x }
+fn in_a_loop(n: integer) -> Pra { x = idra(Pra { v: n }); for i in 0..3 { x = mkra(n + i); } altra(x) ?? x }
+fn twice(n: integer) -> Pra { x = idra(Pra { v: n }); x = idra(Pra { v: n + 1 }); x = mkra(n + 2); altra(x) ?? x }
+
+fn test_where_the_rebind_runs() {
+  a = on_one_path(32);
+  b = on_one_path(33);
+  c = on_one_path(41);
+  d = on_one_path(42);
+  assert(a.v == 32 && b.v == 133 && c.v == 143 && d.v == 44, "path {a.v} {b.v} {c.v} {d.v}");
+  e = in_a_loop(32);
+  f = in_a_loop(33);
+  assert(e.v == 34 && f.v == 135, "loop {e.v} {f.v}");
+  g = twice(32);
+  h = twice(33);
+  assert(g.v == 34 && h.v == 135, "twice {g.v} {h.v}");
+  // (i + 2) for an even i + 2, i + 102 for an odd one, over 0..50: 1325 + 25 * 100.
+  t = 0;
+  for i in 0..50 { r = then_mk(i); t += r.v; }
+  assert(t == 3825, "calls {t}");
+}
+
+fn once_bound(n: integer) -> Pra { x = idra(Pra { v: n }); altra(x) ?? x }
+fn early(n: integer, k: integer) -> Pra { x = idra(Pra { v: n }); if k == 0 { return x; } x = mkra(n + 2); altra(x) ?? x }
+fn branch_tail(n: integer, k: integer) -> Pra { x = idra(Pra { v: n }); x = mkra(n + 2); if k == 0 { x } else { mkra(7) } }
+fn copy_read(n: integer) -> Pra { x = idra(Pra { v: n }); y = x; x = mkra(n + 2); y.v += 1; altra(x) ?? y }
+
+fn test_the_controls() {
+  a = once_bound(32);
+  b = once_bound(33);
+  assert(a.v == 32 && b.v == 133, "single {a.v} {b.v}");
+  c = early(32, 0);
+  d = early(32, 1);
+  e = early(33, 1);
+  assert(c.v == 32 && d.v == 34 && e.v == 135, "early {c.v} {d.v} {e.v}");
+  f = branch_tail(32, 0);
+  g = branch_tail(32, 1);
+  assert(f.v == 34 && g.v == 7, "branch {f.v} {g.v}");
+  h = copy_read(32);
+  i = copy_read(33);
+  assert(h.v == 33 && i.v == 135, "copy {h.v} {i.v}");
+}
