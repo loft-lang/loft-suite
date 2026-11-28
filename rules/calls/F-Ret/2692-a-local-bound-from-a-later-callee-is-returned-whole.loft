@@ -1,0 +1,60 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#2692 — `@FR-F-Ret`: a function returning a vector answers the value its return names,
+// owned by the caller.  `x = later(p); return x;`, with `later` declared BELOW: `later` publishes
+// a borrow of its argument, so `x` reads `["p"]`, and the explicit return handed those deps to the
+// promotion ladder as the store to rename — publishing `f` as a borrow of `p`, with no copy into
+// the buffer.  On the run where `later` answered a fresh vector, `f` returned the store of its own
+// work buffer and then freed it: a read after free on both backends.  The explicit return now
+// names the local itself, as the implicit tail does, and the ladder copies it.
+//
+// The nullable spelling reached a second site: a join tail of a local the ladder COPIED (rather
+// than renamed onto the buffer) folded the local's defining call onto it, `x = later(p, x)`, and
+// answered `null`.
+//
+// Every value by hand: `later(a)` is `[a[0] + 100, a[0] + 102]` for an odd first element, else
+// `a`; `pick` answers `[k]` where `k` is not 0.
+//
+// Axes this file MOVES:  the callee declared below and above; `return x;` and the bare tail; a
+//                        mutation after the bind; a field argument; a mid-body return; a nullable
+//                        result (both spellings); a second argument; a direct alias of the
+//                        argument; both answers of `later`; backends.
+// Axes it HOLDS FIXED:   an integer vector; one local.
+//
+// @falsified-at: ebff34f71e — interpret exit 1 -> 0, native exit 1 -> 0
+// CHANNEL: the strict-store check — `f` returned its work buffer and freed it, and the caller read it.
+//   ARMED: `LOFT_STRICT_STORES=1 LOFT_POISON=1`, which the suite runner arms for every cell.
+//   HOLDS: unarmed, the freed store still holds the right values on main.
+
+struct B { v: vector<integer> }
+
+fn below(p: vector<integer>) -> vector<integer> { x = later(p); return x; }
+fn below_tail(p: vector<integer>) -> vector<integer> { x = later(p); x }
+fn mutated(p: vector<integer>) -> vector<integer> { x = later(p); x += [1]; return x; }
+fn field(b: B) -> vector<integer> { x = later(b.v); return x; }
+fn pick(p: vector<integer>, k: integer) -> vector<integer> { x = later(p); if k == 0 { return x; } [k] }
+fn nullable(p: vector<integer>) -> vector<integer>? { x = later(p); return x; }
+fn nullable_tail(p: vector<integer>) -> vector<integer>? { x = later(p); x }
+fn second(p: vector<integer>, q: vector<integer>) -> vector<integer> { x = later(q); return x; }
+fn alias(p: vector<integer>) -> vector<integer> { x = p; return x; }
+fn above(p: vector<integer>) -> vector<integer> { x = earlier(p); return x; }
+
+fn earlier(a: vector<integer>) -> vector<integer> { if a[0] % 2 == 1 { return [a[0] + 100, a[0] + 102]; } a }
+fn later(a: vector<integer>) -> vector<integer> { if a[0] % 2 == 1 { return [a[0] + 100, a[0] + 102]; } a }
+
+fn test_a_local_bound_from_a_later_callee_is_returned_whole() {
+  e = [4, 6];
+  o = [7, 9];
+  assert("{below(e)} {below(o)}" == "[4,6] [107,109]", "below");
+  assert("{below_tail(e)} {below_tail(o)}" == "[4,6] [107,109]", "below_tail");
+  assert("{mutated(e)} {mutated(o)}" == "[4,6,1] [107,109,1]", "mutated");
+  assert("{field(B { v: [4, 6] })} {field(B { v: [7, 9] })}" == "[4,6] [107,109]", "field");
+  assert("{pick(e, 0)} {pick(o, 0)} {pick(o, 3)}" == "[4,6] [107,109] [3]", "pick");
+  assert("{nullable(e)} {nullable(o)}" == "[4,6] [107,109]", "nullable");
+  assert("{nullable_tail(e)} {nullable_tail(o)}" == "[4,6] [107,109]", "nullable_tail");
+  assert("{second(o, e)} {second(e, o)}" == "[4,6] [107,109]", "second");
+  assert("{alias(e)} {alias(o)}" == "[4,6] [7,9]", "alias");
+  assert("{above(e)} {above(o)}" == "[4,6] [107,109]", "above");
+  assert("{e} {o}" == "[4,6] [7,9]", "the caller's vectors");
+}
