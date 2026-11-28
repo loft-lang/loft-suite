@@ -1,0 +1,128 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// The rule this cell guards: `@FR-O-Buffer`, with `@FR-B-Scope`.
+// @catches: LOFT_NO_MOVE_PER_BINDING — the switch counts the binds of a name rather than of its first binding, so a loop literal's store moves into the loop's binding, which the later bind typed as a view and which frees nothing: every pass's record leaks, which this program reads.
+//
+// A LATER BINDING OF THE NAME DOES NOT MOVE A LOOP LITERAL.  `for … { x = P { … }; }  x = id(p);` —
+// the loop body's `x` is one binding, ended with the loop (`(B-Scope)`), and the `x` after the
+// loop a second.  The name is bound twice, every bind owning, so loft#2594's move hands the
+// literal's store to the loop's binding and resets the buffer behind it.  But the second
+// binding, from a call that may hand its parameter back, types the NAME as viewing `p`, and
+// the loop's binding carries that type: a view frees nothing, so each pass's record leaked
+// (loft#2688).  The move now counts the binds of the local's first binding: a bind after that
+// binding ended is another binding, so the loop's literal is bound once and keeps the pairing,
+// and the buffer rebuilds its one record in place each pass and frees it at exit.
+//
+// Axes this file MOVES:  the later bind (a callee handing its parameter back always, or on
+//                        some runs); what the loop body does with its local (nothing, reads
+//                        it, rebinds it, returns it); the pass count; the record (plain,
+//                        struct-enum).
+// Axes it HOLDS FIXED:   the loop body's first bind is a record literal.
+//
+// The controls were already right: a fresh call or a literal after the loop, and a different
+// name after it.
+//
+// Values by hand: id(a) is a; w(a) is P{a.v + 100} for an odd a.v, else a.
+//
+// @falsified-by: tests/falsified/2688-a-later-binding-of-the-name-does-not-move-a-loop-literal.patch — interpret leaked kt=101 P×212 -> clean, native leaked kt=101 P×212 -> clean
+//   CHANNEL: the leak on both backends (`LOFT_LEAK_CHECK=1` per test, which the runner sets).
+//   ARMED: LOFT_LEAK_CHECK=1, which the runner sets.
+//   HOLDS: the controls answer alike on both trees.
+struct P { v: integer }
+enum E { A { v: integer }, B { v: integer } }
+
+fn id(a: P) -> P { a }
+fn mk(n: integer) -> P { P { v: n } }
+fn w(a: P) -> P { if a.v % 2 == 1 { return P { v: a.v + 100 }; } a }
+fn ide(a: E) -> E { a }
+
+fn then_id(p: P) -> P {
+  for i in 0..3 { x = P { v: i + 20 }; }
+  x = id(p);
+  x
+}
+
+fn then_w_reading(p: P) -> P {
+  s = 0;
+  for i in 0..3 { x = P { v: i + 20 }; s += x.v; }
+  x = w(p);
+  x.v += s;
+  x
+}
+
+fn test_the_later_bind() {
+  q = P { v: 4 };
+  a = then_id(q);
+  b = then_w_reading(P { v: 4 });
+  c = then_w_reading(P { v: 7 });
+  // 20 + 21 + 22 = 63
+  assert(a.v == 4 && q.v == 4, "id {a.v}");
+  assert(b.v == 4 + 63 && c.v == 107 + 63, "w {b.v} {c.v}");
+}
+
+fn many(p: P) -> P {
+  s = 0;
+  for i in 0..200 { x = P { v: i }; s += x.v; }
+  x = w(p);
+  x.v += s;
+  x
+}
+
+fn returned_early(p: P) -> P {
+  for i in 0..3 {
+    x = P { v: i + 20 };
+    if i == 2 { return x; }
+  }
+  x = id(p);
+  x
+}
+
+fn rebound_in_the_body(p: P) -> P {
+  s = 0;
+  for i in 0..3 {
+    x = P { v: i + 20 };
+    if i == 1 { x = w(x); }
+    s += x.v;
+  }
+  x = id(p);
+  x.v += s;
+  x
+}
+
+fn test_what_the_loop_does() {
+  // 0 + 1 + … + 199 = 19900
+  a = many(P { v: 7 });
+  assert(a.v == 107 + 19900, "many {a.v}");
+  b = returned_early(P { v: 4 });
+  assert(b.v == 22, "early {b.v}");
+  // 20 + w(21) = 121 + 22
+  c = rebound_in_the_body(P { v: 4 });
+  assert(c.v == 4 + 20 + 121 + 22, "rebound {c.v}");
+}
+
+fn enum_then_id(p: E) -> integer {
+  s = 0;
+  for i in 0..3 { x = A { v: i + 20 }; s += x.v; }
+  x = ide(p);
+  s + x.v
+}
+
+fn test_a_struct_enum() {
+  assert(enum_then_id(B { v: 4 }) == 67, "enum {enum_then_id(B { v: 4 })}");
+}
+
+fn test_the_controls() {
+  s = 0;
+  for i in 0..3 { x = P { v: i + 20 }; s += x.v; }
+  x = mk(9);
+  for i in 0..3 { y = P { v: i + 20 }; s += y.v; }
+  z = id(P { v: 1 });
+  assert(s == 126 && x.v == 9 && z.v == 1, "controls {s} {x.v} {z.v}");
+}
+
+fn main() {
+  test_the_later_bind();
+  test_what_the_loop_does();
+  test_a_struct_enum();
+  test_the_controls();
+}

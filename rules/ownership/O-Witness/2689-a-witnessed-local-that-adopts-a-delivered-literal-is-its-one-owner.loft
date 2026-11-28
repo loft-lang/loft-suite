@@ -1,0 +1,160 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// The rule this cell guards: `@FR-O-Witness`, with `@FR-O-Move`.
+// @catches: LOFT_NO_WITNESS_DELIVERED_MOVE — the switch leaves the literal's buffer its exit free while the owner witness has taken the store the call delivered, so both release it, which this program reads.
+//
+// A WITNESSED LOCAL THAT ADOPTS A DELIVERED LITERAL IS ITS ONE OWNER.  `x = id(P { … })`, where
+// `id` hands its parameter back, binds `x` to the literal's own store (loft#2674).  A `??` rebind
+// of the same local (`x = alt(x) ?? x`) makes its ownership MIXED, so an owner witness releases
+// every store it holds and `x` frees nothing itself.  The witness took the literal's store at the
+// bind, and the literal's buffer kept its own exit free beside it: the store was freed twice, on
+// both backends, in either order of the two binds (loft#2689).  The bind now moves the store: the
+// buffer is reset to null behind it, as loft#2594's move does for an owning local.
+//
+// Axes this file MOVES:  the order (the delivered bind first, or after a `??` bind); what the
+//                        `??` answers (the local, a literal); where the delivered bind runs
+//                        (the body, a loop, a branch arm); the record (plain, a struct-enum);
+//                        what reads the local afterwards (the tail, a field write, a copy).
+// Axes it HOLDS FIXED:   the callee hands its parameter back on every run.
+//
+// The controls were already right: the literal bound directly, a fresh call, and the callee
+// handed a named local.
+//
+// Values by hand: id(a) is a; alt(a) is P{a.v + 100} for an odd a.v, else null.
+//
+// @falsified-by: tests/falsified/2689-a-witnessed-local-that-adopts-a-delivered-literal-is-its-one-owner.patch — interpret exit 1 -> 0, native exit 1 -> 0
+//   CHANNEL: a double free on both backends (`LOFT_STRICT_STORES`, which the runner sets), and
+//   the leak checks for a store the move might strand.
+//   ARMED: LOFT_STRICT_STORES=1, LOFT_LEAK_CHECK=1, which the runner sets.
+//   HOLDS: the controls answer alike on both trees.
+struct P { v: integer }
+enum E { A { v: integer }, B { v: integer } }
+
+fn id(a: P) -> P { a }
+fn mk(n: integer) -> P { P { v: n } }
+fn alt(a: P) -> P? { if a.v % 2 == 1 { P { v: a.v + 100 } } else { null } }
+fn ide(a: E) -> E { a }
+fn alte(a: E) -> E? { if a.v % 2 == 1 { B { v: a.v + 100 } } else { null } }
+
+fn delivered_then_coalesce(n: integer) -> P {
+  x = id(P { v: n });
+  x = alt(x) ?? x;
+  x
+}
+
+fn delivered_then_coalesce_literal(n: integer) -> P {
+  x = id(P { v: n });
+  x = alt(x) ?? P { v: 7 };
+  x
+}
+
+fn coalesce_then_delivered(p: P, n: integer) -> P {
+  x = alt(p) ?? p;
+  x = id(P { v: n });
+  x
+}
+
+fn test_the_two_orders() {
+  a = delivered_then_coalesce(32);
+  b = delivered_then_coalesce(33);
+  c = delivered_then_coalesce_literal(32);
+  d = delivered_then_coalesce_literal(33);
+  assert(a.v == 32 && b.v == 133, "delivered then ?? {a.v} {b.v}");
+  assert(c.v == 7 && d.v == 133, "delivered then ?? literal {c.v} {d.v}");
+  e = coalesce_then_delivered(P { v: 4 }, 32);
+  f = coalesce_then_delivered(P { v: 7 }, 33);
+  assert(e.v == 32 && f.v == 33, "?? then delivered {e.v} {f.v}");
+}
+
+fn in_a_loop(n: integer) -> P {
+  x = mk(n);
+  for i in 0..3 {
+    x = id(P { v: n + i });
+    x = alt(x) ?? x;
+  }
+  x
+}
+
+fn many_passes(p: P) -> P {
+  x = alt(p) ?? p;
+  s = 0;
+  for i in 0..50 {
+    x = id(P { v: i });
+    x = alt(x) ?? x;
+    s += x.v;
+  }
+  x.v += s;
+  x
+}
+
+fn in_an_arm(p: P, n: integer) -> P {
+  x = alt(p) ?? p;
+  if n > 32 {
+    x = id(P { v: n });
+  }
+  x
+}
+
+fn test_where_the_bind_runs() {
+  // n + 2 last: 34 stays even; 31 + 2 = 33 is odd and answers 133.
+  a = in_a_loop(32);
+  b = in_a_loop(31);
+  assert(a.v == 34 && b.v == 133, "loop {a.v} {b.v}");
+  // The 50 passes answer 0, 101, 2, 103, … 49 + 100: their sum is 3725, and the last is 149.
+  c = many_passes(P { v: 4 });
+  assert(c.v == 149 + 3725, "passes {c.v}");
+  d = in_an_arm(P { v: 4 }, 33);
+  e = in_an_arm(P { v: 7 }, 32);
+  f = in_an_arm(P { v: 4 }, 40);
+  assert(d.v == 33 && e.v == 107 && f.v == 40, "arm {d.v} {e.v} {f.v}");
+}
+
+fn enum_delivered(n: integer) -> E {
+  x = ide(A { v: n });
+  x = alte(x) ?? x;
+  x
+}
+
+fn enum_after(p: E, n: integer) -> E {
+  x = alte(p) ?? p;
+  x = ide(A { v: n });
+  x
+}
+
+fn test_a_struct_enum() {
+  a = enum_delivered(32);
+  b = enum_delivered(33);
+  c = enum_after(A { v: 7 }, 32);
+  assert(a.v == 32 && b.v == 133 && c.v == 32, "enum {a.v} {b.v} {c.v}");
+}
+
+fn read_after(n: integer) -> integer {
+  x = id(P { v: n });
+  y = x;
+  x = alt(x) ?? x;
+  x.v += y.v;
+  x.v
+}
+
+fn test_what_reads_it_afterwards() {
+  assert(read_after(32) == 64 && read_after(33) == 166, "read after {read_after(32)} {read_after(33)}");
+}
+
+fn test_the_controls() {
+  x = P { v: 33 };
+  x = alt(x) ?? x;
+  y = mk(33);
+  y = alt(y) ?? y;
+  q = P { v: 32 };
+  z = id(q);
+  z = alt(z) ?? z;
+  assert(x.v == 133 && y.v == 133 && z.v == 32 && q.v == 32, "controls {x.v} {y.v} {z.v}");
+}
+
+fn main() {
+  test_the_two_orders();
+  test_where_the_bind_runs();
+  test_a_struct_enum();
+  test_what_reads_it_afterwards();
+  test_the_controls();
+}
