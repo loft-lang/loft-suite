@@ -1,0 +1,90 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// @FR-B-RefType-Return — scalar (`-> &integer`) and text (`-> &text`) place-returning accessors:
+// direct assignment and compound assignment write the place, `&` links it, `&T` arguments link
+// it, and a plain bind `x = f(a)` COPIES (`@FR-B-Copy`), leaving the container untouched.
+//
+// @falsified-at: d63f9a324 — refused at parse (`a return type ... holds a value and cannot be a link`).
+// CHANNEL: assertions + store leak check on both backends (`--interpret` and `--native`).
+// ARMED: no instrument needed (default `--mode both-c` assertion + store-leak check).
+// WITNESS: `first_num` / `label_of` refused at parse before `@PLN232`.
+// HOLDS: every assertion passes and zero stores leak on both backends.
+
+struct Counters { nums: vector<integer>, label: text }
+
+fn bump(x: &integer, d: integer) { x += d; }
+fn shout(s: &text) { s += "!"; }
+
+fn first_num(c: Counters) -> &integer { c.nums[0] }
+fn label_of(c: Counters) -> &text { c.label }
+fn pass_int(x: &integer) -> &integer { x }
+fn pass_text(s: &text) -> &text { s }
+fn head_ref<T>(v: vector<T>) -> &T { v[0] }
+
+fn main() {
+  c = Counters { nums: [10, 20, 30], label: "hi" };
+
+  // Scalar place writes and compound writes
+  first_num(c) = 12;
+  assert_eq(c.nums[0], 12, "direct write to -> &integer");
+  first_num(c) += 8;
+  assert_eq(c.nums[0], 20, "compound write to -> &integer");
+  bump(first_num(c), 5);
+  assert_eq(c.nums[0], 25, "&integer param through -> &integer");
+
+  // Scalar plain bind copies; & link aliases
+  copy_n = first_num(c);
+  copy_n += 100;
+  assert_eq(c.nums[0], 25, "plain bind of -> &integer copies");
+  assert_eq(copy_n, 125, "copied scalar local updated");
+
+  link_n = &first_num(c);
+  link_n += 5;
+  assert_eq(c.nums[0], 30, "& link of -> &integer writes through");
+
+  // Forwarding -> &integer over stack and store places, including chained calls
+  loc_i = 7;
+  pass_int(loc_i) += 3;
+  assert_eq(loc_i, 10, "-> &integer forwarding stack local");
+  pass_int(c.nums[1]) += 4;
+  assert_eq(c.nums[1], 24, "-> &integer forwarding store element");
+  pass_int(first_num(c)) = 33;
+  assert_eq(c.nums[0], 33, "chained -> &integer place write");
+
+  // Text place writes, compound appends, plain copy vs & link, and twinned &text forwarding
+  label_of(c) += " there";
+  assert_eq(c.label, "hi there", "compound append to -> &text");
+  copy_s = label_of(c);
+  copy_s += "?";
+  assert_eq(c.label, "hi there", "plain bind of -> &text copies");
+  assert_eq(copy_s, "hi there?", "copied text local updated");
+
+  link_s = &label_of(c);
+  link_s = "reset";
+  assert_eq(c.label, "reset", "& link of -> &text replaces field");
+  shout(label_of(c));
+  assert_eq(c.label, "reset!", "&text param through -> &text");
+
+  loc = "local";
+  pass_text(loc) += "_ok";
+  shout(pass_text(loc));
+  pass_text(c.label) += "!";
+  assert_eq(loc, "local_ok!", "twinned -> &text over stack variable");
+  assert_eq(c.label, "reset!!", "twinned -> &text over store field");
+
+  // Generic -> &T instantiated at integer and text
+  head_ref(c.nums) += 7;
+  assert_eq(c.nums[0], 40, "generic -> &T at integer");
+  words = ["alpha", "beta"];
+  head_ref(words) += "_1";
+  assert_eq(words[0], "alpha_1", "generic -> &T at text");
+
+  // Function references returning &integer and &text
+  fn_n: fn(Counters) -> &integer = first_num;
+  fn_n(c) += 2;
+  assert_eq(c.nums[0], 42, "fn(Counters) -> &integer write");
+  fn_s: fn(Counters) -> &text = label_of;
+  fn_s(c) = "done";
+  assert_eq(c.label, "done", "fn(Counters) -> &text write");
+}

@@ -1,0 +1,141 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// @FR-B-RefType-Return — a call of a `-> &T` function stands for the returned place in every
+// position a place can stand: writing argument, field write, whole-record write, method chain,
+// plain bind (view for records, materialised on disturbance), `&` link, single-parameter
+// branches, nullable element access, out-of-line field slots, struct-enums, and `&(…)` tuples.
+//
+// @falsified-at: d63f9a324 — refused at parse (`a return type ... holds a value and cannot be a link`).
+// CHANNEL: assertions + store leak check on both backends (`--interpret` and `--native`).
+// ARMED: no instrument needed (default `--mode both-c` assertion + store-leak check).
+// WITNESS: `enemy_at` / `first` refused at parse before `@PLN232`; with `@PLN232` every assertion passes.
+// HOLDS: every assertion passes and zero stores leak on both backends.
+
+struct Enemy { hp: integer }
+struct State {
+  enemies: vector<Enemy>,
+  others: vector<Enemy>,
+  boss: Enemy
+}
+
+struct Tree { key: integer, left: Tree? }
+
+enum Shape {
+  Dot { x: integer },
+  Named { label: text, pts: vector<integer> }
+}
+struct Canvas { shapes: vector<Shape> }
+
+struct Pairs { items: vector<(integer, text)> }
+
+fn hurt(e: Enemy, d: integer) { e.hp -= d; }
+fn replace_enemy(e: &Enemy, hp: integer) { e = Enemy { hp: hp }; }
+fn mk_state() -> State {
+  State {
+    enemies: [Enemy { hp: 100 }, Enemy { hp: 80 }],
+    others: [Enemy { hp: 50 }],
+    boss: Enemy { hp: 200 }
+  }
+}
+
+fn first(s: State) -> &Enemy { s.enemies[0] }
+fn first_m(self: State) -> &Enemy { self.enemies[0] }
+fn first_via(s: State) -> &Enemy { first(s) }
+
+fn target_enemy(s: State, boss_mode: boolean) -> &Enemy {
+  if boss_mode {
+    return s.boss;
+  }
+  s.enemies[0]
+}
+
+fn at_enemy(s: State, i: integer) -> &Enemy? { s.enemies[i] }
+
+fn left_slot(t: Tree) -> &Tree? { t.left }
+
+fn first_shape(c: Canvas) -> &Shape { c.shapes[0] }
+
+fn first_pair(p: Pairs) -> &(integer, text) { p.items[0] }
+
+fn main() {
+  // Control + 1: writing callee, field write, method chain, chained accessor
+  s = mk_state();
+  hurt(first(s), 10);
+  assert_eq(s.enemies[0].hp, 90, "writing callee through accessor");
+  first(s).hp = 3;
+  assert_eq(s.enemies[0].hp, 3, "field write through accessor");
+  s.enemies[0].hp = 100;
+  s.first_m().hp -= 10;
+  assert_eq(s.enemies[0].hp, 90, "method chain write through accessor");
+  first_via(s).hp -= 5;
+  assert_eq(s.enemies[0].hp, 85, "chained -> &T accessor");
+
+  // 2: whole-record replacement (direct and through &Enemy parameter)
+  first(s) = Enemy { hp: 55 };
+  assert_eq(s.enemies[0].hp, 55, "whole-record write through accessor");
+  replace_enemy(first(s), 44);
+  assert_eq(s.enemies[0].hp, 44, "replace_enemy(&Enemy) through accessor");
+
+  // 3: plain bind is a view (B-View); reassigned plain bind copies (O-Proxy)
+  v = first(s);
+  v.hp -= 4;
+  assert_eq(s.enemies[0].hp, 40, "plain bind of record accessor views");
+  r = first(s);
+  assert_eq(r.hp, 40, "reassigned local initially reads element");
+  r = Enemy { hp: 999 };
+  assert_eq(s.enemies[0].hp, 40, "reassigned local does not overwrite element");
+  assert_eq(r.hp, 999, "reassigned local holds new record");
+
+  // 4: plain bind + container growth materialises the view (B-Disturb)
+  mv = first(s);
+  s.enemies += [Enemy { hp: 10 }];
+  mv.hp = 1;
+  assert_eq(s.enemies[0].hp, 40, "disturbed view materialised before growth");
+  assert_eq(mv.hp, 1, "materialised view keeps own write");
+
+  // 5: & link writes through; grow after last use and grow of sibling container run
+  lk = &first(s);
+  lk.hp = 30;
+  s.others += [Enemy { hp: 60 }];
+  lk.hp -= 5;
+  assert_eq(s.enemies[0].hp, 25, "link survives sibling container growth");
+  s.enemies += [Enemy { hp: 12 }];
+  assert_eq(len(s.enemies), 4, "growth after link's last use runs");
+
+  // 6: temporary argument reads and passes through cleanly
+  assert_eq(first(mk_state()).hp, 100, "read through accessor on temporary");
+  hurt(first(mk_state()), 10);
+
+  // 7: branching accessor within one parameter's lifetime
+  target_enemy(s, false).hp = 77;
+  target_enemy(s, true).hp = 180;
+  assert_eq(s.enemies[0].hp, 77, "branch false arm writes enemies[0]");
+  assert_eq(s.boss.hp, 180, "branch true arm writes boss");
+
+  // 8: nullable dynamic-index accessor (in-bounds lands, OOB is H-WriteNull no-op)
+  at_enemy(s, 1).hp = 66;
+  assert_eq(s.enemies[1].hp, 66, "nullable accessor in-bounds write lands");
+  at_enemy(s, 99).hp = 123;
+  assert_eq(len(s.enemies), 4, "nullable accessor OOB write is a safe no-op");
+
+  // 9: out-of-line field accessor populates a null child slot (B-OutOfLine)
+  t = Tree { key: 1, left: null };
+  left_slot(t) = Tree { key: 42, left: null };
+  assert_eq((t.left ?? Tree { key: -1, left: null }).key, 42, "out-of-line null slot populated");
+  left_slot(t).key = 43;
+  assert_eq((t.left ?? Tree { key: -1, left: null }).key, 43, "out-of-line present child mutated");
+
+  // 10: struct-enum payload swap through accessor
+  c = Canvas { shapes: [Dot { x: 5 }] };
+  first_shape(c) = Named { label: "ok", pts: [1, 2, 3] };
+  pts_len = match c.shapes[0] { Named { pts } => len(pts), _ => -1 };
+  assert_eq(pts_len, 3, "struct-enum variant swap through accessor");
+
+  // 11: reference tuple accessor (T-Ref-Rep)
+  p = Pairs { items: [(10, "a"), (20, "b")] };
+  first_pair(p).0 = 99;
+  first_pair(p).1 = "updated";
+  assert_eq(p.items[0].0, 99, "tuple accessor member 0 write");
+  assert_eq(p.items[0].1, "updated", "tuple accessor member 1 write");
+}
