@@ -1,0 +1,175 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @catches: LOFT_NO_SPLIT_JOIN_STATEMENT_SCOPE — the switch lets the rescan split a join's new binding inside each arm, so the read after the statement finds the arm's released store: what this program checks.
+// @ARMED: LOFT_STRICT_STORES=1
+//
+// A JOIN BINDING A NAME WHOSE EARLIER BINDING HAS ENDED IS THE STATEMENT'S BINDING (`@FR-B-Scope`,
+// loft#2687).  `{ x = … }` (or a loop body) ends a binding of `x`; `x = if c { lit } else { p }`
+// after it starts a new one in the enclosing block, and every later read of `x` reads it.  The
+// scope pass writes such a join out per arm, and its rescan read the written-out arms as the
+// author's own `if c { x = a } else { x = b }`, where each arm's bind is that arm's local: the
+// name was split inside each arm, the join's value was released at the arm's `}`, and the read
+// after the statement answered null on the interpreter and crashed natively.  A fresh name, or
+// a join whose arm is a call, was never written out this way and was right.
+//
+// Axes this file MOVES:  how the earlier binding ended (a block, a loop body); the join (`if`
+//                        with a literal and the parameter, two literals, an `else if`, a `match`);
+//                        what follows (a read, a loop that rebinds, a loop that writes through
+//                        it, a loop that reads it, an early return); the type (a record of one
+//                        integer, a record with a vector field, a vector); the taken arm.
+// Axes it HOLDS FIXED:   the earlier binding is a literal; the parameter is never written.
+//
+// Values by hand: `p` is the record numbered 4.  A join answers 32 (k == 0) or the parameter's
+// 4; a loop `for i in 0..3 { x = P { v: i + 20 } }` leaves 22; three passes adding `i` to
+// `x.v` leave v + 3; reading `x.v + i` three times sums 3v + 3.  `w` answers a fresh record
+// numbered v + 100 for an odd v and its argument for an even one.
+//
+// CHANNEL: the values (null on the interpreter) and the strict-store check natively (a crash).
+// Measured by hand: on main (ebff34f71) nine of the eleven tests fail on both backends; the
+// vector, and the loop-join-loop shape (which reached it on a work branch only), pass there.
+//
+// @falsified-by: tests/falsified/2687-a-join-binding-an-ended-name-is-the-statements-binding.patch — interpret exit 1 -> 0, interpret 10 assertion failures -> 0, native exit 1 -> 0, native 10 assertion failures -> 0
+//   ARMED: LOFT_LEAK_CHECK=1 (the suite runner) and LOFT_STRICT_STORES=1 (`@ARMED`).
+
+struct P2687 { v: integer }
+struct R2687 { v: integer, xs: vector<integer> }
+
+fn w2687(a: P2687) -> P2687 { if a.v % 2 == 1 { return P2687 { v: a.v + 100 }; } a }
+
+fn after_block2687(p: P2687, k: integer) -> integer {
+  { x = P2687 { v: 9 }; }
+  x = if k == 0 { P2687 { v: 32 } } else { p };
+  x.v
+}
+
+fn after_loop2687(p: P2687, k: integer) -> integer {
+  for i in 0..3 { x = P2687 { v: i + 9 }; }
+  x = if k == 0 { P2687 { v: 32 } } else { p };
+  for i in 0..3 { x = P2687 { v: i + 20 }; }
+  x.v
+}
+
+fn two_literals2687(k: integer) -> integer {
+  { x = P2687 { v: 9 }; }
+  x = if k == 0 { P2687 { v: 32 } } else { P2687 { v: 33 } };
+  x.v
+}
+
+fn else_if2687(p: P2687, k: integer) -> integer {
+  { x = P2687 { v: 9 }; }
+  x = if k == 0 { P2687 { v: 32 } } else if k == 1 { P2687 { v: 33 } } else { p };
+  x.v
+}
+
+fn a_match2687(p: P2687, k: integer) -> integer {
+  { x = P2687 { v: 9 }; }
+  x = match k { 0 => P2687 { v: 32 }, _ => p };
+  x.v
+}
+
+fn write_through2687(p: P2687, k: integer) -> integer {
+  { x = P2687 { v: 9 }; }
+  x = if k == 0 { P2687 { v: 32 } } else { p };
+  for i in 0..3 { x.v += i; }
+  x.v
+}
+
+fn loop_reads2687(p: P2687, k: integer) -> integer {
+  { x = P2687 { v: 9 }; }
+  x = if k == 0 { P2687 { v: 32 } } else { p };
+  t = 0;
+  for i in 0..3 { t += x.v + i; }
+  t
+}
+
+fn early_return2687(p: P2687, k: integer) -> integer {
+  { x = P2687 { v: 9 }; }
+  x = if k == 0 { P2687 { v: 32 } } else { p };
+  if k == 3 { return x.v + 1; }
+  x.v
+}
+
+fn loop_join_loop2687(p: P2687, k: integer) -> integer {
+  for i in 0..3 { x = w2687(P2687 { v: i + 20 }); if i == k { return p.v; } }
+  x = if k == 0 { P2687 { v: 32 } } else { p };
+  for i in 0..3 { x = w2687(P2687 { v: i + 20 }); if i == k { return p.v; } }
+  x.v
+}
+
+fn record_with_vector2687(p: R2687, k: integer) -> integer {
+  { x = R2687 { v: 9, xs: [1] }; }
+  x = if k == 0 { R2687 { v: 32, xs: [2] } } else { p };
+  for i in 0..3 { x = R2687 { v: i + 20, xs: [i] }; }
+  x.v + x.xs[0]
+}
+
+fn a_vector2687(p: vector<integer>, k: integer) -> integer {
+  { x = [9]; }
+  x = if k == 0 { [32] } else { p };
+  x[0] + len(x)
+}
+
+fn test_after_a_block() {
+  p = P2687 { v: 4 };
+  got = "{after_block2687(p, 0)} {after_block2687(p, 3)} {p.v}";
+  assert(got == "32 4 4", "after a block: {got}");
+}
+
+fn test_after_a_loop() {
+  p = P2687 { v: 4 };
+  got = "{after_loop2687(p, 0)} {after_loop2687(p, 3)} {p.v}";
+  assert(got == "22 22 4", "after a loop: {got}");
+}
+
+fn test_two_literals() {
+  got = "{two_literals2687(0)} {two_literals2687(3)}";
+  assert(got == "32 33", "two literals: {got}");
+}
+
+fn test_an_else_if() {
+  p = P2687 { v: 4 };
+  got = "{else_if2687(p, 0)} {else_if2687(p, 1)} {else_if2687(p, 3)}";
+  assert(got == "32 33 4", "else if: {got}");
+}
+
+fn test_a_match() {
+  p = P2687 { v: 4 };
+  got = "{a_match2687(p, 0)} {a_match2687(p, 3)}";
+  assert(got == "32 4", "match: {got}");
+}
+
+fn test_a_write_through_it() {
+  p = P2687 { v: 4 };
+  got = "{write_through2687(p, 0)} {write_through2687(p, 3)} {p.v}";
+  assert(got == "35 7 4", "write through: {got}");
+}
+
+fn test_a_loop_reading_it() {
+  p = P2687 { v: 4 };
+  got = "{loop_reads2687(p, 0)} {loop_reads2687(p, 3)}";
+  assert(got == "99 15", "loop reads: {got}");
+}
+
+fn test_an_early_return() {
+  p = P2687 { v: 4 };
+  got = "{early_return2687(p, 0)} {early_return2687(p, 3)}";
+  assert(got == "32 5", "early return: {got}");
+}
+
+fn test_a_loop_a_join_and_a_loop() {
+  p = P2687 { v: 4 };
+  got = "{loop_join_loop2687(p, 0)} {loop_join_loop2687(p, 3)} {loop_join_loop2687(P2687 { v: 7 }, 3)}";
+  assert(got == "4 22 22", "loop, join, loop: {got}");
+}
+
+fn test_a_record_with_a_vector() {
+  p = R2687 { v: 4, xs: [7] };
+  got = "{record_with_vector2687(p, 0)} {record_with_vector2687(p, 3)} {p.xs}";
+  assert(got == "24 24 [7]", "record with a vector: {got}");
+}
+
+fn test_a_vector() {
+  p = [4, 5];
+  got = "{a_vector2687(p, 0)} {a_vector2687(p, 3)} {p}";
+  assert(got == "33 6 [4,5]", "vector: {got}");
+}
