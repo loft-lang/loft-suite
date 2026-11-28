@@ -1,0 +1,84 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// The rule this cell guards: `@FR-O-Move`, with `@FR-O-Buffer` and `@FR-O-Owner`.
+// @catches: LOFT_NO_LIFT_DELIVERED_MOVE — the switch leaves the lift its exit free after the renamed return buffer took its store, so the buffer's rebind and the lift both release it: the double free this program checks.
+// @ARMED: LOFT_STRICT_STORES=1
+//
+// A RENAMED BUFFER BOUND FROM A HANDED-BACK LIFT RELEASES IT ONCE.  `x` is the function's tail,
+// so pass 1 renames the hidden return buffer onto it.  `x = id(mk(n))` lifts `mk(n)` into a temp
+// and hands it to `id`, which answers its parameter on every path, with `x` as `id`'s own
+// buffer: the bind keeps the answer as it is, and `x` names the lift's store.  The buffer
+// releases what it holds — its rebind's displaced free, or the return hands it out — and the
+// lift's exit free, keyed on `x`, released the store again once a rebind had moved `x` on
+// (loft#2697, both backends).  The store now MOVES: the lift is reset to null behind the bind,
+// as a delivered literal's buffer is.
+//
+// Axes this file MOVES:  the rebind (a delivered literal, another handed-back lift, `w` over a
+//                        fresh call, a fresh call, on one path, in a loop); the early exit; the
+//                        record (plain, struct-enum); how often the function is called.
+// Axes it HOLDS FIXED:   the first bind hands a lift back through `id`; `x` is the tail.
+//
+// The controls were already right: no rebind, a rebind from a fresh call into the buffer
+// (`mk` fills `x` in place), a first bind through `w`, which copies.
+//
+// Values by hand: id(a) is a; mk(n) is P{n}; w(a) is P{a.v + 100} for an odd a.v, else a.
+//
+//   CHANNEL: the freed-twice refusal (always on `--native`, under `LOFT_STRICT_STORES=1` on the
+//   interpreter); the values hold.
+//   ARMED: LOFT_LEAK_CHECK=1 (the suite runner) and LOFT_STRICT_STORES=1 (`@ARMED`).
+struct P2697 { v: integer }
+enum E2697 { A { x: integer }, S { v: integer, inner: E2697 } }
+
+fn id2697(a: P2697) -> P2697 { a }
+fn mk2697(n: integer) -> P2697 { P2697 { v: n } }
+fn w2697(a: P2697) -> P2697 { if a.v % 2 == 1 { return P2697 { v: a.v + 100 }; } a }
+fn ide2697(a: E2697) -> E2697 { a }
+fn mke2697(n: integer) -> E2697 { S { v: n, inner: A { x: n + 1 } } }
+fn ve2697(a: E2697) -> integer { match a { S { v } => v, A { x } => x } }
+
+fn then_lit(n: integer) -> P2697 { x = id2697(mk2697(n)); x = id2697(P2697 { v: n + 2 }); x }
+fn then_lift(n: integer) -> P2697 { x = id2697(mk2697(n)); x = id2697(mk2697(n + 2)); x }
+fn then_w(n: integer) -> P2697 { x = id2697(mk2697(n)); x = w2697(mk2697(n + 2)); x }
+fn then_e(n: integer) -> E2697 { x = ide2697(mke2697(n)); x = ide2697(S { v: n + 2, inner: A { x: 0 } }); x }
+
+fn test_the_rebind() {
+  a = then_lit(32);
+  b = then_lift(32);
+  assert(a.v == 34 && b.v == 34, "lit {a.v} lift {b.v}");
+  c = then_w(32);
+  d = then_w(33);
+  assert(c.v == 34 && d.v == 135, "w {c.v} {d.v}");
+  e = then_e(32);
+  assert(ve2697(e) == 34, "e {ve2697(e)}");
+}
+
+fn on_one_path(n: integer) -> P2697 { x = id2697(mk2697(n)); if n > 40 { x = id2697(P2697 { v: n + 2 }); } x }
+fn in_a_loop(n: integer) -> P2697 { x = id2697(mk2697(n)); for i in 0..3 { x = id2697(P2697 { v: n + i }); } x }
+fn early(n: integer, k: integer) -> P2697 { x = id2697(mk2697(n)); if k == 0 { return x; } x = id2697(P2697 { v: n + 2 }); x }
+
+fn test_where_the_rebind_runs() {
+  a = on_one_path(32);
+  b = on_one_path(41);
+  assert(a.v == 32 && b.v == 43, "path {a.v} {b.v}");
+  c = in_a_loop(32);
+  assert(c.v == 34, "loop {c.v}");
+  d = early(32, 0);
+  e = early(32, 1);
+  assert(d.v == 32 && e.v == 34, "early {d.v} {e.v}");
+  t = 0;
+  for i in 0..50 { r = then_lit(i); t += r.v; }
+  // (i + 2) over 0..50
+  assert(t == 1325, "calls {t}");
+}
+
+fn once_bound(n: integer) -> P2697 { x = id2697(mk2697(n)); x }
+fn then_mk(n: integer) -> P2697 { x = id2697(mk2697(n)); x = mk2697(n + 5); x }
+fn w_first(n: integer) -> P2697 { x = w2697(mk2697(n)); x = id2697(P2697 { v: n + 2 }); x }
+
+fn test_the_controls() {
+  a = once_bound(32);
+  b = then_mk(32);
+  c = w_first(32);
+  d = w_first(33);
+  assert(a.v == 32 && b.v == 37 && c.v == 34 && d.v == 35, "controls {a.v} {b.v} {c.v} {d.v}");
+}

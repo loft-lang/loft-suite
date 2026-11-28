@@ -1,0 +1,77 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// The rule this cell guards: `@FR-O-Witness`, with `@FR-O-Owner` and `@FR-O-Detach`.
+// @catches: LOFT_NO_NCC_WITNESS_HANDOVER — the switch leaves the store a loop's `??` subject temp handed the local to that temp, which frees it at its re-entry before the next pass reads the local: the use after free this program reads under `LOFT_POISON=1`.
+// @ARMED: LOFT_STRICT_STORES=1
+//
+// A COALESCE TEMP IN A LOOP HANDS ITS STORE TO THE WITNESS.  `for … { x = alt(x) ?? x }`: on a
+// pass where `alt` answers a fresh record, `x` takes the `??` subject temp's store, as a view
+// (`(O-Witness)`: the temp releases what it holds).  The temp's release is its re-entry free at
+// the head of the NEXT pass's `??`, which runs before that pass's value reads `x` — so `alt(x)`
+// read a released store (loft#2699, both backends; right by luck on a plain run).  The temp now
+// hands the store to `x`'s owner witness on the run that took it, and is reset behind the bind:
+// the witness releases it after the value that displaces it is computed, or at exit.
+//
+// Axes this file MOVES:  what `x` holds before the loop (a fresh call, a literal, a parameter,
+//                        a delivered literal, a handed-back lift); the pass count; a read of `x`
+//                        in the body; the default (`x`, a fresh call).
+// Axes it HOLDS FIXED:   the loop rebinds `x` from `alt(x) ?? …`, `x` declared before the loop.
+//
+// The control was already right: the same through a fresh local in the body (`y = …; x = y`).
+//
+// Values by hand: id(a) is a; mk(n) is P{n}; alt(a) is P{a.v + 100} for an odd a.v, else null.
+//
+//   CHANNEL: the strict-store use-after-free refusal (`LOFT_STRICT_STORES=1`) and the poison
+//   (`LOFT_POISON=1`); a plain run answers right by luck.
+//   ARMED: LOFT_LEAK_CHECK=1 (the suite runner) and LOFT_STRICT_STORES=1 (`@ARMED`).
+struct P2699 { v: integer }
+
+fn id2699(a: P2699) -> P2699 { a }
+fn mk2699(n: integer) -> P2699 { P2699 { v: n } }
+fn alt2699(a: P2699) -> P2699? { if a.v % 2 == 1 { P2699 { v: a.v + 100 } } else { null } }
+
+fn from_mk(n: integer) -> P2699 { x = mk2699(n); for i in 0..2 { x = alt2699(x) ?? x; } x }
+fn from_lit(n: integer) -> P2699 { x = P2699 { v: n }; for i in 0..3 { x = alt2699(x) ?? x; } x }
+fn from_p(p: P2699) -> P2699 { x = p; for i in 0..3 { x = alt2699(x) ?? x; } x }
+fn from_id_lit(n: integer) -> P2699 { x = id2699(P2699 { v: n }); for i in 0..2 { x = alt2699(x) ?? x; } x }
+fn from_id_mk(n: integer) -> P2699 { x = id2699(mk2699(n)); for i in 0..2 { x = alt2699(x) ?? x; } x }
+
+fn test_what_x_holds_first() {
+  a = from_mk(32);
+  b = from_mk(33);
+  assert(a.v == 32 && b.v == 233, "mk {a.v} {b.v}");
+  c = from_lit(32);
+  d = from_lit(33);
+  assert(c.v == 32 && d.v == 333, "lit {c.v} {d.v}");
+  q = P2699 { v: 4 };
+  e = from_p(q);
+  f = from_p(P2699 { v: 7 });
+  assert(e.v == 4 && q.v == 4 && f.v == 307, "p {e.v} {f.v}");
+  g = from_id_lit(33);
+  h = from_id_mk(33);
+  assert(g.v == 233 && h.v == 233, "id {g.v} {h.v}");
+}
+
+fn summed(n: integer) -> integer { x = mk2699(n); t = 0; for i in 0..4 { x = alt2699(x) ?? x; t += x.v; } t }
+fn long_run(n: integer) -> P2699 { x = mk2699(n); for i in 0..50 { x = alt2699(x) ?? x; } x }
+fn fresh_default(n: integer) -> P2699 { x = mk2699(n); for i in 0..3 { x = alt2699(x) ?? mk2699(i); } x }
+
+fn test_the_body() {
+  a = summed(32);
+  b = summed(33);
+  assert(a == 128 && b == 133 + 233 + 333 + 433, "sum {a} {b}");
+  c = long_run(33);
+  assert(c.v == 5033, "long {c.v}");
+  // 32: mk(0) = 0, mk(1) = 1, alt(1) = 101; 33: 133, 233, 333
+  d = fresh_default(32);
+  e = fresh_default(33);
+  assert(d.v == 101 && e.v == 333, "default {d.v} {e.v}");
+}
+
+fn through_y(n: integer) -> P2699 { x = mk2699(n); for i in 0..3 { y = alt2699(x) ?? x; x = y; } x }
+
+fn test_the_control() {
+  a = through_y(32);
+  b = through_y(33);
+  assert(a.v == 32 && b.v == 333, "y {a.v} {b.v}");
+}
