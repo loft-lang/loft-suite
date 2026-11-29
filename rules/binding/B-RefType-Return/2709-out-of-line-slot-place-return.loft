@@ -1,0 +1,124 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// @FR-B-RefType-Return, @FR-B-OutOfLine — an iterative `-> &T?` out-of-line slot walker
+// (`fn find_slot(slot: &Tree?, k: integer) -> &Tree?`) preserves `SLOT_FIELD_BIT` across depth-0
+// caller variables, absent leaf child fields, explicit `null` exits, `&Tree?` argument forwarding,
+// local `&` links, and disturbed `B-View` bindings (`@FR-B-View`, `@FR-B-Disturb`).
+//
+// @falsified-at: d9c297972 — `OpGetSlotRef` dereferenced `slot` before returning, erasing slot identity on absent leaf insert and `= null` unlink.
+// CHANNEL: assertions + store leak check on both backends (`--interpret` and `--native`).
+// ARMED: no instrument needed (default `--mode both-c` assertion + store-leak check).
+// WITNESS: `assert((find_slot(root, 65).v ?? "") == "sixty-five")` failed (`"" != "sixty-five"`) because `find_slot(root, 65) = Tree { ... }` dropped the write onto `DbRef::NULL`.
+// HOLDS: every assertion passes and zero stores leak on both backends.
+
+struct Tree { k: integer, v: text, left: Tree?, right: Tree? }
+
+fn find_slot(slot: &Tree?, k: integer) -> &Tree? {
+  while slot != null and slot.k != k {
+    if k < slot.k! {
+      slot = &slot.left;
+    } else {
+      slot = &slot.right;
+    }
+  }
+  slot
+}
+
+fn take_min(slot: &Tree?) -> integer {
+  while slot.left != null { slot = &slot.left; }
+  res = slot.k!;
+  slot = slot.right;
+  res
+}
+
+fn maybe_slot(slot: &Tree?, allow: boolean) -> &Tree? {
+  if !allow {
+    return null;
+  }
+  slot
+}
+
+fn step_left_local(slot: &Tree?) -> &Tree? {
+  cur = &slot.left;
+  cur
+}
+
+fn pass_slot<T>(slot: &T, _tag: integer) -> &T {
+  slot
+}
+
+fn main() {
+  // 1. Depth-0 insert into absent root + deep leaf inserts
+  root: Tree? = null;
+  find_slot(root, 50) = Tree { k: 50, v: "fifty" };
+  assert_eq(root.k ?? -1, 50, "depth-0 root insert");
+
+  find_slot(root, 30) = Tree { k: 30, v: "thirty" };
+  find_slot(root, 70) = Tree { k: 70, v: "seventy" };
+  find_slot(root, 60) = Tree { k: 60, v: "sixty" };
+  find_slot(root, 65) = Tree { k: 65, v: "sixty-five" };
+  find_slot(root, 20) = Tree { k: 20, v: "twenty" };
+  assert_eq(find_slot(root, 65).v ?? "", "sixty-five", "deep insert 65");
+  assert_eq(find_slot(root, 20).v ?? "", "twenty", "deep insert 20");
+
+  // 2. Field mutation + composing `&Tree?` parameter with `find_slot`
+  find_slot(root, 60).v += "!";
+  assert_eq(root.right.left.v ?? "", "sixty!", "field edit 60");
+
+  m1 = take_min(find_slot(root, 70));
+  assert_eq(m1, 60, "take_min with right child");
+  assert_eq(root.right.left.k ?? -1, 65, "65 promoted to 70.left");
+
+  m2 = take_min(find_slot(root, 70));
+  assert_eq(m2, 65, "take_min childless");
+  assert(root.right.left == null, "65 unlinked to null");
+
+  // 3. Undisturbed view writes through; disturbed view materialises before `= null` unlink
+  find_slot(root, 62) = Tree { k: 62, v: "sixty-two" };
+  vw = find_slot(root, 62);
+  vw.v = "sixty-two*";
+  assert_eq(root.right.left.v ?? "", "sixty-two*", "undisturbed view writes through");
+
+  keep = find_slot(root, 20);
+  find_slot(root, 20) = null;
+  assert(root.left.left == null, "20 unlinked");
+  assert_eq(keep.v ?? "", "twenty", "disturbed view materialised before unlink");
+
+  // 4. Local `&` link to slot place return, re-point, and post-unlink read
+  lk = &find_slot(root, 25);
+  lk = Tree { k: 25, v: "twenty-five" };
+  assert_eq(root.left.left.k ?? -1, 25, "lk insert 25");
+  lk = null;
+  assert(lk == null, "lk reads null after unlink");
+  assert(root.left.left == null, "lk unlink 25");
+
+  rk = &root;
+  rk = &find_slot(root, 25);
+  rk = Tree { k: 25, v: "repointed-25" };
+  assert_eq(root.left.left.v ?? "", "repointed-25", "repointed &root -> &find_slot");
+  find_slot(root, 25) = null;
+
+  // 5. Explicit `null` exit arm drops write cleanly without touching `root`
+  assert(maybe_slot(root, false) == null, "maybe_slot false reads null");
+  maybe_slot(root, false) = Tree { k: 999, v: "ignored" };
+  assert_eq(root.k ?? -1, 50, "maybe_slot false write dropped");
+
+  // 6. Local `&slot.left` returned, chained calls, `fn(...) -> &Tree?` CallRef, and generic `-> &T`
+  solo: Tree? = Tree { k: 10, v: "ten" };
+  step_left_local(solo) = Tree { k: 5, v: "five" };
+  assert_eq(solo.left.v ?? "", "five", "step_left_local insert");
+
+  find_slot(find_slot(root, 70), 80) = Tree { k: 80, v: "eighty" };
+  assert_eq(root.right.right.v ?? "", "eighty", "chained find_slot insert 80");
+
+  fn_ref = find_slot;
+  fn_ref(root, 85) = Tree { k: 85, v: "eighty-five" };
+  assert_eq(root.right.right.right.v ?? "", "eighty-five", "CallRef slot insert 85");
+
+  pass_slot(solo, 1) = null;
+  assert(solo == null, "generic pass_slot depth-0 unlink");
+
+  find_slot(root, 50) = null;
+  assert(root == null, "depth-0 root unlink");
+}

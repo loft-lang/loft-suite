@@ -1,0 +1,87 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// @FR-G-Companion — an interface associated type (`type Item` / `type Item: Readable`) unifies
+// with any concrete type (`struct`, `integer`, narrow `u8`, `text`), including through `-> &Self.Item`
+// place-returning methods and `@FR-G-Default` default methods, and monomorphs unpack or write
+// `RefVar` scalar/`text` places identically to concrete functions (`@FR-B-RefType-Return`).
+//
+// @falsified-at: d9c297972 — `infer_associated_for` dropped non-struct companions via `named_def` and monomorphs left `RefVar` place calls un-lowered.
+// CHANNEL: assertions + store leak check on both backends (`--interpret` and `--native`).
+// ARMED: no instrument needed (default `--mode both-c` assertion + store-leak check).
+// WITNESS: `is_.first_slot() += 5` failed to compile, `s.slot_at(0) = s.slot_at(1)` silently no-oped at `integer`/`text`, and `s.first_slot().read_tag()` SIGSEGV'd `--interpret` / failed `--native` (`native read_tag`).
+// HOLDS: every assertion passes and zero stores leak on both backends.
+
+interface Readable {
+  fn read_tag(self: Self) -> text;
+}
+
+struct Entry { n: integer }
+fn read_tag(self: Entry) -> text { "E:{self.n}" }
+fn read_tag(self: integer) -> text { "I:{self}" }
+fn read_tag(self: text) -> text { "T:{self}" }
+fn read_tag(self: u8) -> text { "B:{self}" }
+
+struct EntryShelf { data: vector<Entry> }
+struct IntShelf { data: vector<integer> }
+struct TextShelf { data: vector<text> }
+struct ByteShelf { data: vector<u8> }
+
+interface MutShelf {
+  type Item: Readable;
+  fn slot_at(self: Self, i: integer) -> &Self.Item;
+  fn first_slot(self: Self) -> &Self.Item { self.slot_at(0) }
+  fn swap_first_with(self: Self, i: integer) {
+    tmp = self.first_slot();
+    self.first_slot() = self.slot_at(i);
+    self.slot_at(i) = tmp;
+  }
+}
+
+fn slot_at(self: EntryShelf, i: integer) -> &Entry { self.data[i]! }
+fn slot_at(self: IntShelf, i: integer) -> &integer { self.data[i] }
+fn slot_at(self: TextShelf, i: integer) -> &text { self.data[i] }
+fn slot_at(self: ByteShelf, i: integer) -> &u8 { self.data[i] }
+
+fn copy_and_tag<S: MutShelf>(s: S) -> text {
+  s.first_slot() = s.slot_at(1);
+  s.first_slot().read_tag()
+}
+
+fn swap_and_tag<S: MutShelf>(s: S) -> text {
+  s.swap_first_with(1);
+  s.first_slot().read_tag()
+}
+
+fn main() {
+  es = EntryShelf { data: [Entry { n: 1 }, Entry { n: 2 }] };
+  is_ = IntShelf { data: [10, 20] };
+  ts = TextShelf { data: ["old", "keep"] };
+  bs = ByteShelf { data: [5 as u8, 9 as u8] };
+
+  // Direct concrete calls to default `-> &Self.Item` method (`=`, `+=`, field write)
+  es.first_slot().n = 50;
+  is_.first_slot() += 5;
+  ts.first_slot() += "!";
+  bs.first_slot() = 42 as u8;
+  assert_eq(es.data[0].n, 50, "direct EntryShelf");
+  assert_eq(is_.data[0], 15, "direct IntShelf");
+  assert_eq(ts.data[0], "old!", "direct TextShelf");
+  assert_eq(bs.data[0] as integer, 42, "direct ByteShelf");
+
+  // Bounded generic swap + companion-bound method call across all four shapes
+  assert_eq(swap_and_tag(es), "E:2", "swap tag EntryShelf");
+  assert_eq(swap_and_tag(is_), "I:20", "swap tag IntShelf");
+  assert_eq(swap_and_tag(ts), "T:keep", "swap tag TextShelf");
+  assert_eq(swap_and_tag(bs), "B:9", "swap tag ByteShelf");
+  assert_eq(es.data[1].n, 50, "swapped EntryShelf[1]");
+  assert_eq(is_.data[1], 15, "swapped IntShelf[1]");
+  assert_eq(ts.data[1], "old!", "swapped TextShelf[1]");
+  assert_eq(bs.data[1] as integer, 42, "swapped ByteShelf[1]");
+
+  // Bounded generic place-to-place overwrite
+  assert_eq(copy_and_tag(es), "E:50", "copy tag EntryShelf");
+  assert_eq(copy_and_tag(is_), "I:15", "copy tag IntShelf");
+  assert_eq(copy_and_tag(ts), "T:old!", "copy tag TextShelf");
+  assert_eq(copy_and_tag(bs), "B:42", "copy tag ByteShelf");
+}
