@@ -1,0 +1,245 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// NON-VECTOR `reduce` FOLDS INTO COLLECTION AND RECORD ACCUMULATORS (`@FR-I-Reduce`, `@FR-B-Copy`,
+// loft#2712, closing `D-iter-19`).  Over any non-`text` `for` source — `sorted`, `hash`, `index`
+// and `iterator<T>` — `reduce(src, init, f)` and `src.reduce(init, f)` fold left into a `vector`,
+// `struct`, struct-`enum`, or keyed `sorted`/`hash` accumulator, whether `init` is bare `[]`, a
+// literal, or a caller local, and whether `f` is a named function, a typed lambda, a short lambda,
+// or a capturing closure.  Seeding `reduce_acc` in its own store ensures neither an empty source
+// nor an in-place mutating fold (`a += [x]; a`) aliases or mutates the caller's `init`.
+//
+// @falsified-at: 5db9ac65c — interpret exit 1 -> 0, native exit 1 -> 0
+// @falsified-by: tests/falsified/2712-non-vector-reduce-folds-into-heap-accumulators.patch — interpret exit 1 -> 0, native exit 1 -> 0
+// CHANNEL: compile exit and assertion failures on --interpret and --native, plus store leak/poison.
+// ARMED: LOFT_LEAK_CHECK=1 / LOFT_NATIVE_LEAK_CHECK=1, LOFT_STRICT_STORES=1, LOFT_POISON=1.
+// WITNESS: on 5db9ac65c every non-vector heap-accumulator `reduce` was refused at compile time
+//   ("`reduce` over a sorted<E[k]> folds into a scalar or a `text`").
+// HOLDS: sorted, hash, index, and generator sources × vector/struct/enum/keyed accumulators,
+//   empty-source copy independence, in-place accumulator mutation, and 20-round loop repetition.
+
+struct E { k: text, v: integer }
+struct Acc { sum: integer, keys: text }
+struct OutRow { k: text, doubled: integer }
+struct Other { id: integer, tag: text }
+
+enum FoldState {
+  Empty,
+  Running { total: integer, count: integer }
+}
+
+struct Holder {
+  v: vector<integer>,
+  ac: Acc,
+  st: FoldState,
+  ks: sorted<OutRow[k]>
+}
+
+fn gen_ints(n: integer) -> iterator<integer> {
+  for i in 1..(n + 1) { yield i; }
+}
+
+fn append_val(a: vector<integer>, e: const E) -> vector<integer> {
+  a + [e.v]
+}
+
+fn mutate_in_place(a: vector<integer>, e: const E) -> vector<integer> {
+  a += [e.v];
+  a
+}
+
+fn mks() -> sorted<E[k]> { [E { k: "b", v: 2 }, E { k: "a", v: 1 }, E { k: "c", v: 3 }] }
+fn mkh() -> hash<E[k]> { [E { k: "a", v: 10 }, E { k: "b", v: 20 }, E { k: "c", v: 30 }] }
+fn mki() -> index<E[k]> { [E { k: "c", v: 3 }, E { k: "a", v: 1 }, E { k: "b", v: 2 }] }
+
+fn sum_vec(v: const vector<integer>) -> integer {
+  t = 0;
+  for x in v { t += x; }
+  t
+}
+
+fn test_vector_accumulators() {
+  s = mks();
+  empty_init: vector<integer> = [];
+  // Method + short lambda over `sorted` (key order a=1, b=2, c=3):
+  v1 = s.reduce(empty_init, |a, e| { a + [e.v * 10] });
+  assert("{v1}" == "[10,20,30]", "sorted -> vector: {v1}");
+
+  // Bare `[]` init + typed lambda:
+  v2 = s.reduce([], fn(a: vector<integer>, e: E) -> vector<integer> { a + [e.v] });
+  assert("{v2}" == "[1,2,3]", "sorted bare [] init: {v2}");
+
+  // Free call + named fn-ref over `index`:
+  x = mki();
+  v3 = reduce(x, [99], append_val);
+  assert("{v3}" == "[99,1,2,3]", "index -> vector named fn: {v3}");
+
+  // Generator `iterator<integer>` + capturing lambda:
+  scale = 5;
+  v4 = gen_ints(4).reduce([], fn(a: vector<integer>, n: integer) -> vector<integer> {
+    a + [n * scale]
+  });
+  assert("{v4}" == "[5,10,15,20]", "generator -> vector capturing: {v4}");
+
+  // `hash` source -> vector (sum independent of bucket order):
+  h = mkh();
+  v5 = h.reduce(empty_init, |a, e| { a + [e.v] });
+  assert_eq(len(v5), 3, "hash -> vector len");
+  assert_eq(sum_vec(v5), 60, "hash -> vector sum");
+}
+
+fn test_copy_independence() {
+  s = mks();
+  emp: sorted<E[k]> = [];
+  base = [100];
+
+  // In-place mutation of `a` inside fold must not mutate caller's `base`:
+  out1 = s.reduce(base, mutate_in_place);
+  assert("{base}" == "[100]", "base untouched after non-empty fold: {base}");
+  assert("{out1}" == "[100,1,2,3]", "out1: {out1}");
+
+  // Empty source must still return a fresh store independent of `base`:
+  out2 = emp.reduce(base, mutate_in_place);
+  out2 += [77];
+  assert("{base}" == "[100]", "base untouched after empty fold + append: {base}");
+  assert("{out2}" == "[100,77]", "out2: {out2}");
+
+  // Empty source on struct and keyed accumulators also preserves caller init:
+  base_acc = Acc { sum: 5, keys: "init" };
+  out_acc = emp.reduce(base_acc, |a, e| { a.sum += e.v; a });
+  out_acc.sum = 99;
+  assert_eq(base_acc.sum, 5, "struct base untouched after empty fold");
+  assert_eq(out_acc.sum, 99, "struct out independent");
+
+  base_sorted: sorted<OutRow[k]> = [OutRow { k: "z", doubled: 2 }];
+  out_s = emp.reduce(base_sorted, |a, e| { a += [OutRow { k: e.k, doubled: e.v }]; a });
+  out_s += [OutRow { k: "a", doubled: 8 }];
+  assert_eq(base_sorted["a"].doubled ?? -1, -1, "keyed base untouched after empty fold");
+  assert_eq(out_s["a"].doubled ?? -1, 8, "keyed out independent");
+}
+
+fn test_struct_enum_and_keyed_accumulators() {
+  s = mks();
+
+  // Struct accumulator:
+  ac = s.reduce(Acc { sum: 0, keys: "" }, |a, e| {
+    Acc { sum: a.sum + e.v, keys: a.keys + e.k }
+  });
+  assert_eq(ac.sum, 6, "struct acc sum");
+  assert_eq(ac.keys, "abc", "struct acc keys");
+
+  // Struct-enum accumulator over generator:
+  st = gen_ints(4).reduce(FoldState.Empty, |cur, n| {
+    match cur {
+      Empty => FoldState::Running { total: n, count: 1 },
+      Running { total, count } => FoldState::Running { total: total + n, count: count + 1 }
+    }
+  });
+  match st {
+    Running { total, count } => {
+      assert_eq(total, 10, "enum acc total");
+      assert_eq(count, 4, "enum acc count");
+    },
+    _ => assert(false, "expected Running")
+  }
+
+  // Keyed `sorted` accumulator built from `hash` source:
+  h = mkh();
+  out_sorted = h.reduce([], fn(acc: sorted<OutRow[k]>, e: E) -> sorted<OutRow[k]> {
+    acc += [OutRow { k: e.k, doubled: e.v * 2 }];
+    acc
+  });
+  assert_eq(out_sorted["a"].doubled ?? -1, 20, "keyed acc a");
+  assert_eq(out_sorted["b"].doubled ?? -1, 40, "keyed acc b");
+  assert_eq(out_sorted["c"].doubled ?? -1, 60, "keyed acc c");
+}
+
+fn test_in_outer_loop() {
+  s = mks();
+  total = 0;
+  for round in 0..20 {
+    vs = s.reduce([round], fn(a: vector<integer>, e: E) -> vector<integer> { a + [e.v] });
+    ac = gen_ints(3).reduce(Acc { sum: round, keys: "" }, |a, n| {
+      Acc { sum: a.sum + n, keys: "{a.keys}{n}" }
+    });
+    total += sum_vec(vs) + ac.sum;
+  }
+  // Each round: sum_vec(vs) = round + 6, ac.sum = round + 6 -> 2*round + 12.
+  // Sum round=0..19 of (2*round + 12) = 2*190 + 240 = 620.
+  assert_eq(total, 620, "20 outer-loop rounds leak-free and exact");
+}
+
+fn ret_keyed(h: const hash<E[k]>) -> sorted<OutRow[k]> {
+  h.reduce([], fn(acc: sorted<OutRow[k]>, e: const E) -> sorted<OutRow[k]> {
+    acc += [OutRow { k: e.k, doubled: e.v * 2 }];
+    acc
+  })
+}
+
+fn coexist_kvb(h: const hash<E[k]>) -> hash<Other[id]> {
+  tmp = h.reduce([], fn(acc: sorted<OutRow[k]>, e: const E) -> sorted<OutRow[k]> {
+    acc += [OutRow { k: e.k, doubled: e.v }];
+    acc
+  });
+  [Other { id: len(tmp), tag: "ok" }]
+}
+
+fn take_two_keyed(a: const sorted<OutRow[k]>, b: const sorted<OutRow[k]>) -> integer {
+  (a["a"].doubled ?? 0) + (b["c"].doubled ?? 0)
+}
+
+fn test_consumer_positions_and_coexistence() {
+  s = mks();
+  h = mkh();
+
+  // Direct return and pass-1/pass-2 `__kvb_N` coexistence:
+  rk = ret_keyed(h);
+  assert_eq(rk["b"].doubled ?? -1, 40, "direct return keyed");
+  cx = coexist_kvb(h);
+  assert((cx[3].tag ?? "") == "ok", "coexist_kvb");
+
+  // Two keyed reduces in one call expression + struct field construction:
+  both = take_two_keyed(
+    h.reduce([], fn(acc: sorted<OutRow[k]>, e: const E) -> sorted<OutRow[k]> { acc += [OutRow { k: e.k, doubled: e.v }]; acc }),
+    s.reduce([], fn(acc: sorted<OutRow[k]>, e: const E) -> sorted<OutRow[k]> { acc += [OutRow { k: e.k, doubled: e.v * 100 }]; acc })
+  );
+  assert_eq(both, 310, "two keyed args");
+
+  hld = Holder {
+    v: s.reduce([], fn(a: vector<integer>, e: const E) -> vector<integer> { a + [e.v] }),
+    ac: s.reduce(Acc { sum: 0, keys: "" }, |a, e| { Acc { sum: a.sum + e.v, keys: a.keys + e.k } }),
+    st: s.reduce(FoldState.Empty, |cur, e| {
+      match cur {
+        Empty => FoldState::Running { total: e.v, count: 1 },
+        Running { total, count } => FoldState::Running { total: total + e.v, count: count + 1 }
+      }
+    }),
+    ks: h.reduce([], fn(acc: sorted<OutRow[k]>, e: const E) -> sorted<OutRow[k]> {
+      acc += [OutRow { k: e.k, doubled: e.v * 3 }];
+      acc
+    })
+  };
+  assert("{hld.v}" == "[1,2,3]" && hld.ac.sum == 6 && (hld.ks["a"].doubled ?? -1) == 30, "holder fields");
+
+  // Fresh-minting keyed fold inside an outer loop + discarded statement:
+  tot = 0;
+  for r in 0..8 {
+    ks_fresh = s.reduce([], fn(a: sorted<OutRow[k]>, e: const E) -> sorted<OutRow[k]> {
+      nxt: sorted<OutRow[k]> = [];
+      for row in a { nxt += [row]; }
+      nxt += [OutRow { k: e.k, doubled: e.v + r }];
+      nxt
+    });
+    tot += ks_fresh["c"].doubled ?? 0;
+  }
+  assert_eq(tot, 52, "fresh keyed in outer loop");
+  h.reduce([], fn(acc: sorted<OutRow[k]>, e: const E) -> sorted<OutRow[k]> { acc += [OutRow { k: e.k, doubled: e.v }]; acc });
+}
+
+fn main() {
+  test_vector_accumulators();
+  test_copy_independence();
+  test_struct_enum_and_keyed_accumulators();
+  test_in_outer_loop();
+  test_consumer_positions_and_coexistence();
+}
