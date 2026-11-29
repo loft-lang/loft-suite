@@ -1,0 +1,59 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// @FR-B-RefType-Return, @FR-B-OutOfLine — recursive `-> &T?` out-of-line slot walkers compile
+// without overflowing `use_analysis::projection_walk` and preserve slot identity across recursive
+// tail and early `return` calls, regardless of parameter order.
+//
+// @falsified-at: d9c297972 — `projection_walk` reset `depth` to 0 on recursive `returned_ref` calls, overflowing the compiler stack (`SIGSEGV`).
+// CHANNEL: compilation + runtime assertions + store leak check on both backends (`--interpret` and `--native`).
+// ARMED: no instrument needed (default `--mode both-c` assertion + store-leak check).
+// WITNESS: compiling `find_slot_rec` crashed `loft` with `SIGSEGV` (exit 139) in `use_analysis::projection_walk`.
+// HOLDS: compiles cleanly, every assertion passes, and zero stores leak on both backends.
+
+struct Tree { k: integer, v: text, left: Tree?, right: Tree? }
+
+fn find_slot_rec(slot: &Tree?, k: integer) -> &Tree? {
+  if slot == null or slot.k == k {
+    return slot;
+  }
+  if k < slot.k! {
+    return find_slot_rec(slot.left, k);
+  }
+  find_slot_rec(slot.right, k)
+}
+
+fn find_slot_kfirst(k: integer, slot: &Tree?) -> &Tree? {
+  if slot == null or slot.k == k {
+    return slot;
+  }
+  if k < slot.k! {
+    return find_slot_kfirst(k, slot.left);
+  }
+  find_slot_kfirst(k, slot.right)
+}
+
+fn main() {
+  root: Tree? = Tree {
+    k: 50, v: "fifty",
+    left: Tree { k: 30, v: "thirty" },
+    right: Tree { k: 70, v: "seventy", left: Tree { k: 60, v: "sixty" } }
+  };
+
+  find_slot_rec(root, 65) = Tree { k: 65, v: "sixty-five" };
+  assert_eq(root.right.left.right.v ?? "", "sixty-five", "rec deep insert 65");
+
+  find_slot_rec(root, 60).v += "!";
+  assert_eq(root.right.left.v ?? "", "sixty!", "rec deep edit 60");
+
+  find_slot_rec(root, 65) = null;
+  assert(root.right.left.right == null, "rec deep unlink 65");
+
+  find_slot_kfirst(15, root) = Tree { k: 15, v: "fifteen" };
+  assert_eq(root.left.left.v ?? "", "fifteen", "kfirst deep insert 15");
+  find_slot_kfirst(15, root) = null;
+  assert(root.left.left == null, "kfirst deep unlink 15");
+
+  find_slot_rec(root, 50) = null;
+  assert(root == null, "rec depth-0 root unlink");
+}
