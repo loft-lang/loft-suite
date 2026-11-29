@@ -1,0 +1,420 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @catches: LOFT_NO_LIFT_CALL_VIEW — without `returned_ref` in `call_view_root`, `vp` and `_par_ex` free the store `__lift` already released (`a store was freed twice`).
+//
+// `par` TYPED CONTEXT ARGUMENTS CROSSING `-> const &T` VIEWS, NESTED KEYED STORES, `Parts::Array`
+// VECTORS, HEAP/`fn` TUPLES, DESTRUCTURED LOOPS, DEFERRED GENERICS, AND NARROW INTEGER ROWS
+// (`@FR-C-Det`, `@FR-C-Shared`, `@FR-B-RefType-Return`, `@FR-B-Copy`, `@FR-H-Stride`, `@PLN231` W0c).
+//
+// Exercises:
+// 1. Worker and call-site reads through `-> const &T` scalar, text, struct, vector, and interface
+//    default-method accessors, temporary-root `make_holder().view_pool()` borrows (`@FR-H-FreeTwice`),
+//    and `h.mut_pool()` plain-bind copy-on-mutate (`@FR-B-Copy`).
+// 2. Nested `Catalog` stores combining linked `hash`+`sorted`, multi-key `index` prefix slices,
+//    `vector<vector<integer>>`, and struct-`enum` payloads, plus `par` over `sorted<Section[-prio]>`
+//    and `vector<Section>` (`Parts::Array` 4-byte record handles).
+// 3. Heap-bearing, nested, and `fn`-carrying tuple context arguments (`(mul2, cfg)`), borrowed
+//    struct returns from inline temporary tuple extras (`_par_ex` rooting), `fn` extras returning
+//    `text` and `struct`, workers returning `fn`, repeated destructured `for (a, b) in … par(…)`
+//    loops with context arguments and borrowed returns, and direct + deferred multi-parameter
+//    generic `par` workers.
+// 4. Narrow-stored integer `par` source vectors (`i8`, `u8`, `i16`, `u16`, `i32`, `u32`, `i8?`).
+//
+// @falsified-at: 6a0886ea0 — interpret exit 1 -> 0, native exit 1 -> 0
+//   CHANNEL: exit — 6a0886ea0 rejects `sc = r.view_scale(); sc += 0;` as read-only foreign data,
+//     rejects a second destructured `for (a, b) in … par(…)` loop as `local-out-of-scope`, rejects
+//     `vector<i8?>` into `integer?` in `par`, and fails `(mul2, cfg)` tuple widening.
+//   ARMED: LOFT_LEAK_CHECK=1, LOFT_LIFETIME_CHECK=-.
+//   WITNESS: on 6a0886ea0, compiling this guard aborts with `Cannot modify 'sc': it holds read-only
+//     data`, `local-out-of-scope` on `(a, b)`, and `expected integer?, got i8?`.
+//   HOLDS: zero leaked stores, zero lifetime problems, and identical answers on `--interpret` and
+//     `--native`.
+
+struct Item {
+  code: integer,
+  label: text
+}
+
+struct Rule {
+  scale: integer,
+  tag: text,
+  weights: vector<integer>
+}
+
+struct Holder {
+  primary: Rule,
+  fallback: Rule,
+  pool: vector<Item>
+}
+
+interface RuleView {
+  type Val: Printable
+  fn get_val(self: const Self) -> const &Self.Val
+  fn describe_val(self: const Self, x: integer) -> text {
+    "{self.get_val()}:{x}"
+  }
+}
+
+fn get_val(self: const Rule) -> const &text { self.tag }
+
+fn view_rule(self: const Holder, use_primary: boolean) -> const &Rule {
+  if use_primary { self.primary } else { self.fallback }
+}
+
+fn view_primary(self: const Holder) -> const &Rule { self.primary }
+fn view_tag(self: const Rule) -> const &text { self.tag }
+fn view_scale(self: const Rule) -> const &integer { self.scale }
+fn view_weights(self: const Rule) -> const &vector<integer> { self.weights }
+fn view_pool(self: const Holder) -> const &vector<Item> { self.pool }
+fn mut_pool(self: Holder) -> &vector<Item> { self.pool }
+
+fn make_holder() -> Holder {
+  Holder {
+    primary: Rule { scale: 10, tag: "pri", weights: [1, 2, 3] },
+    fallback: Rule { scale: 3, tag: "fb", weights: [4, 5] },
+    pool: [
+      Item { code: 11, label: "p0" },
+      Item { code: 22, label: "p1" },
+      Item { code: 33, label: "p2" }
+    ]
+  }
+}
+
+fn w_chained_views(x: integer, h: Holder) -> text {
+  const r = &h.view_rule(x % 2 == 0);
+  sc = r.view_scale();
+  sc += 0;
+  tg = r.view_tag();
+  const ws = &r.view_weights();
+  wsum = 0;
+  for w in ws { wsum += w; }
+  "{r.describe_val(x)}={x * sc + wsum}:{tg}"
+}
+
+fn w_from_rule(x: integer, r: Rule, pfx: text, k: integer, ws: vector<integer>) -> text {
+  total = 0;
+  for w in ws { total += w; }
+  "{pfx}/{r.tag}:{x * k + r.scale + total}"
+}
+
+fn w_pick_item(i: integer, pool: vector<Item>) -> Item {
+  pool[i]!
+}
+
+struct Section {
+  code: text,
+  prio: integer,
+  weights: vector<integer>
+}
+
+struct RecordRow {
+  cat: integer,
+  score: integer,
+  title: text
+}
+
+enum Payload {
+  Tags { names: vector<text> },
+  Pair { label: text, bonus: integer }
+}
+
+struct Catalog {
+  by_code: hash<Section[code]>,
+  by_prio: sorted<Section[-prio]>,
+  by_cat: index<RecordRow[cat, -score]>,
+  matrix: vector<vector<integer>>,
+  meta: Payload
+}
+
+struct SubStat {
+  key: text,
+  val: integer
+}
+
+struct OutSummary {
+  head: text,
+  total: integer,
+  stats: sorted<SubStat[key]>,
+  scores: vector<integer>
+}
+
+fn find_sec(self: const Catalog, code: text) -> const &Section? {
+  self.by_code[code]
+}
+
+fn w_query_catalog(q_cat: integer, code: text, cat: Catalog) -> OutSummary {
+  sec = cat.find_sec(code);
+  sec_sum = 0;
+  if sec != null {
+    for w in sec.weights { sec_sum += w * sec.prio; }
+  }
+  top_prio = 0;
+  for s in cat.by_prio {
+    top_prio = s.prio;
+    break;
+  }
+  cat_scores: vector<integer> = [];
+  cat_total = 0;
+  for r in cat.by_cat[q_cat] {
+    cat_scores += [r.score];
+    cat_total += r.score;
+  }
+  idx = (q_cat % len(cat.matrix))!;
+  row_vec = cat.matrix[idx]!;
+  mat_sum = 0;
+  for m in row_vec { mat_sum += m; }
+  meta_bonus = match cat.meta {
+    Tags { names } => len(names) * 100,
+    Pair { label, bonus } => len(label) + bonus
+  };
+  OutSummary {
+    head: "{code}#{q_cat}",
+    total: sec_sum + top_prio + cat_total + mat_sum + meta_bonus,
+    stats: [
+      SubStat { key: "cat", val: cat_total },
+      SubStat { key: "sec", val: sec_sum }
+    ],
+    scores: cat_scores
+  }
+}
+
+fn w_sec_score(sec: Section, cat: Catalog) -> integer {
+  extra = 0;
+  for r in cat.by_cat {
+    if r.score > sec.prio * 10 { extra += r.score; }
+  }
+  sec.prio * 100 + len(sec.weights) + extra
+}
+
+fn build_catalog() -> Catalog {
+  s1 = Section { code: "alpha", prio: 5, weights: [1, 2, 3] };
+  s2 = Section { code: "beta", prio: 9, weights: [4, 5] };
+  s3 = Section { code: "gamma", prio: 2, weights: [10] };
+  Catalog {
+    by_code: [s1, s2, s3],
+    by_cat: [
+      RecordRow { cat: 1, score: 70, title: "r1a" },
+      RecordRow { cat: 1, score: 40, title: "r1b" },
+      RecordRow { cat: 2, score: 95, title: "r2a" },
+      RecordRow { cat: 3, score: 15, title: "r3a" }
+    ],
+    matrix: [[1, 2], [3, 4, 5], [6]],
+    meta: Payload::Tags { names: ["x", "y", "z"] }
+  }
+}
+
+struct Cfg {
+  scale: integer,
+  tag: text
+}
+
+interface Measurable {
+  fn measure(self: const Self) -> integer
+}
+
+fn measure(self: const Item) -> integer { self.code }
+fn mul2(v: integer) -> integer { v * 2 }
+fn add10(v: integer) -> integer { v + 10 }
+fn fmt_num(v: integer) -> text { "#{v}" }
+fn make_item_fn(v: integer) -> Item { Item { code: v * 11, label: "i{v}" } }
+
+fn w_heap_tuples(
+  x: integer,
+  t1: (Cfg, text),
+  t2: ((integer, text), vector<integer>),
+  t3: (fn(integer) -> integer, Cfg)
+) -> text {
+  f = t3.0;
+  vsum = 0;
+  for w in t2.1 { vsum += w; }
+  val = f(x) * t1.0.scale + t2.0.0 + vsum + t3.1.scale;
+  "{t1.1}/{t2.0.1}/{t3.1.tag}:{val}"
+}
+
+fn w_borrow_tup_cfg(x: integer, t: (Cfg, vector<integer>)) -> Cfg {
+  if x >= 0 { t.0 } else { Cfg { scale: 0, tag: "none" } }
+}
+
+fn w_fn_rich(x: integer, ft: fn(integer) -> text, fi: fn(integer) -> Item) -> text {
+  it = fi(x);
+  "{ft(x)}:{it.label}={it.code}"
+}
+
+fn w_ret_fn(x: integer, cfg: Cfg, t: (integer, text)) -> fn(integer) -> integer {
+  if (x + cfg.scale + t.0 + len(t.1)) % 2 == 0 { mul2 } else { add10 }
+}
+
+fn combine_pair(a: integer, b: text, cfg: Cfg, f: fn(integer) -> integer) -> text {
+  "{cfg.tag}:{b}={f(a) + cfg.scale}"
+}
+
+fn pick_pair_item(a: integer, b: integer, pool: vector<Item>) -> Item {
+  pool[a + b]!
+}
+
+fn w_gen_ctx<T: Measurable>(it: T, cfg: Cfg, f: fn(integer) -> integer) -> text {
+  "{cfg.tag}:{f(it.measure()) + cfg.scale}"
+}
+
+fn w_gen_two<T: Measurable, U: Measurable>(it: T, extra: U, bias: integer) -> integer {
+  it.measure() * 10 + extra.measure() + bias
+}
+
+fn run_deferred_ctx<T: Measurable, U: Measurable>(items: vector<T>, cfg: Cfg, extra: U) -> text {
+  out = "";
+  for it in items par(s = w_gen_ctx(it, cfg, add10), 3) { out += "{s}|"; }
+  sum2 = 0;
+  for it in items par(n = w_gen_two(it, extra, cfg.scale), 2) { sum2 += n; }
+  "{out}#{sum2}"
+}
+
+fn w_narrow_bias(x: integer, bias: integer) -> integer { x + bias }
+fn w_narrow_opt(x: integer?, bias: integer) -> text {
+  if x == null { "null" } else { "{x + bias}" }
+}
+
+fn test_const_views() {
+  h = make_holder();
+  vp = make_holder().view_pool();
+  assert(len(vp) == 3, "lifted temporary view_pool len");
+  mp = h.mut_pool();
+  mp += [Item { code: 99, label: "extra" }];
+  assert(len(mp) == 4 && len(h.pool) == 3, "B-Copy on -> &vector");
+
+  got = "";
+  for x in [1, 2, 3, 4] par(s = w_chained_views(x, h), 4) { got += "{s}|"; }
+  assert(got == "fb:1=12:fb|pri:2=26:pri|fb:3=18:fb|pri:4=46:pri|", "chained views: {got}");
+
+  got_cs = "";
+  for x in [1, 2, 3] par(
+    s = w_from_rule(
+      x,
+      h.view_primary(),
+      h.view_primary().view_tag(),
+      h.view_primary().view_scale(),
+      h.view_primary().view_weights()
+    ),
+    3
+  ) {
+    got_cs += "{s}|";
+  }
+  assert(got_cs == "pri/pri:26|pri/pri:36|pri/pri:46|", "call-site views: {got_cs}");
+
+  got_pool2 = "";
+  for i in [1, 2] par(it = w_pick_item(i, make_holder().view_pool()), 2) {
+    got_pool2 += "{it.label}:{it.code},";
+  }
+  assert(got_pool2 == "p1:22,p2:33,", "temp view_pool: {got_pool2}");
+}
+
+fn test_nested_keyed_and_linked_arrays() {
+  cat = build_catalog();
+  queries = [(1, "alpha"), (2, "beta"), (1, "missing"), (3, "gamma")];
+  got = "";
+  for (qc, qk) in queries par(o = w_query_catalog(qc, qk, cat), 4) {
+    s_cat = o.stats["cat"].val ?? -1;
+    s_sec = o.stats["sec"].val ?? -1;
+    got += "{o.head}:{o.total}:{s_cat}/{s_sec}:{o.scores}|";
+  }
+  assert(
+    got == "alpha#1:461:110/30:[70,40]|beta#2:491:95/81:[95]|missing#1:431:110/0:[70,40]|gamma#3:347:15/20:[15]|",
+    "nested catalog: {got}"
+  );
+
+  sec_out = "";
+  for sec in cat.by_prio par(v = w_sec_score(sec, cat), 3) { sec_out += "{sec.code}={v},"; }
+  assert(sec_out == "beta=997,alpha=668,gamma=406,", "sorted source: {sec_out}");
+
+  secs_vec = [for s in cat.by_prio { s }];
+  vec_out = "";
+  for sec in secs_vec par(v = w_sec_score(sec, cat), 2) { vec_out += "{sec.code}={v},"; }
+  assert(vec_out == "beta=997,alpha=668,gamma=406,", "Parts::Array source: {vec_out}");
+}
+
+fn test_tuples_fns_generics_and_narrow_rows() {
+  cfg1 = Cfg { scale: 10, tag: "c1" };
+  cfg2 = Cfg { scale: 3, tag: "c2" };
+
+  got_ht = "";
+  for x in [1, 2, 3] par(
+    s = w_heap_tuples(x, (cfg1, "p"), ((100, "q"), [4, 5]), (mul2, cfg2)),
+    3
+  ) {
+    got_ht += "{s}|";
+  }
+  assert(got_ht == "p/q/c2:132|p/q/c2:152|p/q/c2:172|", "heap+fn tuples: {got_ht}");
+
+  got_bt = "";
+  for x in [1, 2] par(
+    c = w_borrow_tup_cfg(x, (Cfg { scale: 77, tag: "tmp_tup" }, [1, 2, 3])),
+    2
+  ) {
+    got_bt += "{c.tag}={c.scale};";
+  }
+  assert(got_bt == "tmp_tup=77;tmp_tup=77;", "borrowed tuple extra: {got_bt}");
+
+  got_fnr = "";
+  for x in [2, 4] par(s = w_fn_rich(x, fmt_num, make_item_fn), 2) { got_fnr += "{s}|"; }
+  assert(got_fnr == "#2:i2=22|#4:i4=44|", "fn extras: {got_fnr}");
+
+  got_rfn = 0;
+  for x in [1, 2, 3, 4] par(f = w_ret_fn(x, cfg1, (5, "ab")), 2) { got_rfn += f(x); }
+  assert(got_rfn == 34, "ret fn: {got_rfn}");
+
+  got_destr = "";
+  for (a, b) in [(3, "x"), (5, "y")] par(s = combine_pair(a, b, cfg1, mul2), 2) {
+    got_destr += "{s}|";
+  }
+  assert(got_destr == "c1:x=16|c1:y=20|", "destr1: {got_destr}");
+
+  pool = [Item { code: 100, label: "z0" }, Item { code: 200, label: "z1" }, Item { code: 300, label: "z2" }];
+  got_dp = "";
+  for (a, b) in [(0, 2), (1, 0)] par(it = pick_pair_item(a, b, pool), 2) {
+    got_dp += "{it.label}:{it.code},";
+  }
+  assert(got_dp == "z2:300,z1:200,", "destr2: {got_dp}");
+
+  items = [Item { code: 4, label: "a" }, Item { code: 7, label: "b" }];
+  got_gen1 = "";
+  for it in items par(s = w_gen_ctx(it, cfg1, fn(y: integer) -> integer { y * 3 }), 2) {
+    got_gen1 += "{s}|";
+  }
+  assert(got_gen1 == "c1:22|c1:31|", "gen1: {got_gen1}");
+
+  got_gen2 = run_deferred_ctx(items, cfg1, Item { code: 5, label: "ex" });
+  assert(got_gen2 == "c1:24|c1:27|#140", "gen2: {got_gen2}");
+
+  vi8: vector<i8> = [-100 as i8, -2 as i8, 50 as i8];
+  vu8: vector<u8> = [0 as u8, 200 as u8, 255 as u8];
+  vi16: vector<i16> = [-30000 as i16, 1234 as i16];
+  vu16: vector<u16> = [50000 as u16, 10 as u16];
+  vi32: vector<i32> = [-100000 as i32, 42 as i32];
+  vu32: vector<u32> = [3000000000 as u32, 7 as u32];
+  vi8q: vector<i8?> = [-5 as i8, null, 12 as i8];
+
+  si8 = 0;
+  for x in vi8 par(r = w_narrow_bias(x, 10), 2) { si8 += r; }
+  su8 = 0;
+  for x in vu8 par(r = w_narrow_bias(x, 1), 2) { su8 += r; }
+  si16 = 0;
+  for x in vi16 par(r = w_narrow_bias(x, 100), 2) { si16 += r; }
+  su16 = 0;
+  for x in vu16 par(r = w_narrow_bias(x, 5), 2) { su16 += r; }
+  si32 = 0;
+  for x in vi32 par(r = w_narrow_bias(x, 58), 2) { si32 += r; }
+  su32 = 0;
+  for x in vu32 par(r = w_narrow_bias(x, 3), 2) { su32 += r; }
+  sq = "";
+  for x in vi8q par(s = w_narrow_opt(x, 10), 2) { sq += "{s},"; }
+  assert(
+    si8 == -22 && su8 == 458 && si16 == -28566 && su16 == 50020
+      && si32 == -99842 && su32 == 3000000013 && sq == "5,null,22,",
+    "narrow rows"
+  );
+}
+
+fn main() {
+  test_const_views();
+  test_nested_keyed_and_linked_arrays();
+  test_tuples_fns_generics_and_narrow_rows();
+}

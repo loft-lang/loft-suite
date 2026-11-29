@@ -1,0 +1,131 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-C-Det`, `@FR-C-Shared`, `@FR-C-Impure` (@PLN231 W0c, @C93) — a `par` worker refuses
+// parent-state writes routed through `-> &T` place-returning accessors, whole-struct place
+// overwrites (`OpCopyRecord`), local `&` scalar/collection links (`@FR-B-Ref-Write`), mutating
+// `&T` helpers called with `-> &T` place returns, tuple arguments carrying capturing closures or
+// runtime function variables, and deferred generic `par` workers that mutate captured context.
+//
+// @falsified-at: 6a0886ea0 — interpret exit 1 -> 0, interpret expectations FAIL/12 -> 0/12 (the suite's verdict, not a count of matches), native exit 1 -> 0, native expectations FAIL/12 -> 0/12 (the suite's verdict, not a count of matches)
+//   CHANNEL: expectations (`@EXPECT_ERROR` matches in `--tests`).
+//   ARMED: none.
+//   WITNESS: on 6a0886ea0, `w1_place_int`..`w8_helper_amp_place` and the two `w_tup_fn` calls
+//     bypass `par_writes` / `parse_parallel_worker_fn` without compile-time refusal (`FAIL/12`).
+//   HOLDS: every refusal fires at compile time without running worker threads.
+//
+// @EXPECT_ERROR: par() worker w11_gen_mut writes captured `bag`
+// @EXPECT_ERROR: par() worker w1_place_int writes captured `bag`
+// @EXPECT_ERROR: par() worker w2_place_vec writes captured `bag`
+// @EXPECT_ERROR: par() worker w3_place_text writes captured `bag`
+// @EXPECT_ERROR: par() worker w4_place_struct writes captured `h`
+// @EXPECT_ERROR: par() worker w4b_copy_struct writes captured `h`
+// @EXPECT_ERROR: par() worker w5_local_amp_field writes captured `bag`
+// @EXPECT_ERROR: par() worker w6_local_amp_place writes captured `bag`
+// @EXPECT_ERROR: par() worker w7_local_amp_vec writes captured `bag`
+// @EXPECT_ERROR: par() worker w8_helper_amp_place → bump_int writes captured `n`
+// @EXPECT_ERROR: function argument for 'tf' must be a named function or non-capturing fn(...)
+// @EXPECT_ERROR: function argument for 'tf' must be a named function or non-capturing fn(...)
+
+struct Bag {
+  n: integer,
+  items: vector<integer>,
+  tag: text
+}
+
+struct Holder {
+  bag: Bag
+}
+
+fn slot_n(b: Bag) -> &integer { b.n }
+fn slot_items(b: Bag) -> &vector<integer> { b.items }
+fn slot_tag(b: Bag) -> &text { b.tag }
+fn slot_bag(h: Holder) -> &Bag { h.bag }
+fn bump_int(n: &integer, dx: integer) { n += dx; }
+fn id_int(v: integer) -> integer { v }
+
+fn w1_place_int(x: integer, bag: Bag) -> integer {
+  slot_n(bag) += x;
+  x
+}
+
+fn w2_place_vec(x: integer, bag: Bag) -> integer {
+  slot_items(bag) += [x];
+  x
+}
+
+fn w3_place_text(x: integer, bag: Bag) -> integer {
+  slot_tag(bag) += "!";
+  x
+}
+
+fn w4_place_struct(x: integer, h: Holder) -> integer {
+  slot_bag(h).n = x;
+  x
+}
+
+fn w4b_copy_struct(x: integer, h: Holder) -> integer {
+  slot_bag(h) = Bag { n: x, items: [], tag: "new" };
+  x
+}
+
+fn w5_local_amp_field(x: integer, bag: Bag) -> integer {
+  p = &bag.n;
+  p += x;
+  x
+}
+
+fn w6_local_amp_place(x: integer, bag: Bag) -> integer {
+  q = &slot_n(bag);
+  q = x;
+  x
+}
+
+fn w7_local_amp_vec(x: integer, bag: Bag) -> integer {
+  v = &bag.items;
+  v += [x];
+  x
+}
+
+fn w8_helper_amp_place(x: integer, bag: Bag) -> integer {
+  bump_int(slot_n(bag), x);
+  x
+}
+
+fn w_tup_fn(x: integer, tf: (fn(integer) -> integer, integer)) -> integer {
+  f = tf.0;
+  f(x) + tf.1
+}
+
+fn w11_gen_mut<T>(x: T, bag: Bag) -> T {
+  bag.n += 1;
+  x
+}
+
+fn run_deferred_bad<T>(xs: vector<T>, bag: Bag) -> integer {
+  cnt = 0;
+  for x in xs par(_ = w11_gen_mut(x, bag), 2) {
+    cnt += 1;
+  }
+  cnt
+}
+
+fn main() {
+  bag = Bag { n: 10, items: [1], tag: "ok" };
+  h = Holder { bag: Bag { n: 5, items: [], tag: "h" } };
+  cap = 99;
+  tf_var = (id_int, 3);
+
+  for x in [1, 2] par(r = w1_place_int(x, bag), 2) { println("{r}"); }
+  for x in [1, 2] par(r = w2_place_vec(x, bag), 2) { println("{r}"); }
+  for x in [1, 2] par(r = w3_place_text(x, bag), 2) { println("{r}"); }
+  for x in [1, 2] par(r = w4_place_struct(x, h), 2) { println("{r}"); }
+  for x in [1, 2] par(r = w4b_copy_struct(x, h), 2) { println("{r}"); }
+  for x in [1, 2] par(r = w5_local_amp_field(x, bag), 2) { println("{r}"); }
+  for x in [1, 2] par(r = w6_local_amp_place(x, bag), 2) { println("{r}"); }
+  for x in [1, 2] par(r = w7_local_amp_vec(x, bag), 2) { println("{r}"); }
+  for x in [1, 2] par(r = w8_helper_amp_place(x, bag), 2) { println("{r}"); }
+  for x in [1, 2] par(r = w_tup_fn(x, (fn(y: integer) -> integer { y + cap }, 3)), 2) { println("{r}"); }
+  for x in [1, 2] par(r = w_tup_fn(x, tf_var), 2) { println("{r}"); }
+  println("{run_deferred_bad([1, 2], bag)}");
+}
