@@ -1,0 +1,282 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-I-Map`, `@FR-I-Filter`, `@FR-I-Reduce`, `@FR-I-Comp`, `@FR-O-Complete`, `@FR-H-FreeTwice` —
+// `map`, `filter` and `reduce` compose cleanly across capturing closures, `-> const &T` / `-> &T`
+// views, `&` link parameters, temporary call lifetimes, untaken branches, NRVO tail-returned locals,
+// self-reading destinations (single-pass, loop, and literal-receiver), buffered-local loop rebinds,
+// nested/chained combinators, `iterator<boolean>` / `iterator<text>` / `iterator<(integer, text)>`
+// generators, scalar and heap-carrying tuple accumulators, struct / struct-enum literal `init`s,
+// `@FR-G-Default` interface default methods, generics, and late-declared callbacks and init calls.
+//
+// @falsified-at: bdb6f0421 — interpret exit 1 -> 0, native exit 1 -> 0
+// CHANNEL: compile exit, runtime assertions, and store leak / poison / double-free checks on
+//   --interpret and --native.
+// ARMED: LOFT_LEAK_CHECK=1 / LOFT_NATIVE_LEAK_CHECK=1, LOFT_STRICT_STORES=1, LOFT_POISON=1.
+// WITNESS: on bdb6f0421 free-call `map`/`filter`/`reduce` on `&` links, heap-carrying tuple
+//   accumulators, `"fn filter"` strings ahead of nested combinators, late-declared callbacks/inits,
+//   and generator tuple yields failed to compile, and self-reading / NRVO / struct-init combinators
+//   double-freed, poisoned, or leaked stores.
+// HOLDS: closures, views, `&` links, temporaries, NRVO, self-reading destinations, tuple/struct/enum
+//   accumulators, generators yielding false/empty/tuples, generics, interface defaults, and late defs.
+
+struct ES { k: text, v: integer }
+struct EH { k: text, v: integer }
+struct EI { k: text, v: integer }
+struct EV { k: text, v: integer }
+
+struct Db {
+  tag: text,
+  by_sorted: sorted<ES[k]>,
+  by_hash: hash<EH[k]>,
+  by_index: index<EI[k]>,
+  vec: vector<EV>
+}
+
+struct Cfg {
+  prefix: text,
+  bias: integer,
+  allow: vector<integer>
+}
+
+struct Acc {
+  sum: integer,
+  log: text
+}
+
+enum FoldState {
+  Empty,
+  Hold { sum: integer, log: text }
+}
+
+interface Catalog {
+  fn entries(self: const Self) -> const &sorted<ES[k]>
+  fn bonus(self: const Self) -> integer
+
+  fn boosted_values(self: const Self) -> vector<integer> {
+    b = self.bonus();
+    self.entries().filter(|e| { e.v > 10 }).map(|e| { e.v + b })
+  }
+
+  fn fold_catalog(self: const Self) -> Acc {
+    b = self.bonus();
+    self.entries().reduce(Acc { sum: 0, log: "" }, |a, e| {
+      Acc { sum: a.sum + e.v + b, log: "{a.log}{e.k}" }
+    })
+  }
+}
+
+fn entries(self: const Db) -> const &sorted<ES[k]> { self.by_sorted }
+fn bonus(self: const Db) -> integer { 5 }
+
+fn make_sorted() -> sorted<ES[k]> {
+  [ES { k: "b", v: 20 }, ES { k: "a", v: 10 }, ES { k: "c", v: 30 }]
+}
+
+fn make_hash() -> hash<EH[k]> {
+  [EH { k: "b", v: 20 }, EH { k: "a", v: 10 }, EH { k: "c", v: 30 }]
+}
+
+fn make_index() -> index<EI[k]> {
+  [EI { k: "b", v: 20 }, EI { k: "a", v: 10 }, EI { k: "c", v: 30 }]
+}
+
+fn make_db() -> Db {
+  Db {
+    tag: "live",
+    by_sorted: make_sorted(),
+    by_hash: make_hash(),
+    by_index: make_index(),
+    vec: [EV { k: "x", v: 7 }, EV { k: "y", v: 8 }]
+  }
+}
+
+fn view_sorted(self: const Db) -> const &sorted<ES[k]> { self.by_sorted }
+fn view_hash(self: const Db) -> const &hash<EH[k]> { self.by_hash }
+fn view_index(self: const Db) -> const &index<EI[k]> { self.by_index }
+fn mut_sorted(self: &Db) -> &sorted<ES[k]> { self.by_sorted }
+
+fn via_links(ls: &sorted<ES[k]>, lh: &hash<EH[k]>, lv: &vector<EV>) -> integer {
+  ls += [ES { k: "d", v: 40 }];
+  lh += [EH { k: "d", v: 40 }];
+  lv += [EV { k: "z", v: 9 }];
+  a = reduce(ls, 0, |acc, e| { acc + e.v });
+  b = map(lh, |e| { e.v }).reduce(0, |acc, x| { acc + x });
+  c = filter(lv, |e| { e.v > 7 }).reduce(0, |acc, e| { acc + e.v });
+  a + b + c
+}
+
+fn nrvo_map_local(db: const Db) -> vector<integer> {
+  out = db.view_sorted().map(|e| { e.v + 1 });
+  out
+}
+
+fn nrvo_reduce_local(db: const Db) -> vector<text> {
+  out = db.view_index().reduce([], fn(a: vector<text>, e: const EI) -> vector<text> { a + [e.k] });
+  out
+}
+
+fn cond_branch(db: const Db, take: boolean) -> vector<integer> {
+  if take {
+    db.by_sorted.map(|e| { e.v })
+  } else {
+    [99]
+  }
+}
+
+fn fold_sorted<U>(s: const sorted<ES[k]>, init: U, f: fn(U, const ES) -> U) -> U {
+  s.reduce(init, f)
+}
+
+fn fold_sorted_local<U>(s: const sorted<ES[k]>, init: U, f: fn(U, const ES) -> U) -> U {
+  res = fold_sorted(s, init, f);
+  res
+}
+
+fn gen_bools() -> iterator<boolean> {
+  yield true;
+  yield false;
+  yield true;
+  yield false;
+}
+
+fn gen_texts() -> iterator<text> {
+  yield "a";
+  yield "";
+  yield "b";
+  yield "";
+}
+
+fn gen_pairs() -> iterator<(integer, text)> {
+  yield (1, "one");
+  yield (2, "two");
+  yield (3, "three");
+}
+
+fn test_closures_nested_and_fn_strings() {
+  s = make_sorted();
+  h = make_hash();
+  cfg = Cfg { prefix: "item", bias: 100, allow: [10, 30] };
+  factor = 2;
+
+  fn_map_local = fn(e: const ES) -> text { "{cfg.prefix}#{e.k}:{e.v + factor}" };
+  fn_pred_local = fn(e: const ES) -> boolean { e.v != 20 };
+  fn_fold_local = fn(acc: vector<text>, e: const EH) -> vector<text> { acc + ["{cfg.prefix}={e.k}"] };
+  assert_eq("{map(s, fn_map_local)}", "[\"item#a:12\",\"item#b:22\",\"item#c:32\"]", "stored fn map");
+  assert_eq(len(s.filter(fn_pred_local)), 2, "stored fn filter");
+  assert_eq(len(h.reduce([], fn_fold_local)), 3, "stored fn reduce");
+
+  nested = s.map(|outer| {
+    h.filter(|inner| { inner.v <= outer.v })
+     .map(|inner| { inner.v * factor })
+     .reduce(cfg.bias, |a, x| { a + x })
+  });
+  assert_eq("{nested}", "[120,160,220]", "nested + chained combinators");
+}
+
+fn test_views_links_temporaries_nrvo_and_self_reads() {
+  db = make_db();
+  assert_eq("{nrvo_map_local(db)}", "[11,21,31]", "nrvo_map_local");
+  assert_eq("{nrvo_reduce_local(db)}", "[\"a\",\"b\",\"c\"]", "nrvo_reduce_local");
+  assert_eq("{cond_branch(db, false)}", "[99]", "untaken branch");
+  assert_eq("{cond_branch(db, true)}", "[10,20,30]", "taken branch");
+
+  mut_db = make_db();
+  assert_eq("{mut_db.mut_sorted().map(|e| { e.v })}", "[10,20,30]", "mut_sorted.map");
+  assert_eq(via_links(mut_db.by_sorted, mut_db.by_hash, mut_db.vec), 217, "via_links");
+
+  for round in 0..4 {
+    t = make_hash().reduce([], fn(a: vector<text>, e: EH) -> vector<text> { a + [e.k] });
+    v = make_db().view_sorted().map(|e| { e.v + round });
+    assert_eq(len(t), 3, "temp hash reduce");
+    assert_eq(v[0], 10 + round, "temp view_sorted map");
+  }
+
+  once = [100];
+  once = db.by_sorted.map(|e| { e.v + once[0] });
+  assert_eq("{once}", "[110,120,130]", "single-pass self-reading map");
+  once = [10, 20].map(|x| { x + once[0] });
+  assert_eq("{once}", "[120,130]", "literal-receiver self-reading map");
+
+  vals = [100];
+  for _ in 0..3 {
+    vals = db.by_sorted.map(|e| { e.v + vals[0] });
+  }
+  assert_eq("{vals}", "[130,140,150]", "loop self-reading map");
+
+  folded = [1];
+  for _ in 0..3 {
+    folded = db.by_sorted.reduce(folded, |a, e| { a + [e.v] });
+  }
+  assert_eq(len(folded), 10, "self-feeding sorted reduce");
+
+  vfolded = [1];
+  for _ in 0..3 {
+    vfolded = [10, 20].reduce(vfolded, |a, x| { a + [x] });
+  }
+  assert_eq(len(vfolded), 7, "self-feeding vector reduce");
+}
+
+fn test_generators_tuples_and_record_accumulators() {
+  assert_eq(gen_bools().reduce(0, |acc, b| { acc * 10 + (if b { 2 } else { 1 }) }), 2121, "gen_bools.reduce");
+  assert_eq(gen_texts().reduce("", |acc, s| { "{acc}[{s}]" }), "[a][][b][]", "gen_texts.reduce");
+  assert_eq(gen_pairs().reduce("", |acc, p| { "{acc}{p.0}={p.1};" }), "1=one;2=two;3=three;", "gen_pairs.reduce");
+
+  s = make_sorted();
+  tup_scalar = s.reduce((0, 1), |acc, e| { (acc.0 + e.v, acc.1 + 1) });
+  assert_eq(tup_scalar.0, 60, "tuple scalar .0");
+  assert_eq(tup_scalar.1, 4, "tuple scalar .1");
+
+  tup_s = s.reduce((0, ""), |acc, e| { (acc.0 + e.v, "{acc.1}{e.k}") });
+  assert_eq(tup_s.0, 60, "tuple heap sorted .0");
+  assert_eq(tup_s.1, "abc", "tuple heap sorted .1");
+
+  tup_g = gen_pairs().reduce((100, "p:"), |acc, p| { (acc.0 + p.0, "{acc.1}{p.1},") });
+  assert_eq(tup_g.0, 106, "tuple heap gen .0");
+  assert_eq(tup_g.1, "p:one,two,three,", "tuple heap gen .1");
+
+  empty_s: sorted<ES[k]> = [];
+  st_empty = empty_s.reduce(Hold { sum: 7, log: "seed" }, |acc, e| {
+    if acc is Hold { Hold { sum: acc.sum + e.v, log: "{acc.log}:{e.k}" } } else { Empty }
+  });
+  assert(st_empty is Hold && st_empty.sum == 7 && st_empty.log == "seed", "struct-enum empty reduce");
+
+  st_full = s.reduce(Hold { sum: 0, log: "s" }, |acc, e| {
+    if acc is Hold { Hold { sum: acc.sum + e.v, log: "{acc.log}:{e.k}" } } else { Empty }
+  });
+  assert(st_full is Hold && st_full.sum == 60 && st_full.log == "s:a:b:c", "struct-enum full reduce");
+}
+
+fn test_generics_interfaces_and_late_defs() {
+  db = make_db();
+  assert_eq("{db.boosted_values()}", "[25,35]", "iface default filter+map");
+  fc = db.fold_catalog();
+  assert_eq("{fc.sum}:{fc.log}", "75:abc", "iface default reduce");
+
+  gv = fold_sorted_local(db.by_sorted, [99], fn(a: vector<integer>, e: const ES) -> vector<integer> { a + [e.v] });
+  assert_eq("{gv}", "[99,10,20,30]", "generic fold_sorted_local vec");
+
+  lm = db.by_sorted.map(make_late_box);
+  lr = db.by_sorted.reduce(LateBox { title: "start", total: 0 }, fold_late);
+  lv = db.by_sorted.reduce(late_seed_vec(), |a, e| { a + [e.v] });
+  assert_eq(lm[0].title + "," + lm[2].title, "a!,c!", "late map");
+  assert_eq("{lr.title}:{lr.total}", "start/a/b/c:60", "late reduce");
+  assert_eq("{lv}", "[9,10,20,30]", "late init short-lambda reduce");
+}
+
+struct LateBox {
+  title: text,
+  total: integer
+}
+
+fn late_seed_vec() -> vector<integer> {
+  [9]
+}
+
+fn make_late_box(e: const ES) -> LateBox {
+  LateBox { title: "{e.k}!", total: e.v }
+}
+
+fn fold_late(a: LateBox, e: const ES) -> LateBox {
+  LateBox { title: "{a.title}/{e.k}", total: a.total + e.v }
+}
