@@ -1,0 +1,75 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// @FR-B-RefType-Return — synthesized polymorphic `enum` dispatchers (`@F20`) and multi-parameter
+// dynamic dispatchers (`@FR-Disp-Exhaustive`) propagate `returned_ref` / `returned_const` and
+// lower place returns across struct (including forward-declared structs), scalar, and `text`
+// variant fields, with reassigned plain binds copying (`@FR-B-Copy`) and live views writing through.
+//
+// @falsified-at: 723ce7967 — synthesized dispatchers omitted `returned_ref` and panicked at `variables[65535]`.
+// CHANNEL: assertions + store leak check on both backends (`--interpret` and `--native`).
+// ARMED: no instrument needed (default `--mode both-c` assertion + store-leak check).
+// WITNESS: `w.caption() = "gain"` panicked at `src/variables/mod.rs` (`index is 65535`) before `#2710`.
+// HOLDS: every assertion passes and zero stores leak on both backends.
+
+enum Widget {
+  Button { pos: FwdPt, clicks: integer, label: text },
+  Slider { origin: FwdPt, level: integer, title: text }
+}
+
+fn anchor(self: Button) -> &FwdPt { self.pos }
+fn anchor(self: Slider) -> &FwdPt { self.origin }
+
+fn metric(self: Button) -> &integer { self.clicks }
+fn metric(self: Slider) -> &integer { self.level }
+
+fn caption(self: Button) -> &text { self.label }
+fn caption(self: Slider) -> &text { self.title }
+
+fn pick_num(b: Button, _k: integer) -> &integer { b.clicks }
+fn pick_num(s: Slider, _k: integer) -> &integer { s.level }
+
+fn pick_txt(b: Button, _k: integer) -> &text { b.label }
+fn pick_txt(s: Slider, _k: integer) -> &text { s.title }
+
+struct FwdPt { x: integer, y: integer }
+
+fn shift(w: Widget, dx: integer, dy: integer) {
+  w.anchor().x += dx;
+  w.anchor().y += dy;
+}
+
+fn main() {
+  b: Widget = Button { pos: FwdPt { x: 1, y: 2 }, clicks: 10, label: "ok" };
+  s: Widget = Slider { origin: FwdPt { x: 5, y: 6 }, level: 50, title: "vol" };
+
+  // Polymorphic enum_dispatcher place writes across struct, integer, and text
+  shift(b, 10, 20);
+  shift(s, -2, 4);
+  b.metric() += 5;
+  s.metric() = 99;
+  b.caption() += "!";
+  s.caption() = "gain";
+
+  // Plain bind views; reassigned plain bind copies without overwriting variant field
+  v = b.anchor();
+  v.x += 1;
+  r = b.anchor();
+  r = FwdPt { x: 999, y: 999 };
+  assert_eq(r.x, 999, "reassigned copy holds new x");
+
+  // Multi-parameter dynamic_dispatcher place writes
+  pick_num(b, 0) += 2;
+  pick_txt(s, 0) += "_hi";
+
+  b_chk = match b {
+    Button { pos, clicks, label } => pos.x == 12 and pos.y == 22 and clicks == 17 and label == "ok!",
+    _ => false,
+  };
+  s_chk = match s {
+    Slider { origin, level, title } => origin.x == 3 and origin.y == 10 and level == 99 and title == "gain_hi",
+    _ => false,
+  };
+  assert(b_chk, "Button dispatch place writes failed: {b}");
+  assert(s_chk, "Slider dispatch place writes failed: {s}");
+}
