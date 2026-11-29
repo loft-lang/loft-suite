@@ -1,0 +1,55 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A BOUND METHOD RETURNING `Self` AT `text` DELIVERS ITS VALUE (`loft#2704`, `@FR-G-Mono`).
+// Inside a bounded generic `<T: Clampable>`, `x.clamp_hi(hi)` calls a bound stub typed `-> Self`,
+// which reserves a hidden `Reference(Self)` return slot (`__ref_1`).  When `T` specialises to
+// `text` and `fn clamp_hi(self: text, hi: text) -> text` promotes its return to a hidden `&text`
+// buffer (`__work_1: RefVar(Text)`), the monomorph must initialise `__ref_1` to `""` and pass
+// `OpCreateStack(__ref_1)` rather than a null `DbRef` (`store_nr = u16::MAX`), which panicked
+// `--interpret` (`index out of bounds`) and returned `""` on `--native`.
+//
+// Values hand-computed across `integer`, `text` (returning a parameter and returning a formatted
+// string), `value struct`, and heap `struct`.
+//
+// @falsified-at: 6bbc88fc2 — interpret exit 139 -> 0, native exit 1 -> 0
+// CHANNEL: exit — SIGSEGV (139) on interpret, assertion failure (1) on native.
+// ARMED: no instrument.
+// WITNESS: on 6bbc88fc2, `call_clamp("z", "m")` segfaults on `--interpret` and answers `""` instead of `"[m]"` on `--native`.
+// HOLDS: the `integer`, `value struct` and heap `struct` instances pass on both trees.
+
+interface Clampable {
+  fn clamp_hi(self: Self, hi: Self) -> Self
+}
+
+fn clamp_hi(self: integer, hi: integer) -> integer {
+  if self > hi { hi } else { self }
+}
+
+fn clamp_hi(self: text, hi: text) -> text {
+  if self > hi { "[{hi}]" } else { self }
+}
+
+value struct VScore { n: integer }
+fn clamp_hi(self: VScore, hi: VScore) -> VScore {
+  if self.n > hi.n { hi } else { self }
+}
+
+struct HScore { n: integer, tag: text }
+fn clamp_hi(self: HScore, hi: HScore) -> HScore {
+  if self.n > hi.n { HScore { n: hi.n, tag: "{self.tag}:{hi.tag}" } } else { self }
+}
+
+fn call_clamp<T: Clampable>(x: T, hi: T) -> T {
+  x.clamp_hi(hi)
+}
+
+fn test_bound_self_return_across_representations() {
+  assert_eq(call_clamp(12, 9), 9, "integer clamped");
+  assert_eq(call_clamp(4, 9), 4, "integer kept");
+  assert_eq(call_clamp("z", "m"), "[m]", "text clamped");
+  assert_eq(call_clamp("a", "m"), "a", "text kept");
+  assert_eq(call_clamp(VScore { n: 15 }, VScore { n: 8 }).n, 8, "value struct clamped");
+  hs = call_clamp(HScore { n: 20, tag: "cur" }, HScore { n: 10, tag: "max" });
+  assert(hs.n == 10 && hs.tag == "cur:max", "heap struct clamped: {hs.n} {hs.tag}");
+}

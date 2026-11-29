@@ -1,0 +1,196 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// AN INTERFACE `fn` MEMBER MAY CARRY A DEFAULT `{ … }` BODY (`@FR-G-Default`, `@PLN235`).
+// Omitting a defaulted member satisfies `(G-Sat)`, defining a concrete method on `C` overrides
+// the default both at direct calls and when a sibling default calls it on `self`, and both
+// bounded (`x.m()`, `m(x)`) and concrete (`c.m()`, `m(c)`) call spellings specialise the selected
+// definition in the parser (`@FR-G-Mono`, `@FR-G-Select`).
+//
+// Axes moved: implementor kind (`integer`, `text`, `value struct`, heap `struct`, struct-enum
+// `Shape` and variant `Circle`, generic struct `Boxed<T>`); return shape (`void`, `boolean`,
+// `integer`, `text`, `Self` with copy independence, `vector<Self>`, `Self.Rows` companion,
+// `-> const &integer` place return); override/chaining + declaration order; dot & free call
+// spellings + default & named parameters; symmetric mutual defaults with one side implemented;
+// all-defaulted interface; `<T: Short>` vs concrete override disambiguation.
+//
+// @falsified-at: 6bbc88fc2 — interpret exit 1 -> 0, native exit 1 -> 0
+// CHANNEL: exit — 6bbc88fc2 refuses `{` after an interface `fn` signature.
+// ARMED: LOFT_LEAK_CHECK=1.
+// WITNESS: on 6bbc88fc2, parsing `interface ForwardIface` fails with `Expect }` at the default body's `{`.
+// HOLDS: zero leaked stores and identical results on `--interpret` and `--native`.
+
+fn forward_caller<T: ForwardIface>(x: T) -> text {
+  "{x.outer()}:{outer(x)}"
+}
+
+interface ForwardIface {
+  fn outer(self: Self) -> integer {
+    self.middle() + 10
+  }
+  fn middle(self: Self) -> integer {
+    self.core() * 2
+  }
+  fn core(self: Self) -> integer
+}
+
+fn core(self: integer) -> integer { self }
+fn core(self: text) -> integer { len(self) }
+
+value struct VNum { v: integer }
+fn core(self: VNum) -> integer { self.v }
+fn middle(self: VNum) -> integer { self.v * 100 }
+
+struct HBox { v: integer, label: text }
+fn core(self: HBox) -> integer { self.v }
+fn outer(self: HBox) -> integer { 999 + self.v }
+
+interface RichReturn {
+  fn id_tag(self: Self) -> text
+  fn touch(self: Self) { }
+  fn is_empty_tag(self: Self) -> boolean { len(self.id_tag()) == 0 }
+  fn banner(self: Self, prefix: text = ">>", loud: boolean = false) -> text {
+    if loud { "{prefix} {self.id_tag()}!" } else { "{prefix} {self.id_tag()}" }
+  }
+  fn keep_first(self: Self, other: Self) -> Self {
+    if len(self.id_tag()) >= len(other.id_tag()) { self } else { other }
+  }
+  fn pair_with(self: Self, other: Self) -> vector<Self> {
+    [self, other]
+  }
+}
+
+fn id_tag(self: integer) -> text { "{self}" }
+fn id_tag(self: text) -> text { self }
+fn id_tag(self: VNum) -> text { "v{self.v}" }
+fn id_tag(self: HBox) -> text { self.label }
+
+enum Shape {
+  Circle { r: integer },
+  Square { s: integer }
+}
+fn id_tag(self: Shape) -> text {
+  match self { Circle { r } => "shape:c{r}", Square { s } => "shape:s{s}" }
+}
+fn id_tag(self: Circle) -> text { "circle:{self.r}" }
+
+struct Boxed<T> { item: T }
+fn id_tag(self: Boxed<integer>) -> text { "boxed:{self.item}" }
+
+interface RowCursor {
+  fn count_rows(self: Self) -> integer
+}
+struct MemRows { n: integer }
+fn count_rows(self: MemRows) -> integer { self.n }
+
+interface StoreDb {
+  type Rows: RowCursor
+  fn query_all(self: Self) -> Self.Rows
+  fn query_non_empty(self: Self) -> Self.Rows {
+    self.query_all()
+  }
+  fn total_count(self: Self) -> integer {
+    r: Self.Rows = self.query_non_empty();
+    r.count_rows()
+  }
+}
+struct MemDb { rows: integer }
+fn query_all(self: MemDb) -> MemRows { MemRows { n: self.rows } }
+
+interface SlotView {
+  fn slot_ref(self: const Self) -> const &integer
+  fn primary_ref(self: const Self) -> const &integer {
+    self.slot_ref()
+  }
+}
+struct Counter { n: integer }
+fn slot_ref(self: const Counter) -> const &integer { self.n }
+
+interface SymEq {
+  fn eq_val(self: Self, other: Self) -> boolean { !self.ne_val(other) }
+  fn ne_val(self: Self, other: Self) -> boolean { !self.eq_val(other) }
+}
+value struct TagId { id: integer }
+fn eq_val(self: TagId, other: TagId) -> boolean { self.id == other.id }
+
+interface Tagged {
+  fn kind_tag(self: Self) -> text {
+    _ = self;
+    "default-tag"
+  }
+}
+
+interface Short {
+  fn title_str(self: Self) -> text
+  fn summary(self: Self) -> text { "S:{self.title_str()}" }
+}
+interface Long {
+  fn title_str(self: Self) -> text
+  fn summary(self: Self) -> text { "L:{self.title_str()}" }
+}
+struct Article { t: text }
+fn title_str(self: Article) -> text { self.t }
+
+struct CustomArticle { t: text }
+fn title_str(self: CustomArticle) -> text { self.t }
+fn summary(self: CustomArticle) -> text { "C:{self.t}" }
+
+fn summary_as_short<T: Short>(x: T) -> text {
+  "{x.summary()}|{summary(x)}"
+}
+
+fn check_bounded_rich<T: RichReturn>(a: T, b: T) -> text {
+  a.touch();
+  p = a.pair_with(b);
+  k = keep_first(a, b);
+  "{a.is_empty_tag()}|{a.banner()}|{a.banner(loud: true)}|{banner(a, \"**\")}|{k.id_tag()}|{len(p)}"
+}
+
+fn test_default_bodies_across_matrix() {
+  assert_eq(forward_caller(4), "18:18", "int forward");
+  assert_eq(forward_caller("abc"), "16:16", "text forward");
+  vn = VNum { v: 3 };
+  assert_eq(forward_caller(vn), "310:310", "vnum chain override");
+  assert(vn.outer() == 310 && outer(vn) == 310, "vnum concrete outer");
+  hb = HBox { v: 5, label: "hello" };
+  assert_eq(forward_caller(hb), "1004:1004", "hbox direct override");
+  assert(hb.outer() == 1004 && hb.middle() == 10, "hbox concrete outer+middle");
+
+  assert_eq(check_bounded_rich(100, 7), "false|>> 100|>> 100!|** 100|100|2", "rich int");
+  assert_eq(check_bounded_rich("alpha", "b"), "false|>> alpha|>> alpha!|** alpha|alpha|2", "rich text");
+  assert_eq(check_bounded_rich(VNum { v: 12 }, VNum { v: 1 }), "false|>> v12|>> v12!|** v12|v12|2", "rich vnum");
+  hb2 = HBox { v: 9, label: "z" };
+  assert_eq(check_bounded_rich(hb, hb2), "false|>> hello|>> hello!|** hello|hello|2", "rich hbox");
+
+  kept = hb.keep_first(hb2);
+  kept.v = 77;
+  assert(hb.v == 5 && kept.v == 77, "copy independence: {hb.v} {kept.v}");
+
+  assert_eq("ok".banner(loud: true), ">> ok!", "concrete text named arg");
+  assert_eq(banner("ok", prefix: "--"), "-- ok", "free text named arg");
+  sh: Shape = Circle { r: 4 };
+  ci = Circle { r: 9 };
+  assert_eq(sh.banner(), ">> shape:c4", "enum default call");
+  assert_eq(ci.banner(), ">> circle:9", "variant default call");
+  bx = Boxed { item: 42 };
+  assert_eq(bx.banner(), ">> boxed:42", "generic struct default call");
+  bx_str = Boxed { item: "s" };
+  assert_eq(bx_str.kind_tag(), "default-tag", "generic struct all-defaulted call");
+
+  db = MemDb { rows: 17 };
+  assert_eq(db.total_count(), 17, "concrete assoc default");
+
+  ctr = Counter { n: 88 };
+  assert_eq(ctr.primary_ref(), 88, "place return default");
+
+  t1 = TagId { id: 1 };
+  t2 = TagId { id: 2 };
+  assert(t1.ne_val(t2) && !t1.ne_val(t1), "symmetric ne_val default");
+
+  assert(ctr.kind_tag() == "default-tag" && kind_tag(42) == "default-tag", "all-defaulted");
+
+  art = Article { t: "news" };
+  assert_eq(summary_as_short(art), "S:news|S:news", "bound disambiguates");
+  cart = CustomArticle { t: "news" };
+  assert(cart.summary() == "C:news" && summary(cart) == "C:news", "concrete override wins");
+}
