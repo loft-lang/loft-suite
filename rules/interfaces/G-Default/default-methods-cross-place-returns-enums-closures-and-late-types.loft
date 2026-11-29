@@ -1,0 +1,307 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// INTERFACE DEFAULT METHOD BODIES CROSSING PLACE RETURNS, POLYMORPHIC ENUM DISPATCHERS,
+// CAPTURING CLOSURES, NON-VECTOR COMBINATORS, `par(...)`, AND LATE RETURN TYPES
+// (`@FR-G-Default`, `@FR-G-Mono`, `@FR-B-RefType-Return`, `@FR-Disp-Dynamic`, `@PLN231` W0b).
+//
+// Exercises `self: &Self` default methods returning `-> &Self.Val` across multi-branch `if`/`else`
+// exits, `&integer` / `&text` links and store-text writes; capturing lambdas, comprehensions and
+// non-vector `reduce` over `sorted<Entry[k]>` inside default methods specialised at `integer`,
+// `text` and heap `struct`; multi-bound `<T: Short + Long>` diamond override disambiguation and
+// two-hop companion default chains; per-variant `&Variant -> &integer` polymorphic struct-enum
+// dispatchers satisfying an interface; `par(...)` read-only struct context workers; and heap
+// return types (`BelowBox`, `vector<BelowBox>`) declared below the interface.
+//
+// @falsified-at: dc3c3e66a — interpret exit 1 -> 0, native exit 1 -> 0
+// CHANNEL: exit — dc3c3e66a rejects `self: &Self` concrete dot-calls, `&` links on generic place
+//   returns, per-variant `&Variant` enum satisfaction, and below-interface return types.
+// ARMED: LOFT_LEAK_CHECK=1.
+// WITNESS: on dc3c3e66a, compiling this guard aborts with `Unknown field/method 'pick_slot'` on
+//   `ic.pick_slot(false)` and `does not implement EditableShape` on `Geo`.
+// HOLDS: zero leaked stores and identical results on `--interpret` and `--native`.
+
+// --- 1. Place-returning `self: &Self` defaults (`-> &Self.Val`) & `&` links ---
+interface MutSlot {
+  type Val
+  fn raw_slot(self: &Self) -> &Self.Val
+  fn seed_val(self: const Self, k: integer) -> Self.Val
+  fn alt_slot(self: &Self) -> &Self.Val {
+    self.raw_slot()
+  }
+  fn pick_slot(self: &Self, use_alt: boolean) -> &Self.Val {
+    if use_alt { self.alt_slot() } else { self.raw_slot() }
+  }
+  fn overwrite_slot(self: &Self, k: integer, use_alt: boolean) {
+    self.pick_slot(use_alt) = self.seed_val(k);
+  }
+}
+
+struct IntCell { a: integer, b: integer }
+fn raw_slot(self: &IntCell) -> &integer { self.a }
+fn seed_val(self: const IntCell, k: integer) -> integer { self.a * 0 + k }
+fn alt_slot(self: &IntCell) -> &integer { self.b }
+
+struct TextCell { s: text, tag: integer }
+fn raw_slot(self: &TextCell) -> &text { self.s }
+fn seed_val(self: const TextCell, k: integer) -> text { "t{k + self.tag * 0}" }
+
+struct Inner { x: integer, tag: text }
+struct StructCell { left: Inner, right: Inner, rev: integer }
+fn raw_slot(self: &StructCell) -> &Inner { self.left }
+fn seed_val(self: const StructCell, k: integer) -> Inner { Inner { x: k + self.rev * 0, tag: "s{k}" } }
+fn alt_slot(self: &StructCell) -> &Inner { self.right }
+
+fn set_both_generic<T: MutSlot>(x: T, k1: integer, k2: integer) {
+  x.pick_slot(false) = x.seed_val(k1);
+  x.overwrite_slot(k2, true);
+}
+
+interface IntBumper {
+  fn counter_mut(self: &Self) -> &integer
+  fn bump_by(self: &Self, d: integer) -> integer {
+    self.counter_mut() += d;
+    self.counter_mut()
+  }
+}
+
+fn counter_mut(self: &IntCell) -> &integer { self.a }
+fn generic_bump<T: IntBumper>(x: T, d: integer) -> integer { x.bump_by(d) }
+
+fn test_place_returns_and_links() {
+  ic = IntCell { a: 10, b: 20 };
+  ic.pick_slot(false) = 11;
+  ic.pick_slot(true) += 5;
+  assert(ic.a == 11 && ic.b == 25, "ic concrete: {ic.a}, {ic.b}");
+
+  lnk = &ic.pick_slot(true);
+  lnk = 99;
+  assert_eq(ic.b, 99, "ic link through default");
+  lnk2 = &pick_slot(ic, false);
+  lnk2 = 42;
+  assert_eq(ic.a, 42, "ic link through free-call default");
+
+  set_both_generic(ic, 3, 7);
+  assert(ic.a == 3 && ic.b == 7, "ic generic: {ic.a}, {ic.b}");
+  assert_eq(ic.bump_by(10), 13, "ic concrete bump_by");
+  assert_eq(generic_bump(ic, 7), 20, "ic generic bump_by");
+
+  tc = TextCell { s: "init", tag: 1 };
+  tc.pick_slot(true) = "updated";
+  assert_eq(tc.s, "updated", "tc concrete");
+  lt = &tc.pick_slot(true);
+  lt = "via_link";
+  assert_eq(tc.s, "via_link", "tc text link through default");
+  set_both_generic(tc, 1, 2);
+  assert_eq(tc.s, "t2", "tc generic");
+
+  sc = StructCell { left: Inner { x: 1, tag: "L" }, right: Inner { x: 2, tag: "R" }, rev: 0 };
+  for r in 0..6 {
+    set_both_generic(sc, r, r * 10);
+    sc.pick_slot(false).x += 100;
+  }
+  assert(sc.left.x == 105 && sc.left.tag == "s5", "sc left: {sc.left.x} {sc.left.tag}");
+  assert(sc.right.x == 50 && sc.right.tag == "s50", "sc right: {sc.right.x} {sc.right.tag}");
+}
+
+// --- 2. Closures, comprehensions, and non-vector `reduce` inside default bodies ---
+struct Entry { k: text, v: integer }
+
+interface Scorer {
+  fn weight(self: const Self, x: integer) -> integer
+  fn score_all(self: const Self, xs: const vector<integer>, bonus: integer) -> vector<integer> {
+    f = fn(n: integer) -> integer { self.weight(n) + bonus };
+    xs.map(f)
+  }
+  fn score_comp(self: const Self, xs: const vector<integer>, floor: integer) -> vector<integer> {
+    [for n in xs if self.weight(n) >= floor { self.weight(n) }]
+  }
+  fn fold_entries(self: const Self, bag: const sorted<Entry[k]>, seed: integer) -> vector<text> {
+    bag.reduce([], fn(acc: vector<text>, e: const Entry) -> vector<text> {
+      acc + ["{e.k}:{self.weight(e.v) + seed}"]
+    })
+  }
+}
+
+fn weight(self: integer, x: integer) -> integer { self * x }
+fn weight(self: const text, x: integer) -> integer { len(self) * 10 + x }
+
+struct Linear { m: integer, b: integer, name: text }
+fn weight(self: const Linear, x: integer) -> integer { self.m * x + self.b }
+
+fn run_bounded_scorer<T: Scorer>(s: const T, xs: const vector<integer>, bag: const sorted<Entry[k]>) -> text {
+  a = s.score_all(xs, 1);
+  c = s.score_comp(xs, 10);
+  f = s.fold_entries(bag, 2);
+  "{a}|{c}|{f}"
+}
+
+fn test_closures_and_non_vector_reduce() {
+  xs = [1, 2, 5];
+  bag: sorted<Entry[k]> = [Entry { k: "b", v: 4 }, Entry { k: "a", v: 2 }];
+  lin = Linear { m: 3, b: 4, name: "lin" };
+  assert_eq("{3.score_all(xs, 1)}", "[4,7,16]", "int concrete closure");
+  assert_eq("{\"hi\".score_comp(xs, 22)}", "[22,25]", "text concrete comp");
+  assert_eq("{lin.fold_entries(bag, 2)}", "[\"a:12\",\"b:18\"]", "struct concrete reduce");
+  assert_eq(run_bounded_scorer(3, xs, bag), "[4,7,16]|[15]|[\"a:8\",\"b:14\"]", "int bounded");
+  assert_eq(run_bounded_scorer("ab", xs, bag), "[22,23,26]|[21,22,25]|[\"a:24\",\"b:26\"]", "text bounded");
+  assert_eq(run_bounded_scorer(lin, xs, bag), "[8,11,20]|[10,19]|[\"a:12\",\"b:18\"]", "struct bounded");
+}
+
+// --- 3. Multi-bound diamond override & two-hop companion default chain ---
+interface LeafFmt {
+  fn raw_leaf(self: const Self) -> text
+  fn pretty_leaf(self: const Self) -> text { "<{self.raw_leaf()}>" }
+}
+
+struct LeafNode { s: text }
+fn raw_leaf(self: const LeafNode) -> text { self.s }
+
+struct CustomLeaf { s: text }
+fn raw_leaf(self: const CustomLeaf) -> text { self.s }
+fn pretty_leaf(self: const CustomLeaf) -> text { "[{self.s}]" }
+
+interface TreeHolder {
+  type Leaf: LeafFmt
+  fn root_leaf(self: const Self) -> Self.Leaf
+  fn describe_root(self: const Self) -> text {
+    lf: Self.Leaf = self.root_leaf();
+    lf.pretty_leaf()
+  }
+}
+
+struct PlainTree { v: text }
+fn root_leaf(self: const PlainTree) -> LeafNode { LeafNode { s: self.v } }
+
+struct FancyTree { v: text }
+fn root_leaf(self: const FancyTree) -> CustomLeaf { CustomLeaf { s: self.v } }
+
+fn check_tree<T: TreeHolder>(t: const T) -> text {
+  "{t.describe_root()}|{describe_root(t)}"
+}
+
+interface Short {
+  fn title_str(self: const Self) -> text
+  fn summary(self: const Self) -> text { "S:{self.title_str()}" }
+  fn short_only(self: const Self) -> text { "so:{self.title_str()}" }
+}
+
+interface Long {
+  fn title_str(self: const Self) -> text
+  fn summary(self: const Self) -> text { "L:{self.title_str()}" }
+  fn long_only(self: const Self) -> text { "lo:{self.title_str()}" }
+}
+
+struct OverriddenDoc { t: text }
+fn title_str(self: const OverriddenDoc) -> text { self.t }
+fn summary(self: const OverriddenDoc) -> text { "OVR:{self.t}" }
+
+fn both_bounds<T: Short + Long>(x: const T) -> text {
+  "{x.short_only()}|{x.long_only()}|{x.summary()}"
+}
+
+fn test_multibound_and_companion_chains() {
+  pt = PlainTree { v: "oak" };
+  ft = FancyTree { v: "pine" };
+  assert_eq(check_tree(pt), "<oak>|<oak>", "two-hop un-overridden");
+  assert_eq(check_tree(ft), "[pine]|[pine]", "two-hop overridden");
+  doc = OverriddenDoc { t: "spec" };
+  assert_eq(both_bounds(doc), "so:spec|lo:spec|OVR:spec", "diamond override");
+}
+
+// --- 4. Per-variant `&Variant` polymorphic struct-enum dispatchers ---
+interface EditableShape {
+  fn measure(self: const Self) -> integer
+  fn dim_mut(self: &Self) -> &integer
+  fn scaled_measure(self: const Self, k: integer) -> integer {
+    self.measure() * k
+  }
+  fn grow_dim(self: &Self, delta: integer) -> integer {
+    self.dim_mut() += delta;
+    self.scaled_measure(2)
+  }
+}
+
+enum Geo {
+  Disk { r: integer },
+  Box2 { w: integer, h: integer }
+}
+
+fn measure(self: const Disk) -> integer { self.r * self.r }
+fn measure(self: const Box2) -> integer { self.w * self.h }
+fn dim_mut(self: &Disk) -> &integer { self.r }
+fn dim_mut(self: &Box2) -> &integer { self.w }
+
+fn edit_generic<T: EditableShape>(g: T, delta: integer) -> integer {
+  g.grow_dim(delta)
+}
+
+fn test_per_variant_enum_dispatch() {
+  d: Geo = Geo::Disk { r: 3 };
+  b: Geo = Geo::Box2 { w: 4, h: 5 };
+  assert_eq(d.scaled_measure(10), 90, "enum concrete scaled disk");
+  assert_eq(b.scaled_measure(10), 200, "enum concrete scaled box");
+  assert_eq(d.grow_dim(2), 50, "enum concrete grow_dim disk");
+  assert_eq(edit_generic(b, 3), 70, "enum generic grow_dim box");
+}
+
+// --- 5. `par(...)` read-only struct context workers calling default methods ---
+interface LookupTable {
+  fn base_offset(self: const Self) -> const &integer
+  fn lookup_at(self: const Self, idx: integer) -> integer
+  fn adjusted(self: const Self, idx: integer) -> integer {
+    self.lookup_at(idx) + self.base_offset()
+  }
+}
+
+struct TableCtx { bias: integer, vals: vector<integer> }
+fn base_offset(self: const TableCtx) -> const &integer { self.bias }
+fn lookup_at(self: const TableCtx, idx: integer) -> integer { self.vals[idx] ?? 0 }
+
+fn worker_step(idx: integer, ctx: const TableCtx) -> integer { ctx.adjusted(idx) }
+fn generic_worker_step<T: LookupTable>(idx: integer, ctx: const T) -> integer { ctx.adjusted(idx) }
+fn worker_via_generic(idx: integer, ctx: const TableCtx) -> integer { generic_worker_step(idx, ctx) }
+
+fn test_par_context_default_methods() {
+  ctx = TableCtx { bias: 100, vals: [1, 2, 3, 4] };
+  idxs = [0, 1, 2, 3];
+  out1: vector<integer> = [];
+  for i in idxs par(b = worker_step(i, ctx), 2) { out1 += [b]; }
+  out2: vector<integer> = [];
+  for i in idxs par(b = worker_via_generic(i, ctx), 2) { out2 += [b]; }
+  assert_eq("{out1}", "[101,102,103,104]", "par concrete default");
+  assert_eq("{out2}", "[101,102,103,104]", "par generic default");
+}
+
+// --- 6. Below-interface declaration order for heap return types ---
+fn call_early<T: EarlyBuilder>(x: T, scale: integer) -> integer {
+  bx = x.make_scaled_box(scale);
+  vs = x.make_box_pair(scale);
+  x.box_slot_mut().w += bx.w + len(vs);
+  x.box_slot_mut().w
+}
+
+interface EarlyBuilder {
+  fn base_width(self: const Self) -> integer
+  fn box_slot_mut(self: &Self) -> &BelowBox
+  fn make_scaled_box(self: const Self, scale: integer) -> BelowBox {
+    BelowBox { w: self.base_width() * scale, tag: "b{scale}" }
+  }
+  fn make_box_pair(self: const Self, scale: integer) -> vector<BelowBox> {
+    [self.make_scaled_box(scale), self.make_scaled_box(scale + 1)]
+  }
+}
+
+struct BelowBox { w: integer, tag: text }
+struct LateMaker { base: integer, held: BelowBox }
+fn base_width(self: const LateMaker) -> integer { self.base }
+fn box_slot_mut(self: &LateMaker) -> &BelowBox { self.held }
+
+fn test_below_interface_return_types() {
+  m = LateMaker { base: 4, held: BelowBox { w: 10, tag: "init" } };
+  b1 = m.make_scaled_box(3);
+  assert(b1.w == 12 && b1.tag == "b3", "concrete late struct: {b1.w} {b1.tag}");
+  vp = m.make_box_pair(2);
+  assert(len(vp) == 2 && vp[0].w == 8 && vp[1].w == 12, "concrete late vec");
+  assert_eq(call_early(m, 5), 32, "early generic caller with late return types");
+}
