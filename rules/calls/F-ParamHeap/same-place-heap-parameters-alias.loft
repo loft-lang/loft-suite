@@ -1,0 +1,83 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// SAME-PLACE HEAP PARAMETERS ALIAS INSIDE THE CALLEE (`@FR-F-ParamHeap`).  Passing one struct,
+// vector or keyed collection — or a container alongside an undisturbed field projection of it —
+// to two parameters of one call binds both parameters to the same store.  A write through one
+// parameter is observed immediately when reading through the other in evaluation order, and in
+// the caller after the call returns, including when the reading parameter is declared `const`
+// (`const` covers writes through that parameter name, not mutations through a sibling parameter).
+// A C backend lowering must therefore never mark heap pointer parameters `restrict` without a
+// static disjointness proof over arguments and reachable fields.
+//
+// @falsified-at: none — conformance guard graduated from @PLN231 probe 16; both backends agree.
+// CHANNEL: assertion failures on --interpret and --native.
+// ARMED: no instrument; ordinary assertions plus suite leak check.
+// WITNESS: a backend that copied heap parameters or miscompiled aliased loads under C `restrict`
+//   would read the pre-write value (`1` instead of `10`, `2` instead of `99`, length `2` instead
+//   of `3`).
+// HOLDS: struct, const-sibling struct, nested struct projection, vector element + append, and
+//   hash record mutation on both backends.
+
+struct Inner { v: integer }
+struct Outer { inner: Inner, tag: integer }
+struct S { x: integer }
+struct Row { k: text, v: integer }
+
+fn both_struct(p: S, q: S) -> integer {
+  p.x = 10;
+  before = q.x;
+  q.x = before + 5;
+  p.x
+}
+
+fn write_and_const_read(p: S, q: const S) -> integer {
+  first = q.x;
+  p.x = first + 40;
+  q.x
+}
+
+fn outer_and_inner(o: Outer, inn: Inner) -> integer {
+  o.inner.v = 99;
+  seen = inn.v;
+  inn.v = seen + 1;
+  o.inner.v
+}
+
+fn both_vec(a: vector<integer>, b: const vector<integer>) -> integer {
+  a[0] = 70;
+  a += [30];
+  (b[0] ?? 0) * 10 + len(b)
+}
+
+fn both_hash(a: hash<Row[k]>, b: const hash<Row[k]>) -> integer {
+  a["x"].v = 55;
+  b["x"].v ?? -1
+}
+
+fn main() {
+  s = S { x: 1 };
+  r1 = both_struct(s, s);
+  assert_eq(r1, 15, "aliased struct parameters see sequential writes");
+  assert_eq(s.x, 15, "caller sees final aliased struct write");
+
+  c = S { x: 2 };
+  r2 = write_and_const_read(c, c);
+  assert_eq(r2, 42, "const parameter sees write through mutable sibling parameter");
+  assert_eq(c.x, 42, "caller sees write after const-sibling call");
+
+  o = Outer { inner: Inner { v: 2 }, tag: 7 };
+  r3 = outer_and_inner(o, o.inner);
+  assert_eq(r3, 100, "container and field-projection parameters alias");
+  assert_eq(o.inner.v, 100, "caller sees nested aliased write");
+
+  v = [1, 2];
+  r4 = both_vec(v, v);
+  assert_eq(r4, 703, "aliased vector parameters share element write and append");
+  assert_eq(len(v), 3, "caller sees vector growth");
+
+  h: hash<Row[k]> = [Row { k: "x", v: 9 }];
+  r5 = both_hash(h, h);
+  assert_eq(r5, 55, "aliased hash parameters share record mutation");
+  assert_eq(h["x"].v ?? -1, 55, "caller sees hash record mutation");
+}
