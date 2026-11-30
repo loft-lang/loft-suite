@@ -1,0 +1,147 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-G-Iface`, `@FR-G-Mono`, `@FR-G-Sat-Print`, `@FR-G-Companion`, `@FR-G-Default`, `@FR-E-Record`, `@FR-E-Is`, `@FR-N-Guard`, `@FR-B-RefType-Return`, `@FR-C-Shared`, `@FR-I-Map`, `@FR-I-Reduce` —
+// Pass 5 crossing (`@PLN231` `W8a`–`W8c`): forward-declared diamond superinterfaces and
+// forward-declared associated-type bounds cross with `-> &Self.Item` place returns, `B.Item`
+// companion parameters, monomorphised `type_of` / `field_value` / `#fields`, structural and `:j`
+// `Printable`, field-init shorthand (`Pt { x, y }`, `Pt { x, ..base }`), `is` / `is not`
+// alternations (including closure capture of narrowed bindings), non-vector `filter`/`reduce`,
+// and `par(...)` workers.
+//
+// @falsified-at: 9b4bfd893 — `interface Sub: Base`, `Pt { x, y }`, `is not`, `B.Item` parameters, and generic `#fields`/`Printable` `:j` failed to compile.
+// CHANNEL: compile + assertions + store leak check on both backends (`--interpret` and `--native`).
+// ARMED: no instrument needed.
+// WITNESS: on `9b4bfd893`, superbounds, shorthand, `is not`, and forward-declared companion bounds were rejected (and before `W8a`/`W8b`, open generic shorthand, closure capture of `is not` bindings, and forward-declared associated-type bounds failed).
+// HOLDS: every assertion passes with zero warnings and zero leaked stores on both backends.
+
+struct Metric {
+  key: text,
+  score: integer,
+}
+
+struct Pair<T> {
+  left: T,
+  right: T,
+}
+
+enum Packet {
+  Data { code: integer, tag: text },
+  Sync { code: integer, tag: text },
+  Noise { raw: integer },
+}
+
+fn read_item(self: const Metric) -> const &integer { self.score }
+fn edit_item(self: &Metric) -> &integer { self.score }
+fn tag_text(self: const Metric) -> text { self.key }
+operator compare(self: Metric, other: Metric) -> Ordering { self.score.compare(other.score) }
+fn stepped(self: integer, by: integer) -> integer { self + by }
+
+// Generic callers declared ABOVE the diamond interface hierarchy and `Steppable` bound:
+fn rank_diamond<T: TopItem>(x: const T) -> text { "top:{x.describe()}" }
+fn rank_diamond<T: DiamondBot>(x: const T) -> text { "bot:{x.describe()}:{x.summary()}" }
+
+fn boost_and_check<T: DiamondBot>(x: &T, delta: T.Item, target: T.Item) -> boolean {
+  x.edit_item() = target.stepped(delta);
+  x.read_item() == target.stepped(delta)
+}
+
+fn pair_json<T: Printable>(left: T, right: T) -> text {
+  p = Pair { left, right };
+  ti = type_of(left);
+  ints = 0;
+  for f in left#fields {
+    if f.value is FvInt { v } {
+      ints += v;
+    }
+  }
+  "{ti.name}:{ints}:{p:j}"
+}
+
+fn apply_fn(f: fn(integer) -> integer, v: integer) -> integer {
+  f(v)
+}
+
+fn eval_packet(p: Packet) -> integer {
+  if p is not Packet::Data { code, tag } | Packet::Sync { code, tag } {
+    return -1;
+  }
+  via_field = p.code + len(p.tag);
+  apply_fn(fn(z: integer) -> integer { len(tag) + z }, code + via_field)
+}
+
+fn worker_eval(m: Metric, bonus: integer) -> text {
+  score = m.score + bonus;
+  key = m.key;
+  m2 = Metric { key, score };
+  "{rank_diamond(m2)}={m2:j}"
+}
+
+fn main() {
+  h: hash<Metric[key]> = [
+    Metric { key: "a", score: 10 },
+    Metric { key: "b", score: 25 },
+    Metric { key: "c", score: 5 },
+  ];
+
+  big = h.filter(|m| { m.score >= 10 });
+  assert_eq(len(big), 2, "hash filter len");
+
+  total = h.reduce(0, |acc, m| { acc + m.read_item() });
+  assert_eq(total, 40, "hash reduce total");
+
+  m0 = Metric { key: "z", score: 1 };
+  assert(boost_and_check(m0, 2, 75), "boost_and_check via forward Steppable");
+  assert_eq(m0.score, 77, "mutated via superinterface -> &Self.Item");
+  assert_eq(rank_diamond(m0), "bot:left+right:z:[z]", "diamond specificity + override");
+
+  score = 9;
+  m1 = Metric { score, ..m0 };
+  pj = pair_json(m0, m1);
+  assert_eq(
+    pj,
+    `Metric:77:{{"left":{{"key":"z","score":77}},"right":{{"key":"z","score":9}}}}`,
+    "open generic shorthand + reflection + :j"
+  );
+
+  code = 10;
+  tag = "ok";
+  assert_eq(eval_packet(Packet::Data { code, tag }), 24, "Data packet");
+  assert_eq(eval_packet(Packet::Sync { code: 4, tag: "hi!" }), 14, "Sync packet");
+  assert_eq(eval_packet(Packet::Noise { raw: 99 }), -1, "Noise skipped");
+
+  out: vector<text> = [];
+  for item in big par(line = worker_eval(item, 3), 2) {
+    out += [line];
+  }
+  assert_eq(len(out), 2, "par len");
+  assert_eq(out[0], `bot:left+right:a:[a]={{"key":"a","score":13}}`, "par 0");
+  assert_eq(out[1], `bot:left+right:b:[b]={{"key":"b","score":28}}`, "par 1");
+}
+
+// Forward-declared diamond interface hierarchy (below `main` and generic callers)
+interface TopItem {
+  type Item: Steppable + Equatable
+  fn read_item(self: const Self) -> const &Self.Item
+  fn edit_item(self: &Self) -> &Self.Item
+  fn tag_text(self: const Self) -> text
+  fn describe(self: const Self) -> text { "top:{self.tag_text()}" }
+}
+
+interface LeftBranch: TopItem {
+  operator compare(self: Self, other: Self) -> Ordering
+  fn summary(self: const Self) -> text { "[{self.tag_text()}]" }
+}
+
+interface RightBranch: TopItem {
+  fn describe(self: const Self) -> text { "right:{self.tag_text()}" }
+}
+
+interface DiamondBot: LeftBranch + RightBranch {
+  fn describe(self: const Self) -> text { "left+right:{self.tag_text()}" }
+}
+
+// Forward-declared associated-type bound (declared below TopItem itself)
+interface Steppable {
+  fn stepped(self: Self, by: Self) -> Self
+}
