@@ -1,0 +1,128 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @catches: LOFT_NO_EXPLICIT_RETURN_DELIVERED — explicit `return f(fn(...) { ... })` walks the whole call subtree as escaping and leaks the closure record and its heap captures.
+// @catches: LOFT_NO_REBOUND_CAPTURED_FN_STAND_DOWN — rebinding a `fn` local after another closure captured it double-frees or leaks the first closure record and its captures across straight-line, branch, factory, and loop paths.
+//
+// `@FR-L-CapOwn`, `@FR-L-CapKeep`, `@FR-H-FreeTwice` — explicit `return` statements inspect only
+// result-position values when deciding whether a closure leaves the frame, and rebinding a `fn`
+// local captured by another closure releases every closure record and heap capture once across
+// straight-line, conditional, escaping-factory, and loop-pass shapes.
+//
+// @falsified-at: 9b4bfd893 — `explicit_ret_call` leaked `Tag` and its closure record on both backends, and `rebound_captured_fn` / `conditional_rebind_captured` double-freed `s1`'s initial closure record on both backends.
+// CHANNEL: store-records lifetime check + runtime refree/leak checks + assertions on both backends (`--interpret` and `--native`).
+// ARMED: LOFT_LEAK_CHECK=1 (set by the suite runner) and LOFT_STRICT_STORES=1.
+// WITNESS: on `9b4bfd893` (and under `LOFT_NO_EXPLICIT_RETURN_DELIVERED=1` / `LOFT_NO_REBOUND_CAPTURED_FN_STAND_DOWN=1`), `explicit_ret_call` leaks `Tag` and `rebound_captured_fn` aborts with `a store was freed twice`.
+// HOLDS: every assertion passes on both backends with zero leaks, zero double-frees, and zero `store_records` findings.
+
+struct Tag {
+  label: text,
+}
+
+fn run_once(f: fn(integer) -> integer) -> integer {
+  f(10)
+}
+
+// W5b-1: explicit `return` wrapping a synchronous call taking a heap-capturing closure.
+fn explicit_ret_call(n: integer) -> integer {
+  t = Tag { label: "v={n}" };
+  return run_once(fn(x: integer) -> integer { len(t.label) + x });
+}
+
+// W5b-2: branching explicit `return` statements wrapping synchronous calls.
+fn explicit_ret_branch(n: integer, pick: boolean) -> integer {
+  a = Tag { label: "a={n}" };
+  b = Tag { label: "bb={n}" };
+  if pick {
+    return run_once(fn(x: integer) -> integer { len(a.label) + x });
+  }
+  return run_once(fn(x: integer) -> integer { len(b.label) + x });
+}
+
+// W5b-3: control — explicit `return` directly delivering an escaping closure keeps its capture.
+fn make_escaping_explicit(n: integer, pick: boolean) -> fn(integer) -> integer {
+  a = Tag { label: "a={n}" };
+  b = Tag { label: "bb={n}" };
+  if pick {
+    return fn(x: integer) -> integer { len(a.label) + x };
+  }
+  return fn(x: integer) -> integer { len(b.label) + x };
+}
+
+// W5c-1: `s1` captured by `outer` and then rebound.
+fn rebound_captured_fn(n: integer) -> integer {
+  a = Tag { label: "a={n}" };
+  b = Tag { label: "bb={n}" };
+  s1 = fn(x: integer) -> integer { len(a.label) + x };
+  outer = fn(x: integer) -> integer { s1(x) };
+  s1 = fn(x: integer) -> integer { len(b.label) + x };
+  outer(1) + s1(2)
+}
+
+// W5c-2: `s1` called, rebound, and then captured by `outer`.
+fn rebound_before_capture(n: integer) -> integer {
+  a = Tag { label: "a={n}" };
+  b = Tag { label: "bb={n}" };
+  s1 = fn(x: integer) -> integer { len(a.label) + x };
+  first = s1(0);
+  s1 = fn(x: integer) -> integer { len(b.label) + x };
+  outer = fn(x: integer) -> integer { s1(x) };
+  first + outer(1) + s1(2)
+}
+
+// W5c-3: `s1` captured by `outer` and conditionally rebound.
+fn conditional_rebind_captured(n: integer, p: boolean) -> integer {
+  a = Tag { label: "a={n}" };
+  b = Tag { label: "bb={n}" };
+  s1 = fn(x: integer) -> integer { len(a.label) + x };
+  outer = fn(x: integer) -> integer { s1(x) };
+  if p {
+    s1 = fn(x: integer) -> integer { len(b.label) + x };
+  }
+  outer(1) + s1(2)
+}
+
+// W5c-4: factory returning `outer` after conditionally rebinding captured `s1`.
+fn make_outer_after_rebind(n: integer, p: boolean) -> fn(integer) -> integer {
+  a = Tag { label: "a={n}" };
+  b = Tag { label: "bb={n}" };
+  s1 = fn(x: integer) -> integer { len(a.label) + x };
+  outer = fn(x: integer) -> integer { s1(x) };
+  if p {
+    s1 = fn(x: integer) -> integer { len(b.label) + x };
+  }
+  outer
+}
+
+// W5c-5: loop rebind where `outer` captures pass 0's `s1` across 0, 1, and 3 iterations.
+fn loop_rebind_captured(n: integer, turns: integer) -> integer {
+  outer = fn(x: integer) -> integer { x };
+  s1 = fn(x: integer) -> integer { x };
+  for i in 0..turns {
+    t = Tag { label: "i={n + i}" };
+    s1 = fn(x: integer) -> integer { len(t.label) + x + i };
+    if i == 0 {
+      outer = fn(x: integer) -> integer { s1(x) };
+    }
+  }
+  outer(1) + s1(2)
+}
+
+fn main() {
+  assert(explicit_ret_call(5) == 13, "w5b explicit");
+  assert(explicit_ret_branch(5, true) == 13 && explicit_ret_branch(5, false) == 14, "w5b branch");
+  esc_t = make_escaping_explicit(5, true);
+  esc_f = make_escaping_explicit(5, false);
+  assert(esc_t(10) == 13 && esc_f(10) == 14, "w5b escaping");
+
+  assert(rebound_captured_fn(5) == 10, "w5c q1");
+  assert(rebound_before_capture(5) == 14, "w5c q2");
+  assert(conditional_rebind_captured(5, true) == 10 && conditional_rebind_captured(5, false) == 9, "w5c q3");
+
+  ot = make_outer_after_rebind(5, true);
+  of_fn = make_outer_after_rebind(5, false);
+  assert(ot(1) == 4 && of_fn(1) == 4, "w5c q4");
+
+  assert(loop_rebind_captured(5, 0) == 3, "w5c q5 0 turns");
+  assert(loop_rebind_captured(5, 1) == 9, "w5c q5 1 turn");
+  assert(loop_rebind_captured(5, 3) == 11, "w5c q5 3 turns");
+}
