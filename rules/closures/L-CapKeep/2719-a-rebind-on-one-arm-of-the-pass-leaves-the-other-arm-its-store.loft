@@ -1,0 +1,85 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @catches: LOFT_NO_PASS_END_OWNER_GIVE_BACK — the switch drops the give-back at the end of a pass, so the record's cascade frees the store `w` goes on reading, which is what this program checks.
+// loft#2719, `@FR-L-CapKeep` — A REBIND ON ONE ARM OF THE PASS LEAVES THE OTHER ARM ITS STORE.
+//
+// A closure built in a loop over a local `w` that the same loop reassigns under a condition
+// (`if flag { w = mk(); }`, moros's editor): where the arm runs, the record's owner slot holds
+// the displaced store and the pass end frees it; where it does not, the slot holds the store
+// `w` still names, and the record gives it back to the frame before its cascade
+// (`(L-CapKeep)`: a store is released by the LAST of its names, decided by store identity).
+// The store records follow both arms at once: their pair relation keeps which store the slot
+// and `w` name TOGETHER (STORE_RECORDS.md § The pair relation), so the arm that did not rebind
+// never reads as freeing `w`'s store.
+//
+// Every expected value is by hand: `mk()` is `[1, 2, 3]`; each pass of a build adds `1 + len` to
+// `t`, and each pass appends one `9`.
+//   b1 build after the condition, not taken: one store, t = (1 + 3) + (1 + 4) = 9, len 5.
+//   b1 taken: a fresh store each pass, t = (1 + 3) + (1 + 3) = 8, len 4.
+//   b2 build on the other arm, not taken: as b1 not taken, "5 9".
+//   b2 taken: no build, t = 0; a fresh store each pass, len 4.
+//   b1d b1 not taken, then a decoy of seven made after the loop: it keeps its own seven, `w`
+//      its five (a wrongful release lets the decoy take `w`'s store).
+//
+// Axes this file MOVES:  the condition taken or not; the build after the condition or on its
+//                        other arm (b2); a later allocation (b1d).
+// Axes it HOLDS FIXED:   one closure, passed inline to a call; the local minted by a call; two
+//                        passes of a `for` loop; the condition the same on both passes.
+//
+// @falsified-at: 283fa8d4f0 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 1 assertion failures -> 0
+// CHANNEL: an assertion failure — the decoy reuses the freed store and `w` reads its seven —
+//   or a corrupt reference (`LOFT_POISON`) / a strict-store use after free where those are armed.
+// HOLDS: clean under `LOFT_STRICT_STORES=1`, the leak check and the store records on both
+//   backends.
+
+struct World { w_v: vector<integer> }
+
+fn mk() -> World { World { w_v: [1, 2, 3] } }
+fn apply(f: fn(integer) -> integer) -> integer { f(1) }
+
+fn b1(flag: boolean) -> text {
+  w = mk();
+  t = 0;
+  for _ in 0..2 {
+    if flag { w = mk(); }
+    t = t + apply(fn(x: integer) -> integer { x + len(w.w_v) });
+    w.w_v += [9];
+  }
+  "{len(w.w_v)} {t}"
+}
+
+fn b2(flag: boolean) -> text {
+  w = mk();
+  t = 0;
+  for _ in 0..2 {
+    if flag { w = mk(); } else { t = t + apply(fn(x: integer) -> integer { x + len(w.w_v) }); }
+    w.w_v += [9];
+  }
+  "{len(w.w_v)} {t}"
+}
+
+fn b1d() -> text {
+  w = mk();
+  t = 0;
+  for i in 0..2 {
+    if i > 5 { w = mk(); }
+    t = t + apply(fn(x: integer) -> integer { x + len(w.w_v) });
+    w.w_v += [9];
+  }
+  decoy = World { w_v: [7, 7, 7, 7, 7, 7, 7] };
+  "{len(w.w_v)} {t} {len(decoy.w_v)}"
+}
+
+fn main() {
+  r1 = b1(false);
+  assert(r1 == "5 9", "b1 not taken: {r1}, want 5 9");
+  r2 = b1(true);
+  assert(r2 == "4 8", "b1 taken: {r2}, want 4 8");
+  r3 = b2(false);
+  assert(r3 == "5 9", "b2 not taken: {r3}, want 5 9");
+  r4 = b2(true);
+  assert(r4 == "4 0", "b2 taken: {r4}, want 4 0");
+  r5 = b1d();
+  assert(r5 == "5 9 7", "b1d a decoy after the loop: {r5}, want 5 9 7");
+  println("ok");
+}

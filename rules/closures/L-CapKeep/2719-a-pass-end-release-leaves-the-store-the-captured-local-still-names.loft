@@ -1,0 +1,98 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @catches: LOFT_NO_PASS_END_OWNER_GIVE_BACK — the switch drops the give-back at the end of a pass, so the record's cascade frees the store `w` goes on reading, which is what this program checks.
+// loft#2719, `@FR-L-CapKeep` — A PASS-END RELEASE LEAVES THE STORE THE CAPTURED LOCAL STILL NAMES.
+//
+// A closure built in a loop over a local `w` the same loop reassigns from a call: the
+// reassignment gives `w` an owner witness, and the build hands `w`'s store to the record's OWNER
+// slot (loft#2131).  At the end of the pass the record dies, and its cascade released that store
+// although `w` still named it — the next pass, and every read after the loop, used freed memory:
+// a corrupt reference on the interpreter, a use after free on C, and in moros's editor a world
+// that grew layers forever.  `(L-CapKeep)`: a store is released by the LAST of its names to let
+// go, decided by store identity, so the record gives the owner slot back to the frame first
+// wherever the local still names that store — as a rebuild already did.
+//
+// Every expected value is by hand: `mk()` is `[1, 2, 3]`; each pass adds `1 + len` to `t` and
+// appends one `9`.
+//   c1 reassigned before each build: a fresh store each pass, t = (1 + 3) + (1 + 3) = 8, len 4.
+//   c1d the same, then a decoy of seven made after the loop: it keeps its own seven, w its four.
+//   c2 reassigned after each build: the record keeps the displaced store and frees it; the
+//      second pass reads the fresh [1, 2, 3, 9], t = 4 + 5 = 9, len 4.
+//   c3 control: never reassigned — the shape that was right before.
+// The same defect with the reassignment under a condition (`if flag { w = mk(); }`, moros's
+// shape): `2719-a-rebind-on-one-arm-of-the-pass-leaves-the-other-arm-its-store.loft`.
+//
+// Axes this file MOVES:  before or after the build in the pass; present at all (c3).
+// Axes it HOLDS FIXED:   one closure, passed inline to a call; the local minted by a call; two
+//                        passes of a `for` loop; the reassignment unconditional.
+//
+// @falsified-at: 283fa8d4f0 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 1 assertion failures -> 0
+// @falsified-by: tests/falsified/2719-a-pass-end-release-leaves-the-store-the-captured-local-still-names.patch — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 1 assertion failures -> 0
+// CHANNEL: an assertion failure — the decoy reuses the freed store and `w` reads its seven —
+//   or a corrupt reference (`LOFT_POISON`) / a strict-store use after free where those are armed.
+// HOLDS: clean under `LOFT_STRICT_STORES=1`, the leak check and the store records on both
+//   backends.
+
+struct World { w_v: vector<integer> }
+
+fn mk() -> World { World { w_v: [1, 2, 3] } }
+fn apply(f: fn(integer) -> integer) -> integer { f(1) }
+
+fn c1() -> text {
+  w = mk();
+  t = 0;
+  for _ in 0..2 {
+    w = mk();
+    t = t + apply(fn(x: integer) -> integer { x + len(w.w_v) });
+    w.w_v += [9];
+  }
+  "{len(w.w_v)} {t}"
+}
+
+// c1 again, with a record made after the loop: it takes the store a wrongful release left free,
+// so a read of `w` answers the decoy's seven elements instead of `w`'s four — a wrong VALUE,
+// seen with no detector armed (c1 alone is caught by the store detectors, its values right).
+fn c1d() -> text {
+  w = mk();
+  t = 0;
+  for _ in 0..2 {
+    w = mk();
+    t = t + apply(fn(x: integer) -> integer { x + len(w.w_v) });
+    w.w_v += [9];
+  }
+  decoy = World { w_v: [7, 7, 7, 7, 7, 7, 7] };
+  "{len(w.w_v)} {t} {len(decoy.w_v)}"
+}
+
+fn c2() -> text {
+  w = mk();
+  t = 0;
+  for _ in 0..2 {
+    t = t + apply(fn(x: integer) -> integer { x + len(w.w_v) });
+    w = mk();
+    w.w_v += [9];
+  }
+  "{len(w.w_v)} {t}"
+}
+
+fn c3() -> text {
+  w = mk();
+  t = 0;
+  for _ in 0..2 {
+    t = t + apply(fn(x: integer) -> integer { x + len(w.w_v) });
+    w.w_v += [9];
+  }
+  "{len(w.w_v)} {t}"
+}
+
+fn main() {
+  r1 = c1();
+  assert(r1 == "4 8", "c1 reassigned before the build: {r1}, want 4 8");
+  r1d = c1d();
+  assert(r1d == "4 8 7", "c1d the same, a decoy after the loop: {r1d}, want 4 8 7");
+  r2 = c2();
+  assert(r2 == "4 9", "c2 reassigned after the build: {r2}, want 4 9");
+  r3 = c3();
+  assert(r3 == "5 9", "c3 control: {r3}, want 5 9");
+  println("ok");
+}

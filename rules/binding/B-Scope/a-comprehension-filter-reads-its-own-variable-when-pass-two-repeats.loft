@@ -1,0 +1,64 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-B-Scope` across a repeated pass 2 (@PLN233 phase 2, `@FR-O-Borrow-Final`): a
+// comprehension's filter reads its loop variable before the body records the binding, so the
+// read must find no binding recorded for it — also when pass 2 runs a body a second time.  The
+// scope record of the first run survived into the repeat, pointing at a block that had ended,
+// and `[for x in v if val(x) >= 0 { … }]` was refused as `local-out-of-scope`.  Seen in a real
+// program: gpu_host's `backends()` beside hex_voxel, whose returns made pass 2 repeat.
+//
+// What makes pass 2 repeat here is 2660b's trigger: `probe` calls `f`, declared below it, whose
+// return pass 2 learns only when it reaches `f`'s body.  `kept` and `kept_after` sit above and
+// below that pair, so the filter is in a body the repeat runs again either way.
+//
+// Every value by hand: `wrap(k)` nests `NdInt { n: k }` `k mod 3` spans deep; `probe` unwraps
+// it to `k`.  `kept` keeps the elements `val` answers: [4, 7] of `NdInt 4`, `NdNull`, `NdInt 7`
+// and `wrap(5)` (two spans deep, so `val` is -1).
+//
+// Axes this file MOVES:  the filtering function above or below the repeat's trigger; the filter
+//                        reading the variable directly or through a call.
+// Axes it HOLDS FIXED:   a vector comprehension with one filter; one repeat trigger (2660b's).
+//
+// @falsified-at: 22424367ac — interpret exit 1 -> 0, native exit 1 -> 0
+// @falsified-by: tests/falsified/a-comprehension-filter-reads-its-own-variable-when-pass-two-repeats.patch — interpret exit 1 -> 0, native exit 1 -> 0
+// CHANNEL: a compile error — the refused program has no output at all.
+//   HOLDS: the program compiles and prints its values on both backends.
+
+enum Node {
+  NdNull,
+  NdInt { n: integer },
+  NdSpan { pos: integer, inner: Node },
+  NdCall { def_nr: integer, args: vector<Node> }
+}
+
+fn val(x: Node) -> integer { match x { NdInt { n } => n, _ => -1 } }
+
+fn kept(v: vector<Node>) -> vector<integer> { [for x in v if val(x) >= 0 { val(x) }] }
+
+fn probe(code: Node) -> integer {
+  r = f(code);
+  recv = match r { NdCall { args: lra } => f(lra[0]!), _ => r };
+  val(recv)
+}
+
+fn f(n: Node) -> Node { match n { NdSpan { inner } => f(inner), _ => n } }
+
+struct Pair { a: integer, b: integer }
+
+fn kept_after(v: vector<Pair>) -> vector<integer> { [for p in v if p.b != 0 { p.a }] }
+
+fn wrap(k: integer) -> Node {
+  r = NdInt { n: k };
+  for i in 0..k % 3 { r = NdSpan { pos: i, inner: r }; }
+  r
+}
+
+fn main() {
+  assert(probe(wrap(5)) == 5, "probe unwraps 5");
+  got = kept([NdInt { n: 4 }, NdNull, NdInt { n: 7 }, wrap(5)]);
+  assert("{got}" == "[4,7]", "kept: {got}");
+  after = kept_after([Pair { a: 1, b: 0 }, Pair { a: 2, b: 3 }, Pair { a: 5, b: 1 }]);
+  assert("{after}" == "[2,5]", "kept_after: {after}");
+  println("ok {got} {after}");
+}
