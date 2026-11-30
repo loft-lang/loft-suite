@@ -1,0 +1,140 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-G-Mono` — `type_of`, `field_value` (single-position and path), `type_name`, and
+// `for f in x#fields` inside `<T>` generics specialise per concrete monomorph, matching their
+// hand-written concrete twins across structs, nullable fields, `&T` links, open generic struct
+// instances (`Grid<T>`), and nested `#fields` loops.
+//
+// @falsified-at: 9b4bfd893 — `type_of(x)` inside `fn<T>` returned `"__typevar_T#N"`, and `field_value` and `x#fields` were refused on type variables.
+// CHANNEL: assertions + store leak check on both backends (`--interpret` and `--native`).
+// ARMED: no instrument needed.
+// WITNESS: `schema_summary(p)` answered `"__typevar_T#0/..."`, and `field_value` / `#fields` inside `fn<T>` failed to compile.
+// HOLDS: every assertion passes and zero stores leak on both backends.
+
+struct Inner { code: integer, note: text }
+struct OuterDoc { title: text, inner: Inner }
+struct Pt { x: integer, label: text }
+struct NullableRow { id: integer, tag: text?, extra: integer?, active: boolean }
+struct Grid<T> { w: integer, cell: T }
+enum Shade { Red, Green }
+
+fn schema_summary<T>(x: T) -> text {
+  ti = type_of(x);
+  "{ti.name}/{ti.kind}/{len(ti.fields)}/{len(ti.variants)}/{ti.element}/{type_name(x)}/{type_name(T)}"
+}
+
+fn reflect_row<T>(row: T) -> text {
+  ti = type_of(row);
+  out = "{ti.name}:";
+  for f in ti.fields {
+    if f#count > 0 { out += ","; }
+    fv = field_value(row, f.position);
+    if fv.is_null {
+      out += "{f.name}=null";
+    } else if fv.kind == IntegerKind || fv.kind == LongKind {
+      out += "{f.name}={fv.i}";
+    } else if fv.kind == BooleanKind {
+      out += "{f.name}={fv.i == 1}";
+    } else if fv.kind == TextKind {
+      out += "{f.name}=[{fv.t}]";
+    } else {
+      out += "{f.name}=<{fv.kind}>";
+    }
+  }
+  out
+}
+
+fn read_nested_int<T>(doc: T, p0: integer, p1: integer) -> integer {
+  fv = field_value(doc, [p0, p1]);
+  fv.i
+}
+
+fn walk_fields<T>(row: T) -> text {
+  out = "";
+  for f in row#fields {
+    if out != "" { out += ";"; }
+    flag = if f.nullable { "?" } else { "" };
+    match f.value {
+      FvInt { v } | FvLong { v } => { out += "{f.name}{flag}={v}"; }
+      FvBool { v } => { out += "{f.name}{flag}={v}"; }
+      FvText { v } => { out += "{f.name}{flag}=({v})"; }
+      FvFloat { v } => { out += "{f.name}{flag}={v}"; }
+      FvSingle { v } => { out += "{f.name}{flag}={v}"; }
+      FvChar { v } => { out += "{f.name}{flag}={v}"; }
+    }
+  }
+  out
+}
+
+fn walk_ref_fields<T>(row: &T, replacement: T) -> text {
+  out = "";
+  for f in row#fields {
+    if f.value is FvInt { v } { out += "{f.name}={v} "; }
+    if f.value is FvLong { v } { out += "{f.name}={v} "; }
+    if f.value is FvText { v } { out += "{f.name}={v} "; }
+  }
+  row = replacement;
+  out
+}
+
+fn walk_grid<T>(g: Grid<T>) -> text {
+  out = "{type_of(g).name}|";
+  for f in g#fields {
+    if f.value is FvInt { v } { out += "{f.name}={v};"; }
+    if f.value is FvLong { v } { out += "{f.name}={v};"; }
+    if f.value is FvText { v } { out += "{f.name}={v};"; }
+  }
+  out
+}
+
+fn same_named_fields<A, B>(a: A, b: B) -> text {
+  hits = "";
+  for fa in a#fields {
+    for fb in b#fields {
+      if fa.name == fb.name {
+        if hits != "" { hits += ","; }
+        hits += fa.name;
+      }
+    }
+  }
+  hits
+}
+
+fn main() {
+  p = Pt { x: 42, label: "ada" };
+  assert_eq(schema_summary(p), "Pt/RecordKind/2/0//Pt/Pt", "struct schema");
+  assert_eq(schema_summary(7), "integer/IntegerKind/0/0//integer/integer", "int schema");
+  assert_eq(schema_summary(7000000000), "integer/IntegerKind/0/0//integer/integer", "wide int schema");
+  assert_eq(schema_summary(true), "boolean/BooleanKind/0/0//boolean/boolean", "bool schema");
+  assert_eq(schema_summary('z'), "character/CharacterKind/0/0//character/character", "char schema");
+  assert_eq(schema_summary(Shade.Red), "Shade/EnumKind/0/2//Shade/Shade", "enum schema");
+  assert_eq(schema_summary([p]), "vector<Pt>/VectorKind/0/0/Pt/vector<Pt>/vector<Pt>", "vec schema");
+
+  r1 = NullableRow { id: 9, tag: "ok", extra: null, active: true };
+  assert_eq(reflect_row(p), "Pt:x=42,label=[ada]", "reflect_row Pt");
+  assert_eq(reflect_row(r1), "NullableRow:id=9,tag=[ok],extra=null,active=true", "reflect_row NullableRow");
+
+  doc = OuterDoc { title: "top", inner: Inner { code: 777, note: "deep" } };
+  ti_doc = type_of(doc);
+  ti_in = type_of(doc.inner);
+  pos_inner = ti_doc.fields[1].position;
+  pos_code = ti_in.fields[0].position;
+  assert_eq(read_nested_int(doc, pos_inner, pos_code), 777, "field_value path in generic");
+
+  assert_eq(walk_fields(p), "x=42;label=(ada)", "walk_fields Pt");
+  assert_eq(walk_fields(r1), "id=9;tag?=(ok);extra?=null;active=true", "walk_fields NullableRow");
+  p_mut = Pt { x: 42, label: "ada" };
+  assert_eq(walk_ref_fields(p_mut, Pt { x: 99, label: "grace" }), "x=42 label=ada ", "walk_ref_fields &Pt");
+  assert_eq(p_mut.x, 99, "walk_ref_fields updated &Pt");
+
+  gi = Grid { w: 3, cell: 99 };
+  gt = Grid { w: 4, cell: "hello" };
+  gp = Grid { w: 5, cell: p };
+  assert_eq(walk_grid(gi), "Grid<integer>|w=3;cell=99;", "walk_grid int");
+  assert_eq(walk_grid(gt), "Grid<text>|w=4;cell=hello;", "walk_grid text");
+  assert_eq(walk_grid(gp), "Grid<Pt>|w=5;", "walk_grid struct skips non-scalar cell");
+
+  assert_eq(same_named_fields(Pt { x: 1, label: "a" }, Grid { w: 2, cell: 3 }), "", "disjoint");
+  assert_eq(same_named_fields(r1, NullableRow { id: 2, tag: null, extra: 5, active: false }), "id,tag,extra,active", "nested #fields");
+}
