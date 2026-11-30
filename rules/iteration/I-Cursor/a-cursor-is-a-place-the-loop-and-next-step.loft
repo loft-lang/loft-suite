@@ -1,0 +1,95 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A CURSOR IS A PLACE: THE LOOP AND `next` STEP IT (`@FR-I-Cursor`, with `@FR-Op-Name`).  `for x
+// in c` steps `c` itself — a handler handed `c` inside the loop takes from the same stream, after
+// the loop `c` is where the loop left it, a `break` leaves it mid-way — and `next(c)` / `c.next()`
+// take one item, on a type with `operator next`, through a bound in a generic, and on a generator.
+// A copy is walked only when written: `d = c`.  @PLN236 C10.
+//
+// Axes it MOVES: the holder (a variable, a parameter, a field, an element, a temporary, a
+//   copy), the stepper (the loop, `next(c)`, `c.next()`, a handler, a generic), and the stop
+//   (the end, a `break`).
+// Values hand-computed: `Cd { n: k }` answers k, k-1, …, 1, then null.
+//
+// @falsified-at: 5e6c8404b0 — a `for` over a cursor variable walked a copy (`c.n` stayed 3, a
+//   handler took the item the loop then gave again), and `next(c)` / `c.next()` / `g.next()` were
+//   refused, interpret and native.
+// CHANNEL: the asserts.
+// ARMED: no instrument.
+// WITNESS: each message prints the walk and the cursor after it.
+// HOLDS: the explicit copy leaves `c` unmoved.
+
+struct Cd { n: integer }
+operator next(self: Cd) -> integer? { if self.n <= 0 { return null; } v = self.n; self.n = v - 1; v }
+struct CdHold { cur: Cd }
+interface CdSteps { operator next(self: Self) -> integer? }
+
+fn cd_take(c: Cd) -> integer { next(c) ?? -1 }
+fn cd_drain(c: Cd) -> text { s = ""; for x in c { s += " {x}"; } s.trim() }
+fn cd_two<T: CdSteps>(it: T) -> text { a = next(it) ?? 0; b = it.next() ?? 0; "{a} {b}" }
+fn cd_gen() -> iterator<integer> { for i in 1..4 { yield i; } }
+
+fn test_the_loop_steps_the_variable() {
+  c = Cd { n: 3 };
+  for x in c { }
+  assert(c.n == 0, "after the loop: {c.n}");
+  d = Cd { n: 3 };
+  s = "";
+  for x in d { s += " {x}"; if x == 2 { break; } }
+  s += " |";
+  for y in d { s += " {y}"; }
+  assert(s == " 3 2 | 1", "break, then resume: {s}");
+  e = Cd { n: 3 };
+  t = cd_drain(e);
+  assert(t == "3 2 1" && e.n == 0, "through a parameter: {t} {e.n}");
+}
+
+fn test_a_handler_takes_from_the_same_stream() {
+  c = Cd { n: 3 };
+  s = "";
+  for x in c { if x == 3 { s += " {x}:{cd_take(c)}"; } else { s += " {x}"; } }
+  assert(s == " 3:2 1" && c.n == 0, "handler: {s}");
+}
+
+fn test_next_and_its_method_spelling() {
+  c = Cd { n: 3 };
+  a = next(c);
+  b = c.next();
+  s = "{a} {b} |";
+  for x in c { s += " {x}"; }
+  assert(s == "3 2 | 1", "steps: {s}");
+  w = Cd { n: 3 };
+  r = "";
+  while true { x = next(w) ?? break; r += " {x}"; }
+  assert(r == " 3 2 1" && next(w) == null, "while: {r}");
+  g = cd_gen();
+  ga = next(g);
+  gb = g.next();
+  q = "{ga} {gb} |";
+  for x in g { q += " {x}"; }
+  assert(q == "1 2 | 3", "generator: {q}");
+  k = Cd { n: 3 };
+  z = cd_two(k);
+  assert(z == "3 2" && k.n == 1, "generic: {z} {k.n}");
+}
+
+fn test_other_holders() {
+  h = CdHold { cur: Cd { n: 2 } };
+  for x in h.cur { }
+  v = [Cd { n: 2 }];
+  for x in v[0] { }
+  t = "";
+  for x in Cd { n: 2 } { t += " {x}"; }
+  c = Cd { n: 3 };
+  d = c;
+  for x in d { }
+  assert(h.cur.n == 0 && v[0].n == 0 && t == " 2 1" && c.n == 3 && d.n == 0, "holders");
+}
+
+fn main() {
+  test_the_loop_steps_the_variable();
+  test_a_handler_takes_from_the_same_stream();
+  test_next_and_its_method_spelling();
+  test_other_holders();
+}
