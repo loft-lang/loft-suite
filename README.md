@@ -93,3 +93,9 @@ deleted from it except by PROMOTION: when a rule is built out, each attic progra
 explains is either subsumed (the rule's cells already cover it — deleted, the commit naming
 the cell) or promoted (moved under the rule with a hand-computed answer).  The attic only
 shrinks.
+
+An attic program ran from loft's root there.  One that `use`s a library of loft's own `lib/`
+(the lexer, the parser) still does: the runner runs it from the checkout the `--loft` binary
+was built in (`loft_tree`, `cell_cwd`).  Every other cell runs from this directory, so a file
+an attic program writes by a relative path lands here.  An installed binary has no checkout,
+and such a program cannot find its library.
