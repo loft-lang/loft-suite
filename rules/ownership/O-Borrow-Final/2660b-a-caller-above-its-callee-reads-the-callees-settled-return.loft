@@ -1,0 +1,87 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#2660, @PLN233 phase 2 — `@FR-O-Borrow-Final`: a caller reads its callee's FINAL return,
+// also when the callee is declared BELOW it.  `f` answers a recursive call from a match arm:
+// pass 1 records it as borrowing `n`, pass 2 learns it returns its own buffer.  `probe` is
+// parsed before `f`'s body on every pass, so a single pass 2 typed `probe`'s calls against
+// pass 1's answer: `recv` read as a view of the subject and its store was never freed, one
+// `Node` per call, both backends.  Pass 2 now repeats while a caller read a return it then
+// changed, each repeat starting every body as pass 2 began it.
+//
+// Every value by hand: `wrap(k)` nests `NdInt { n: k }` `k mod 3` spans deep, which `f` (and
+// `f2`/`h2` in turns) unwraps; `probe` answers the wrapped `k`.
+//
+// Axes this file MOVES:  the callee recursive in itself (`f`), mutually recursive (`f2` <-> `h2`)
+//                        or a plain view (`same`, a control: its return never changes); one call
+//                        or a loop of them; the span depth 0..2; backends.
+// Axes it HOLDS FIXED:   every callee is declared BELOW its caller (the ABOVE form is
+//                        2660-a-callers-borrow-list-is-the-final-passs.loft); the argument views
+//                        the subject (an element of a payload vector).
+//
+// @falsified-at: 9b4bfd893d — interpret leaked kt=100 Node×5 -> clean, native leaked kt=100 Node×5 -> clean
+// CHANNEL: the leak check — `recv` read as a view of the subject, and its store was never freed.
+//   ARMED: `LOFT_LEAK_CHECK=1`, which the suite runner arms for every cell.
+//   HOLDS: every assertion is green on both trees: the values were right, the store was left.
+
+enum Node {
+  NdNull,
+  NdInt { n: integer },
+  NdSpan { pos: integer, inner: Node },
+  NdCall { def_nr: integer, args: vector<Node> }
+}
+
+fn val(x: Node) -> integer { match x { NdInt { n } => n, _ => -1 } }
+
+// The issue's program, `f` declared below.
+fn probe(code: Node) -> integer {
+  recv = match f(code) { NdCall { args: lra } => f(lra[0]!), _ => Node.NdNull };
+  val(recv)
+}
+
+// The same through a mutually recursive pair declared below.
+fn probe_mutual(code: Node) -> integer {
+  recv = match f2(code) { NdCall { args: lra } => f2(lra[0]!), _ => Node.NdNull };
+  val(recv)
+}
+
+// Control: a callee below whose return is a plain view of its argument.
+fn probe_view(code: Node) -> integer {
+  v = same(code);
+  val(v)
+}
+
+fn f(n: Node) -> Node { match n { NdSpan { inner } => f(inner), _ => n } }
+
+fn f2(n: Node) -> Node { match n { NdSpan { inner } => h2(inner), _ => n } }
+
+fn h2(n: Node) -> Node { match n { NdSpan { inner } => f2(inner), _ => n } }
+
+fn same(n: Node) -> Node { n }
+
+fn wrap(k: integer) -> Node {
+  r = Node::NdInt { n: k };
+  for i in 0..k % 3 { r = Node::NdSpan { pos: i, inner: r }; }
+  r
+}
+
+fn main() {
+  d = Node::NdCall { def_nr: 1, args: [Node::NdInt { n: 7 }] };
+  assert(probe(d) == 7, "probe: {probe(d)}");
+  assert(probe_mutual(d) == 7, "probe_mutual: {probe_mutual(d)}");
+  // A loop of calls through spans 0, 1 and 2 deep: 10 + 11 + 12 + 13 = 46.
+  total = 0;
+  mutual = 0;
+  for k in 10..14 {
+    total += probe(Node::NdCall { def_nr: k, args: [wrap(k)] });
+    mutual += probe_mutual(Node::NdCall { def_nr: k, args: [wrap(k)] });
+  }
+  assert(total == 46, "loop total: {total}");
+  assert(mutual == 46, "mutual total: {mutual}");
+  // The subject's other arm: no call, the null answer.
+  assert(probe(Node::NdInt { n: 3 }) == -1, "other arm");
+  // The control: 100 + 200 + 300 = 600.
+  vt = 0;
+  for k in 1..4 { vt += probe_view(Node::NdInt { n: k * 100 }); }
+  assert(vt == 600, "view total: {vt}");
+}
