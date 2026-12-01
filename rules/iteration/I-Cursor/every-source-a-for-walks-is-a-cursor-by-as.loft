@@ -1,0 +1,94 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// EVERY SOURCE A `for` WALKS IS A CURSOR BY `as` (`@FR-I-Cursor`).  `x as iterator<T>` steps
+// the same items in the same order as `for x in …` — a vector's elements (a literal, a variable,
+// a slice, records), a text's characters, a type with `operator next` (stepped in place: its
+// own record moves) — and takes what the cursor type keeps: `#count`, `#break` in a handler.
+// A generic over the stdlib `Steps` bound walks any type with `operator next`, its item an
+// associated `C.Item`.  @PLN236 C10 L4.
+//
+// Axes it MOVES: the source (literal, variable, slice, record elements, text, struct cursor),
+//   the stepper (`next`, `for`, a handler, a generic), what is kept (`#count`, `#break`), and
+//   who made the cursor (here, `yield from` a function).
+// Values hand-computed per cell.
+//
+// @falsified-at: 5e6c8404b0 — `v as iterator<T>` was "Unknown cast from vector<integer> to
+//   iterator<integer>", and `for x in c` over a bound `C: Steps` was "operator '==' requires a
+//   concrete type", interpret and native.
+// CHANNEL: the asserts.
+// ARMED: no instrument.
+// WITNESS: each message prints the walk.
+// HOLDS: `every-source-a-for-walks-is-a-cursor-by-as-refused` beside it.
+
+struct P { n: text }
+struct Cd { n: integer }
+operator next(self: Cd) -> integer? { if self.n <= 0 { return null; } v = self.n; self.n = v - 1; v }
+struct Tc { items: vector<text>, i: integer }
+operator next(self: Tc) -> text? { if self.i >= len(self.items) { return null; } t = self.items[self.i]; self.i += 1; t }
+
+fn test_a_vector_stepped_and_walked() {
+  it = [1, 2, 3] as iterator<integer>;
+  a = next(it) ?? 0;
+  s = "";
+  for x in it { s += " {x}"; }
+  v = [10, 20, 30, 40];
+  for x in v[1..3] as iterator<integer> { s += " {x}"; }
+  for p in [P { n: "p" }, P { n: "q" }] as iterator<P> { s += " {p.n}"; }
+  assert(a == 1 and s == " 2 3 20 30 p q", "vector: {a} |{s}");
+}
+
+fn test_a_text_by_characters() {
+  s = "";
+  for c in "aé€" as iterator<character> { s += " {c}"; }
+  assert(s == " a é €", "text: {s}");
+}
+
+fn test_a_struct_cursor_moves_in_place() {
+  c = Cd { n: 3 };
+  it = c as iterator<integer>;
+  a = next(it) ?? 0;
+  s = "";
+  for x in it { s += " {x}"; }
+  assert(a == 3 and s == " 2 1" and c.n == 0, "struct cursor: {a} |{s} | {c.n}");
+}
+
+fn take_file(it: iterator<text[#count]>) -> text { next(it) ?? "" }
+fn test_an_argument_parser() {
+  it = ["-ab", "--file", "x.txt", "--", "y", "z"] as iterator<text[#count]>;
+  fl = "";
+  f = "";
+  rest = "";
+  for a in it {
+    if a == "--" { for r in it { rest += " {r}"; } }
+    else if a == "--file" { f = take_file(it); }
+    else if a.starts_with("-") { fl += a[1..]; }
+  }
+  assert(fl == "ab" and f == "x.txt" and rest == " y z" and it#count == 6, "args: {fl} {f}{rest} {it#count}");
+}
+
+fn opt(it: iterator<text[#break]>, a: text) { if a == "--" { it#break; } }
+fn test_a_handler_breaks_the_walk() {
+  it = ["-a", "-b", "--", "x"] as iterator<text>;
+  s = "";
+  for a in it { opt(it, a); s += " {a}"; }
+  n = next(it) ?? "none";
+  assert(s == " -a -b" and n == "x", "break: {s} | {n}");
+}
+
+fn made() -> iterator<integer> { v = [1, 2]; yield from v as iterator<integer>; }
+fn test_a_cursor_made_in_a_function() {
+  s = "";
+  for x in made() { s += " {x}"; }
+  assert(s == " 1 2", "made: {s}");
+}
+
+fn steps<C: Steps>(c: C) -> iterator<C.Item> { for x in c { yield x; } }
+fn test_a_generic_over_steps() {
+  c = Cd { n: 3 };
+  t = Tc { items: ["x", "y"], i: 0 };
+  s = "";
+  for x in steps(c) { s += " {x}"; }
+  for w in steps(t) { s += " {w}"; }
+  assert(s == " 3 2 1 x y" and c.n == 0, "generic: {s} | {c.n}");
+}

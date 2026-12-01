@@ -1,0 +1,70 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// DISPLAY USES A TYPE'S OWN TEXT AT EVERY DEPTH; DATA NEVER (`@FR-F-Mode`, @C177).  A type with
+// its own `operator to_text` renders by it in `"{x}"` and `x as text` — on its own, as a
+// vector's element, as a struct's field, as a variant's field, two levels down, in a tuple
+// member, inside a generic — and the `:j` / `:#j` JSON form is the built-in rendering at every
+// depth, the value itself included, and reads back.  A null field of such a type is `null`, an
+// override's text goes in as written (quotes and braces too), and a nested override receives
+// the empty spec while a top-level one keeps its own.  @PLN236 C11.
+//
+// Axes it MOVES: the mode (display, data, pretty data), the depth (0, 1, 2), the holder (vector,
+//   struct, variant, tuple, generic), the override's shape (with and without a spec), the
+//   field's presence (null), and the override's text (plain, with quotes and braces).
+// Values hand-computed per cell.
+//
+// @falsified-at: 5e6c8404b0 — a nested value rendered by the built-in form (`[{a:1}]`,
+//   `{m:{a:1},n:3}`), and `{m:j}` wrote the display text `M1`, interpret and native.
+// CHANNEL: the asserts.
+// ARMED: no instrument.
+// WITNESS: each message prints the rendering.
+
+struct M { a: integer }
+operator to_text(self: M) -> text { "M{self.a}" }
+struct W { m: M, n: integer }
+struct Deep { ws: vector<W> }
+enum V { One { m: M }, Two }
+struct D { v: integer }
+operator to_text(self: D, spec: text) -> text { if spec == "" { "<{self.v}>" } else { "[{spec}]" } }
+struct H { d: D, n: integer }
+struct N { m: M?, n: integer }
+struct Q { a: integer }
+operator to_text(self: Q) -> text { "q\"{{}}\"" }
+fn shown<T: Printable>(x: T) -> text { "{x}" }
+
+fn test_display_at_every_depth() {
+  m = M { a: 1 };
+  w = W { m: M { a: 1 }, n: 3 };
+  v: V = One { m: M { a: 2 } };
+  d = Deep { ws: [W { m: M { a: 1 }, n: 2 }, W { m: M { a: 3 }, n: 4 }] };
+  t = (M { a: 5 }, 6);
+  s = "{m} {m as text} {[M { a: 1 }, M { a: 2 }]} {w} {v} {d} {t.0} {shown([M { a: 7 }])}";
+  assert(s == "M1 M1 [M1,M2] {{m:M1,n:3}} One {{m:M2}} {{ws:[{{m:M1,n:2}},{{m:M3,n:4}}]}} M5 [M7]", "display: {s}");
+}
+
+fn test_data_never_and_reads_back() {
+  m = M { a: 1 };
+  w = W { m: M { a: 5 }, n: 6 };
+  d = Deep { ws: [W { m: M { a: 1 }, n: 2 }] };
+  s = "{m:j} {w:j} {d:j}";
+  assert(s == "{{\"a\":1}} {{\"m\":{{\"a\":5}},\"n\":6}} {{\"ws\":[{{\"m\":{{\"a\":1}},\"n\":2}}]}}", "data: {s}");
+  b = "{w:j}" as W ?? W { m: M { a: 0 }, n: 0 };
+  assert(b.m.a == 5 and b.n == 6, "read back: {b.m.a} {b.n}");
+  p = "{m:#j}";
+  assert(p.starts_with("{{") and p.contains("\"a\": 1"), "pretty data: {p}");
+}
+
+fn test_the_spec_null_and_text_as_written() {
+  h = H { d: D { v: 1 }, n: 2 };
+  dd = D { v: 1 };
+  nn = N { m: null, n: 2 };
+  s = "{h} {dd:x} {dd} {nn} {[Q { a: 1 }]}";
+  assert(s == "{{d:<1>,n:2}} [x] <1> {{m:null,n:2}} [q\"{{}}\"]", "spec, null, text: {s}");
+}
+
+fn as_data<T: Printable>(x: T) -> text { "{x:j}" }
+fn test_data_never_in_a_generic_either() {
+  s = "{as_data(M { a: 1 })} {shown(M { a: 1 })} {as_data(W { m: M { a: 1 }, n: 2 })}";
+  assert(s == "{{\"a\":1}} M1 {{\"m\":{{\"a\":1}},\"n\":2}}", "generic: {s}");
+}

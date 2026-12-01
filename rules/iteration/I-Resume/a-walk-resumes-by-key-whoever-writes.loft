@@ -1,0 +1,162 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A WALK OVER A SORTED OR AN INDEX RESUMES BY KEY, WHOEVER WRITES (`@FR-I-Resume`).  Once the
+// walk gave key k, its next step gives the least key above k (below it, walking `rev`) the
+// collection holds then: the record the walk stands on removed, a record before it removed, keys
+// inserted before and past its place, many keys inserted at once — in the body, through a call,
+// or by the holder of a generator over the collection between two `next`s.  A loop whose body
+// cannot write walks by position and gives the same items.  @PLN236 C10 L6d.
+//
+// Axes it MOVES: the kind (sorted, index, a sorted over a linked type — an ordered), the write
+//   (remove current / earlier / later, insert before / past / many), who writes (the body, a
+//   call, a cursor's holder), the direction (`rev`), the key (text, integer, descending, two
+//   fields), `#remove` beside a removal by key.
+// Values hand-computed per cell.
+//
+// @falsified-at: 5e6c8404b0 — removing the record an index walk stands on ended the walk
+//   (`b`), a sorted walk skipped the item after a removal before its place (`b d h`) and lost
+//   what a call inserted (`b c00 c01`), interpret and native.
+// CHANNEL: the asserts.
+// ARMED: no instrument.
+// WITNESS: each message prints the keys the walk gave.
+// HOLDS: `a-range-ends-at-its-bound-by-key` beside it.
+
+struct P { k: text, v: integer }
+struct Ix { c: index<P[k]> }
+struct So { c: sorted<P[k]> }
+struct N { k: integer, v: integer }
+struct Dn { c: sorted<N[-k]> }
+struct Dx { c: index<N[-k]> }
+struct T2 { a: integer, b: text }
+struct So2 { c: sorted<T2[a, b]> }
+struct Ix2 { c: index<T2[a, b]> }
+struct L { k: integer, n: text }
+struct Lk { c: sorted<L[k]>, by: hash<L[n]> }
+
+fn ix() -> Ix { Ix { c: [P { k: "b", v: 2 }, P { k: "d", v: 4 }, P { k: "f", v: 6 }, P { k: "h", v: 8 }] } }
+fn so() -> So { So { c: [P { k: "b", v: 2 }, P { k: "d", v: 4 }, P { k: "f", v: 6 }, P { k: "h", v: 8 }] } }
+fn ix_drop(db: Ix, k: text) { db.c[k] = null; }
+fn so_drop(db: So, k: text) { db.c[k] = null; }
+fn ix_add(db: Ix, k: text) { db.c += [P { k: k, v: 0 }]; }
+fn so_add(db: So, k: text) { db.c += [P { k: k, v: 0 }]; }
+fn ix_grow(db: Ix) { for i in 0..40 { db.c += [P { k: "c{i:02}", v: i }]; } }
+fn so_grow(db: So) { for i in 0..40 { db.c += [P { k: "c{i:02}", v: i }]; } }
+fn dn_add(d: Dn, k: integer) { d.c += [N { k: k, v: 0 }]; }
+fn dx_add(d: Dx, k: integer) { d.c += [N { k: k, v: 0 }]; }
+fn so2_add(d: So2, a: integer, b: text) { d.c += [T2 { a: a, b: b }]; }
+fn ix2_add(d: Ix2, a: integer, b: text) { d.c += [T2 { a: a, b: b }]; }
+fn ix_keys(db: Ix) -> iterator<text> { for p in db.c { yield p.k; } }
+fn so_keys(db: So) -> iterator<text> { for p in db.c { yield p.k; } }
+
+fn test_the_current_record_removed() {
+  a = ix();
+  s = "";
+  for p in a.c { s += " {p.k}"; if p.k == "b" { a.c["b"] = null; } }
+  b = so();
+  t = "";
+  for p in b.c { t += " {p.k}"; if p.k == "b" { so_drop(b, "b"); } }
+  assert(s == " b d f h" && t == " b d f h", "index{s} | sorted{t}");
+}
+
+fn test_an_earlier_and_a_later_record_removed() {
+  a = ix();
+  s = "";
+  for p in a.c { s += " {p.k}"; if p.k == "d" { ix_drop(a, "b"); ix_drop(a, "f"); } }
+  b = so();
+  t = "";
+  for p in b.c { t += " {p.k}"; if p.k == "d" { b.c["b"] = null; b.c["f"] = null; } }
+  assert(s == " b d h" && t == " b d h", "index{s} | sorted{t}");
+}
+
+fn test_keys_inserted_before_and_past_the_place() {
+  a = ix();
+  s = "";
+  for p in a.c { s += " {p.k}"; if p.k == "d" { ix_add(a, "a"); ix_add(a, "e"); ix_add(a, "z"); } }
+  b = so();
+  t = "";
+  for p in b.c { t += " {p.k}"; if p.k == "d" { so_add(b, "a"); so_add(b, "e"); so_add(b, "z"); } }
+  assert(s == " b d e f h z" && t == " b d e f h z", "index{s} | sorted{t}");
+}
+
+fn test_many_keys_inserted_by_a_call() {
+  a = ix();
+  n = 0;
+  last = "";
+  for p in a.c { n += 1; last = p.k; if p.k == "b" { ix_grow(a); } }
+  b = so();
+  m = 0;
+  for p in b.c { m += 1; if p.k == "b" { so_grow(b); } }
+  assert(n == 44 && last == "h" && m == 44, "index {n} ending {last} | sorted {m}");
+}
+
+fn test_a_cursors_holder_writes_between_steps() {
+  a = ix();
+  g = ix_keys(a);
+  s = "{next(g) ?? "-"}";
+  a.c["b"] = null;
+  ix_add(a, "c");
+  for k in g { s += " {k}"; }
+  b = so();
+  h = so_keys(b);
+  t = "{next(h) ?? "-"}";
+  so_add(b, "a");
+  b.c["d"] = null;
+  for k in h { t += " {k}"; }
+  assert(s == "b c d f h" && t == "b f h", "index {s} | sorted {t}");
+}
+
+fn test_rev_and_a_descending_key() {
+  a = ix();
+  s = "";
+  for p in rev(a.c) { s += " {p.k}"; if p.k == "f" { a.c["f"] = null; a.c["h"] = null; ix_add(a, "e"); } }
+  d = Dn { c: [N { k: 2, v: 0 }, N { k: 8, v: 0 }, N { k: 5, v: 0 }] };
+  t = "";
+  for p in d.c { t += " {p.k}"; if p.k == 8 { d.c[8] = null; dn_add(d, 9); dn_add(d, 6); } }
+  x = Dx { c: [N { k: 2, v: 0 }, N { k: 8, v: 0 }, N { k: 5, v: 0 }] };
+  u = "";
+  for p in x.c { u += " {p.k}"; if p.k == 8 { x.c[8] = null; dx_add(x, 9); dx_add(x, 6); } }
+  assert(s == " h f e d b" && t == " 8 6 5 2" && u == " 8 6 5 2", "rev{s} | sorted desc{t} | index desc{u}");
+}
+
+fn test_two_key_fields() {
+  a = So2 { c: [T2 { a: 1, b: "x" }, T2 { a: 1, b: "z" }, T2 { a: 2, b: "a" }] };
+  s = "";
+  for p in a.c { s += " {p.a}{p.b}"; if p.b == "x" { a.c[1, "x"] = null; so2_add(a, 1, "y"); so2_add(a, 0, "q"); } }
+  b = Ix2 { c: [T2 { a: 1, b: "x" }, T2 { a: 1, b: "z" }, T2 { a: 2, b: "a" }] };
+  t = "";
+  for p in b.c { t += " {p.a}{p.b}"; if p.b == "x" { b.c[1, "x"] = null; ix2_add(b, 1, "y"); ix2_add(b, 0, "q"); } }
+  assert(s == " 1x 1y 1z 2a" && t == " 1x 1y 1z 2a", "sorted{s} | index{t}");
+}
+
+fn test_a_sorted_over_a_linked_type() {
+  db = Lk { c: [L { k: 1, n: "a" }, L { k: 2, n: "b" }, L { k: 3, n: "c" }, L { k: 4, n: "d" }] };
+  s = "";
+  for p in db.c { s += " {p.k}"; if p.k == 2 { db.c[1] = null; db.c[2] = null; } }
+  assert(s == " 1 2 3 4", "ordered{s}");
+}
+
+fn test_remove_beside_a_removal_by_key() {
+  a = ix();
+  s = "";
+  for p in a.c { s += " {p.k}"; if p.k == "d" { p#remove; a.c["f"] = null; } }
+  r = "";
+  for p in a.c { r += " {p.k}"; }
+  b = so();
+  t = "";
+  for p in b.c { t += " {p.k}"; if p.k == "d" { p#remove; b.c["b"] = null; } }
+  u = "";
+  for p in b.c { u += " {p.k}"; }
+  assert(s == " b d h" && r == " b h" && t == " b d f h" && u == " f h", "index{s} /{r} | sorted{t} /{u}");
+}
+
+fn test_a_body_that_cannot_write_walks_the_same() {
+  a = ix();
+  s = "";
+  n = 0;
+  for p in a.c { s += " {p.k}"; n += p.v; }
+  b = so();
+  t = "";
+  for p in rev(b.c) if p.v > 2 { t += " {p.k}:{p#count}"; }
+  assert(s == " b d f h" && n == 20 && t == " h:0 f:1 d:2", "index{s} {n} | sorted{t}");
+}

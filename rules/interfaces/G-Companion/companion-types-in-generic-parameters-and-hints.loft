@@ -1,0 +1,131 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-G-Companion` crossed with `@FR-G-Select` and `@FR-G-Mono` — an interface companion type
+// (`type Item`) is spellable as `B.Item` across a generic's parameters (`x: B.Item`,
+// `slot: &B.Item`, `xs: vector<B.Item>`, `fallback: B.Item?`), before or after `B`, under
+// forward-declared or `+`-combined bounds, in overload sets beside concrete definitions, and as
+// a short-lambda parameter hint (`fn(B.Item) -> B.Item`).
+//
+// @falsified-at: 9b4bfd893 — `parse_arguments` ran before header bounds were recorded and `parse_type` did not resolve `TypeParam.Assoc` on parameter positions (`Expect token )`).
+// CHANNEL: assertions + store leak check on both backends (`--interpret` and `--native`).
+// ARMED: no instrument needed.
+// WITNESS: `fn forward_push<L: LateBag>(b: L, x: L.Elem, extra: L.Elem?)` failed to parse with `Expect token )`.
+// HOLDS: every assertion passes and zero stores leak on both backends.
+
+fn forward_push<L: LateBag>(b: L, x: L.Elem, extra: L.Elem?) -> integer {
+  b.add_elem(x);
+  if extra != null {
+    b.add_elem(extra ?? x);
+  }
+  b.elem_count()
+}
+
+interface LateBag {
+  type Elem
+  fn add_elem(self: Self, x: Self.Elem)
+  fn elem_count(self: const Self) -> integer
+}
+
+struct LateInts { xs: vector<integer> }
+fn add_elem(self: LateInts, x: integer) { self.xs += [x]; }
+fn elem_count(self: const LateInts) -> integer { len(self.xs) }
+
+interface Bag {
+  type Item
+  fn push_item(self: Self, x: Self.Item)
+  fn head_item(self: const Self) -> Self.Item
+}
+
+struct Entry { k: text, v: integer }
+
+struct IntBag { items: vector<integer> }
+fn push_item(self: IntBag, x: integer) { self.items += [x]; }
+fn head_item(self: const IntBag) -> integer { self.items[0] }
+operator to_text(self: IntBag) -> text { "IntBag({len(self.items)})" }
+
+struct TextBag { items: vector<text> }
+fn push_item(self: TextBag, x: text) { self.items += [x]; }
+fn head_item(self: const TextBag) -> text { self.items[0] }
+
+struct EntryBag { items: vector<Entry> }
+fn push_item(self: EntryBag, x: Entry) { self.items += [x]; }
+fn head_item(self: const EntryBag) -> Entry { self.items[0] }
+
+fn add_twice<B: Bag>(b: B, x: B.Item) -> B.Item {
+  b.push_item(x);
+  b.push_item(x);
+  b.head_item()
+}
+
+fn put_before<B: Bag>(x: B.Item, b: B) -> B.Item {
+  b.push_item(x);
+  b.head_item()
+}
+
+fn take_and_replace<B: Bag>(b: B, slot: &B.Item) {
+  old = b.head_item();
+  b.push_item(slot);
+  slot = old;
+}
+
+fn push_all_items<B: Bag>(b: B, xs: vector<B.Item>, fallback: B.Item?) {
+  for x in xs {
+    b.push_item(x);
+  }
+  if fallback != null {
+    b.push_item(fallback ?? b.head_item());
+  }
+}
+
+fn push_and_tag<B: Bag + Printable>(b: B, x: B.Item) -> text {
+  b.push_item(x);
+  "{b}"
+}
+
+fn push_mapped<B: Bag>(b: B, f: fn(B.Item) -> B.Item) -> B.Item {
+  y: B.Item = f(b.head_item());
+  b.push_item(y);
+  y
+}
+
+fn feed(b: IntBag, x: integer) -> integer {
+  b.push_item(x * 10);
+  len(b.items)
+}
+fn feed<B: Bag>(b: B, x: B.Item) -> integer {
+  b.push_item(x);
+  1
+}
+
+fn main() {
+  li = LateInts { xs: [] };
+  assert(forward_push(li, 11, 22) == 2 && li.xs[0] == 11 && li.xs[1] == 22, "forward opt");
+  assert(forward_push(li, 33, null) == 3 && li.xs[2] == 33, "forward null");
+
+  ib = IntBag { items: [] };
+  assert(add_twice(ib, 7) == 7 && len(ib.items) == 2, "int add_twice");
+  assert(put_before(9, ib) == 7 && ib.items[2] == 9, "int put_before");
+  s = 99;
+  take_and_replace(ib, s);
+  assert(s == 7 && ib.items[3] == 99, "int &B.Item: s={s}");
+  push_all_items(ib, [100, 200], 300);
+  assert(len(ib.items) == 7 && ib.items[6] == 300, "int vec+opt");
+  assert(push_and_tag(ib, 400) == "IntBag(8)", "multi-bound");
+  assert(push_mapped(ib, |n| { n + 5 }) == 12 && ib.items[8] == 12, "lambda hint");
+  assert(feed(ib, 3) == 10 && ib.items[9] == 30, "concrete wins overload");
+
+  tb = TextBag { items: [] };
+  assert(add_twice(tb, "alpha") == "alpha" && len(tb.items) == 2, "text add_twice");
+  ts = "omega";
+  take_and_replace(tb, ts);
+  assert(ts == "alpha" && tb.items[2] == "omega", "text &B.Item");
+  assert(feed(tb, "beta") == 1 && tb.items[3] == "beta", "generic overload");
+
+  eb = EntryBag { items: [] };
+  e0 = add_twice(eb, Entry { k: "k1", v: 10 });
+  assert(e0.k == "k1" && e0.v == 10 && len(eb.items) == 2, "struct add_twice");
+  es = Entry { k: "k2", v: 20 };
+  take_and_replace(eb, es);
+  assert(es.k == "k1" && eb.items[2].k == "k2", "struct &B.Item");
+}

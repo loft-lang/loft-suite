@@ -1,0 +1,72 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// Its rule: `@FR-R-CompleteWrite`, crossed with `@FR-R-ValueRecord`.
+// A literal whose record FIELD takes a nullable value record — `Entry { …, e_prev: p }`, `p` a
+// `Hex?` carried as a tuple — writes that field in one of two arms: when `p` is present, each
+// member set through the field; when absent, a record copy into the field, flagged FRESH,
+// which writes the field's defaults itself.  Either way the field is written whole, so the
+// literal covers the record and its mint skips the prefill.  Hand-computed cells, both
+// backends, for k = 0..6 (absent where k % 3 == 0, else h_a = k and h_g = 7k):
+//   c1 entries pushed into a vector, folded as t = 3t + 11k + h_a + h_g: the terms are 0, 19,
+//      38, 33, 76, 95, 66, so 9621; entry 3 is absent (h_a reads 0), entry 4 has h_g 28;
+//   c2 the same after the vector is cleared and refilled: 9621 again;
+//   c3 each entry a local record, which KEEPS its prefill (a declared local's literal is not
+//      read as fresh: a later `x.prev = p` writes a record that exists): 9621, an absent one
+//      33, a present one 76.
+// Firing read under `LOFT_TRACE_IR_COMPLETE_WRITE=1` (`n_push` "mints {…} without the
+// prefill"; `LOFT_TRACE_COMPLETE_WRITE=1` names `one`'s `e_prev` left to the prefill) and off
+// `loft introspect` (`push`'s absent copy flagged:
+// `OpCopyRecord(…, OpGetField(…, 16, Hex), Hex | COPY_FRESH_DEST)`).  `LOFT_NO_COMPLETE_WRITE=1`,
+// `LOFT_POISON=1` and `LOFT_POISON_CLAIM=1` answer the same.
+//
+// @falsified-at: none — a conformance guard.  A planted defect that keeps the elision but
+// drops the fresh flag was INERT on every channel: an element's bytes come from a vector
+// that zeroes its growth and a cleared slot, so no road here reaches a claim the absent arm
+// would leave unwritten; the flag stands on the runtime's `copy_null_into` arm, which writes
+// a fresh field's defaults.
+struct Hex { h_a: integer, h_b: integer, h_c: integer, h_d: integer, h_e: integer, h_f: integer, h_g: integer }
+struct Entry { e_q: integer, e_r: integer, e_prev: Hex }
+struct Log { entries: vector<Entry> }
+
+fn pick(k: integer) -> Hex? {
+  if k % 3 == 0 { return null; }
+  Hex { h_a: k, h_b: k * 2, h_c: k * 3, h_d: k * 4, h_e: k * 5, h_f: k * 6, h_g: k * 7 }
+}
+
+fn push(l: &Log, k: integer) {
+  p = pick(k);
+  l.entries += [Entry { e_q: k, e_r: 10 * k, e_prev: p }];
+}
+
+fn fold(l: const Log) -> integer {
+  t = 0;
+  for e in l.entries {
+    t = t * 3 + e.e_q + e.e_r + (e.e_prev.h_a ?? 100) + (e.e_prev.h_g ?? 200);
+    t = t % 1000000007;
+  }
+  t
+}
+
+fn one(k: integer) -> integer {
+  p = pick(k);
+  e = Entry { e_q: k, e_r: 10 * k, e_prev: p };
+  e.e_q + e.e_r + (e.e_prev.h_a ?? 100) + (e.e_prev.h_g ?? 200)
+}
+
+fn main() {
+  l = Log { entries: [] };
+  for k in 0..7 { push(l, k); }
+  assert_eq(fold(l), 9621, "c1 fold");
+  assert_eq(len(l.entries), 7, "c1 length");
+  assert_eq(l.entries[3]!.e_prev.h_a ?? -1, 0, "c1 absent");
+  assert_eq(l.entries[4]!.e_prev.h_g ?? -1, 28, "c1 present");
+  l.entries.clear();
+  for k in 0..7 { push(l, k); }
+  assert_eq(fold(l), 9621, "c2 refilled");
+  t = 0;
+  for k in 0..7 { t = t * 3 + one(k); t = t % 1000000007; }
+  assert_eq(t, 9621, "c3 fold");
+  assert_eq(one(3), 33, "c3 absent");
+  assert_eq(one(4), 76, "c3 present");
+}
