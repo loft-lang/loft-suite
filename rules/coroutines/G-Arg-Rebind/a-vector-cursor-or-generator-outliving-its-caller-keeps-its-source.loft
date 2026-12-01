@@ -1,0 +1,76 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A VECTOR CURSOR OR GENERATOR OUTLIVING ITS CALLER KEEPS ITS SOURCE (`@FR-G-Arg-Rebind`,
+// crossed with `@FR-I-Cursor` and `@FR-R-WorkBuffer`).  A generator frame holds the store of
+// every heap argument for its life (`Stores::hold_for_frame`), so a local vector handed to
+// `v as iterator<T>` or a user generator `my_gen(v)` and returned inside a struct, a tuple or a
+// vector — or written back through a `&iterator<T>` parameter — must NOT be promoted to a shared
+// caller work buffer that a second call clears in place.  @PLN236 C10 J.
+//
+// Axes it MOVES: cursor cast (`v as iterator<integer>`) vs user generator (`my_gen(v)`),
+//   carrier (struct field, tuple member, vector of iterators, `&iterator<T>` out-parameter),
+//   straight-line vs loop of repeated calls, early abandonment vs full drain.
+// Values hand-computed per cell.
+//
+// @falsified-at: 0cde3d882 — `w1` reads `[901, 902]` after `make_wrap(900)` clears the promoted
+//   caller work buffer in place, and `&iterator<integer>` panics codegen, interpret and native.
+// CHANNEL: the asserts, under the suite's leak gate.
+// ARMED: `LOFT_LEAK_CHECK=1` (the suite arms it on every run).
+// WITNESS: each message prints the elements yielded after a second call re-enters the maker.
+// HOLDS: `2067-a-caller-rebind-after-a-generator-call-is-not-seen` beside it.
+
+struct P { k: integer, tag: text }
+struct Wrap { iv: iterator<integer>, ig: iterator<integer>, ik: iterator<P> }
+
+fn my_gen(v: vector<integer>) -> iterator<integer> {
+  for e in v { yield e * 10; }
+}
+
+fn make_wrap(base: integer, label: text) -> Wrap {
+  v = [base + 1, base + 2, base + 3];
+  w = [base + 4, base + 5];
+  s: sorted<P[k]> = [P { k: base + 1, tag: label }, P { k: base + 2, tag: label }];
+  Wrap { iv: v as iterator<integer>, ig: my_gen(w), ik: s as iterator<P> }
+}
+
+fn make_pair(base: integer) -> (iterator<integer>, integer) {
+  v = [base + 1, base + 2];
+  (v as iterator<integer>, base)
+}
+
+fn test_struct_carrier_survives_second_call() {
+  w1 = make_wrap(10, "first");
+  w2 = make_wrap(900, "second");
+  a1 = next(w1.iv) ?? -1;
+  a2 = next(w1.iv) ?? -1;
+  g1 = next(w1.ig) ?? -1;
+  p1 = next(w1.ik);
+  b1 = next(w2.iv) ?? -1;
+  g2 = next(w2.ig) ?? -1;
+  assert_eq(a1, 11, "w1.iv first");
+  assert_eq(a2, 12, "w1.iv second");
+  assert_eq(g1, 140, "w1.ig first");
+  assert(p1 != null && p1.k == 11 && p1.tag == "first", "w1.ik: {if p1 != null { p1.k } else { -1 }}");
+  assert_eq(b1, 901, "w2.iv first");
+  assert_eq(g2, 9040, "w2.ig first");
+}
+
+fn test_tuple_and_loop_carriers_keep_each_call_distinct() {
+  p1 = make_pair(20);
+  p2 = make_pair(800);
+  assert_eq(next(p1.0) ?? -1, 21, "tuple p1 first");
+  assert_eq(next(p2.0) ?? -1, 801, "tuple p2 first");
+  assert_eq(next(p1.0) ?? -1, 22, "tuple p1 second");
+
+   all: vector<iterator<integer>> = [];
+  for i in 1..4 {
+    w = make_wrap(i * 100, "loop");
+    all += [w.iv];
+  }
+  s = "";
+  for it in all {
+    s += "{next(it) ?? -1},";
+  }
+  assert_eq(s, "101,201,301,", "loop cursors");
+}

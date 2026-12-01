@@ -1,0 +1,121 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A `&iterator<T>` PARAMETER STEPS, PEEKS AND REBINDS THE CALLER'S CURSOR (`@FR-I-Cursor`,
+// crossed with `@FR-B-Ref-Intro`, `@FR-B-Ref-Uniform` and `@FR-G-Hold`).  `&τ` is a type for
+// every `τ`: a function taking `c: &iterator<T>` steps and peeks the caller's cursor in place,
+// reads `#count` and `#last` where declared, and when it rebinds `c` — to a fresh cursor, to
+// another shared cursor, to itself, or to `null` — releases the displaced hold once and retains
+// a shared source once.  @PLN236 C10 J.
+//
+// Axes it MOVES: read/step (`next`, `peek`, `#count`, `#last`), rebind source (fresh generator
+//   owning a heap local, fresh `as iterator<T>`, shared variable, aliased self-rebind, branch
+//   join of fresh + shared, `null`).
+// Values hand-computed per cell.
+//
+// @falsified-at: 0cde3d882 — `fn …(c: &iterator<integer>)` panics at `src/state/codegen.rs:5865`
+//   / `6523` ("Unknown reference variable type"), and C refuses `& iterator` rebind.
+// CHANNEL: the asserts, under the suite's leak gate.
+// ARMED: `LOFT_LEAK_CHECK=1` (the suite arms it on every run).
+// WITNESS: each message prints the items stepped before and after rebinding through `&`.
+// HOLDS: `every-source-a-for-walks-is-a-cursor-by-as` beside it.
+
+fn owned_seq(base: integer) -> iterator<integer> {
+  local = [base + 1, base + 2, base + 3];
+  for x in local { yield x; }
+}
+
+fn step_and_report(c: &iterator<integer[#count, #last]>) -> text {
+  p = peek(c) ?? -1;
+  a = next(c) ?? -1;
+  last = c#last;
+  cnt = c#count;
+  if last {
+    c = [99] as iterator<integer[#count, #last]>;
+  }
+  "{p}:{a}@{cnt}:{last}"
+}
+
+fn replace_fresh(c: &iterator<integer>, base: integer) {
+  c = owned_seq(base);
+}
+
+fn replace_shared(c: &iterator<integer>, src: iterator<integer>) {
+  c = src;
+}
+
+fn replace_branch(c: &iterator<integer>, src: iterator<integer>, pick_shared: boolean) {
+  c = if pick_shared { src } else { owned_seq(500) };
+}
+
+fn clear_cursor(c: &iterator<integer>?) {
+  c = null;
+}
+
+fn drain_rest(c: &iterator<integer[#last]>) -> text {
+  s = "";
+  for x in c {
+    s += "{x}{if x#last { "!" } else { "," }}";
+  }
+  c = [88] as iterator<integer[#last]>;
+  s
+}
+
+fn install_local_vec_cursor(out: &iterator<integer>?, base: integer) {
+  v = [base + 1, base + 2];
+  out = v as iterator<integer>;
+}
+
+fn test_step_peek_count_and_last_through_ref_iterator() {
+  v = [10, 20];
+  it: iterator<integer[#count, #last]> = v as iterator<integer[#count, #last]>;
+  r1 = step_and_report(it);
+  r2 = step_and_report(it);
+  assert_eq(r1, "10:10@1:false", "first step");
+  assert_eq(r2, "20:20@2:true", "second step");
+  assert_eq(next(it) ?? -9, 99, "refilled on last");
+  assert_eq(next(it) ?? -9, -9, "exhausted");
+
+  w = [3, 4, 5];
+  it2: iterator<integer[#last]> = w as iterator<integer[#last]>;
+  assert_eq(next(it2) ?? -1, 3, "head before for");
+  assert_eq(drain_rest(it2), "4,5!", "for over &iterator");
+  assert_eq(next(it2) ?? -9, 88, "reset after drain");
+  assert_eq(next(it2) ?? -9, -9, "drained");
+}
+
+fn test_rebind_through_ref_releases_displaced_and_retains_shared() {
+  c = owned_seq(10);
+  assert_eq(next(c) ?? -1, 11, "initial");
+
+  replace_fresh(c, 100);
+  assert_eq(next(c) ?? -1, 101, "after fresh replace");
+
+  shared = [7, 8, 9] as iterator<integer>;
+  replace_shared(c, shared);
+  assert_eq(next(c) ?? -1, 7, "step via c");
+  assert_eq(next(shared) ?? -1, 8, "shared sees advance");
+
+  // Aliased self-rebind: `c` and `src` name one coroutine; net hold count stays 1.
+  replace_shared(c, c);
+  assert_eq(next(c) ?? -1, 9, "after self-rebind");
+
+  other = [41, 42] as iterator<integer>;
+  replace_branch(c, other, true);
+  assert_eq(next(c) ?? -1, 41, "branch shared");
+  replace_branch(c, other, false);
+  assert_eq(next(c) ?? -1, 501, "branch fresh");
+  assert_eq(next(other) ?? -1, 42, "other still alive");
+
+  d: iterator<integer>? = owned_seq(10);
+  clear_cursor(d);
+  assert_eq(next(d) ?? -1, -1, "cleared to null");
+
+  c1: iterator<integer>? = null;
+  c2: iterator<integer>? = null;
+  install_local_vec_cursor(c1, 30);
+  install_local_vec_cursor(c2, 700);
+  assert_eq(next(c1) ?? -1, 31, "c1 first");
+  assert_eq(next(c2) ?? -1, 701, "c2 first");
+  assert_eq(next(c1) ?? -1, 32, "c1 second");
+}
