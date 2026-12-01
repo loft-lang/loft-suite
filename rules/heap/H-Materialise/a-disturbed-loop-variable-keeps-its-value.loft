@@ -1,0 +1,137 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A DISTURBED LOOP VARIABLE MATERIALISES AND KEEPS ITS VALUE (`@FR-H-Materialise`, crossed with
+// `@FR-I-Item`, `@FR-B-Disturb` and `@FR-I-Resume`).  When the walked collection is disturbed
+// while the loop variable `p` is still live — by removing an element, inserting one, replacing
+// the same key, or replacing the collection, inline or through a call — `p` keeps the record it
+// held when the round began, and writes through `p` after the disturbance stay on `p`'s copy.
+// Fixes loft#2723 (D-iter-22).  @PLN236 C10 C.
+//
+// Axes it MOVES: collection kind (vector, slice, sorted, index, hash, struct-field sorted and
+//   index), disturbance kind (remove before, remove current, `#remove`, insert before, same-key
+//   replace), route (inline vs `&` / by-value call), read vs write after disturbance, loop form
+//   (`for`, comprehension, `filter`).
+// Values hand-computed per cell.
+//
+// @falsified-at: f4ab5d225 — `s-rep-inline` answers `ace` instead of `abe`, `i-del-inline`
+//   answers `ae` (null `p.v`) instead of `abe`, and `s-write` writes `"W"` into `s[3]`,
+//   interpret and native.
+// CHANNEL: the asserts, under the suite's leak gate.
+// ARMED: `LOFT_LEAK_CHECK=1` (the suite arms it on every run).
+// WITNESS: each message prints the concatenated values `p` read and the collection's post-loop state.
+// HOLDS: `a-loop-variable-is-a-view-of-the-item` beside it.
+
+struct P { k: integer, v: text }
+struct HS { s: sorted<P[k]> }
+struct HI { i: index<P[k]> }
+
+fn rep_s(s: &sorted<P[k]>) { s += [P { k: 4, v: "c" }]; }
+fn rep_i(i: &index<P[k]>) { i += [P { k: 4, v: "c" }]; }
+fn del_s(s: &sorted<P[k]>) { s[4] = null; }
+fn del_i(i: &index<P[k]>) { i[4] = null; }
+fn ad_s(s: &sorted<P[k]>, k: integer) { s += [P { k: k, v: "x" }]; }
+fn add_by_val_s(s: sorted<P[k]>) { s += [P { k: 3, v: "c" }]; }
+
+fn ms() -> sorted<P[k]> { [P { k: 2, v: "a" }, P { k: 4, v: "b" }, P { k: 6, v: "e" }] }
+fn mi() -> index<P[k]> { [P { k: 2, v: "a" }, P { k: 4, v: "b" }, P { k: 6, v: "e" }] }
+fn mh() -> hash<P[k]> { [P { k: 4, v: "b" }] }
+
+fn test_same_key_replace_and_delete_keep_item_value() {
+  s = ms(); r = "";
+  for p in s { if p.k == 4 { s += [P { k: 4, v: "c" }]; } r += p.v; }
+  assert_eq(r, "abe", "s-rep-inline");
+
+  s = ms(); r = "";
+  for p in s { if p.k == 4 { rep_s(s); } r += p.v; }
+  assert_eq(r, "abe", "s-rep-call");
+
+  s = ms(); r = "";
+  for p in s { if p.k == 4 { s[4] = null; } r += p.v; }
+  assert_eq(r, "abe", "s-del-inline");
+
+  s = ms(); r = "";
+  for p in s { if p.k == 4 { del_s(s); } r += p.v; }
+  assert_eq(r, "abe", "s-del-call");
+
+  i = mi(); r = "";
+  for p in i { if p.k == 4 { i += [P { k: 4, v: "c" }]; } r += p.v; }
+  assert_eq(r, "abe", "i-rep-inline");
+
+  i = mi(); r = "";
+  for p in i { if p.k == 4 { rep_i(i); } r += p.v; }
+  assert_eq(r, "abe", "i-rep-call");
+
+  i = mi(); r = "";
+  for p in i { if p.k == 4 { i[4] = null; } r += p.v; }
+  assert_eq(r, "abe", "i-del-inline");
+
+  i = mi(); r = "";
+  for p in i { if p.k == 4 { del_i(i); } r += p.v; }
+  assert_eq(r, "abe", "i-del-call");
+
+  h = mh(); r = "";
+  for p in h { h[4] = null; r += p.v; }
+  assert_eq(r, "b", "h-del-inline");
+
+  hs = HS { s: ms() }; r = "";
+  for p in hs.s { if p.k == 4 { hs.s += [P { k: 4, v: "c" }]; } r += p.v; }
+  assert_eq(r, "abe", "fs-rep");
+
+  hi = HI { i: mi() }; r = "";
+  for p in hi.i { if p.k == 4 { hi.i += [P { k: 4, v: "c" }]; } r += p.v; }
+  assert_eq(r, "abe", "fi-rep");
+
+  hs2 = HS { s: ms() }; r = "";
+  for p in hs2.s { if p.k == 4 { hs2.s[4] = null; } r += p.v; }
+  assert_eq(r, "abe", "fs-del");
+}
+
+fn test_insert_before_and_remove_keep_item_and_isolate_writes() {
+  s = ms(); r = "";
+  for p in s { if p.k == 4 { s += [P { k: 3, v: "c" }]; } r += p.v; }
+  assert_eq(r, "abe", "s-before-inline");
+
+  s = ms(); r = "";
+  for p in s { if p.k == 4 { ad_s(s, 3); } r += p.v; }
+  assert_eq(r, "abe", "s-before-call");
+
+  s = ms(); r = "";
+  for p in s { if p.k == 4 { add_by_val_s(s); } r += p.v; }
+  assert_eq(r, "abe", "s-before-by-val-call");
+
+  s = ms();
+  for p in s { if p.k == 4 { s += [P { k: 3, v: "c" }]; p.v = "W"; } }
+  assert_eq("{s[3]!.v},{s[4]!.v}", "c,b", "s-write isolated");
+
+  s = ms(); r = "";
+  for p in s { if p.k == 4 { p#remove; } r += p.v; }
+  assert_eq(r, "abe", "s-hash-remove-attr");
+
+  ps = [P { k: 1, v: "a" }, P { k: 2, v: "b" }, P { k: 3, v: "c" }];
+  for p in ps[0..3] {
+    if p.k == 2 { ps.remove(0); p.v = "W"; }
+  }
+  assert_eq("{ps[0].v},{ps[1].v}", "b,c", "slice write isolated");
+}
+
+fn test_comprehension_and_filter_materialise_loop_item() {
+  s = ms();
+  got = [for p in s {
+    if p.k == 4 { s[4] = null; }
+    p.v
+  }];
+  assert_eq("{got}", "[\"a\",\"b\",\"e\"]", "comprehension materialises p");
+
+  s2 = ms();
+  kept = s2.filter(|p| {
+    if p.k == 4 { s2 += [P { k: 3, v: "z" }]; }
+    p.v == "b"
+  });
+  assert_eq(len(kept), 1, "filter kept b");
+  assert_eq(kept[0].k, 4, "filter kept key 4");
+
+  s3 = ms();
+  fmt = "{for p in s3 { if p.k == 4 { s3[4] = null; } p.v }}";
+  assert_eq(fmt, "[a,b,e]", "format-string for materialises p");
+}
