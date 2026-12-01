@@ -1,0 +1,95 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// Its rule: `@FR-R-Header`.
+// A `&vector` parameter is a PURE PATH like a by-value one: the link moves neither the
+// vector's record nor its length, so a loop that only reads and sets elements in place holds
+// one header for it (`indexed_vectors` looks through the link with `peel_link`).  What the
+// gate refuses for a by-value vector it refuses through the link too: a rebind through `&`
+// lowers to a clear and an append, and a push grows the vector.  Hand-computed cells, both
+// backends:
+//   l1 an insertion sort through `&` (held): [9,3,7,1,8,2,6,4,5,0] sorts to [0..9];
+//   l2 read and set every element through `&` (held): sum 45, every element doubled;
+//   l3 one vector through two `&` parameters (both held; the in-place sets alias):
+//      w = [1,2,3] gives a[i] = b[i] + 1 then b[i] = old a[i] * 10 = [10,20,30];
+//      two vectors x = [5,6,7], y = [10,20,30] give [11,21,31] and [50,60,70];
+//   l4 a rebind through `&` inside the loop (refused): 7 + 100 + 101 + 202 = 410, r ends
+//      [102,202];
+//   l5 a push through `&` inside the loop (refused): reads 1, 2, 3 while pushing 10, 11, 12;
+//      sum 6, length 6, last 12.
+// Firing read under `LOFT_TRACE_HOIST_DECLINE=1` and off `--native-emit`: l1, l2 and l3 bind
+// `loft_vh_of(cx, (*v0_v))` before the loop and read and set through it; l4 declines at the
+// rebind and l5 at the push.  `LOFT_HOIST_VERIFY=1` and `-DLOFT_VERIFY` answer the same.
+//
+// @falsified-at: none — a conformance guard; before `peel_link` no `&vector` parameter was a
+// candidate, so the build without the change answers the same values and only the emission
+// moved.  The rewrite census counts the admission.
+fn sort_keys(v: &vector<integer>) {
+  for si in 1..len(v) {
+    pos = si;
+    while pos > 0 && (v[pos - 1] ?? 0) > (v[pos] ?? 0) {
+      tmp = v[pos] ?? 0;
+      v[pos] = v[pos - 1] ?? 0;
+      v[pos - 1] = tmp;
+      pos -= 1;
+    }
+  }
+}
+
+fn double_sum(v: &vector<integer>) -> integer {
+  s = 0;
+  for i in 0..len(v) {
+    s += v[i] ?? 0;
+    v[i] = (v[i] ?? 0) * 2;
+  }
+  s
+}
+
+fn swap_two(a: &vector<integer>, b: &vector<integer>) {
+  for i in 0..len(a) {
+    t = a[i] ?? 0;
+    a[i] = (b[i] ?? 0) + 1;
+    b[i] = t * 10;
+  }
+}
+
+fn rebind_in_loop(v: &vector<integer>) -> integer {
+  s = 0;
+  for i in 0..3 {
+    s += v[0] ?? 0;
+    v = [i + 100, i + 200];
+  }
+  s + (v[1] ?? 0)
+}
+
+fn push_in_loop(v: &vector<integer>) -> integer {
+  s = 0;
+  for i in 0..3 {
+    s += v[i] ?? 0;
+    v += [i + 10];
+  }
+  s
+}
+
+fn main() {
+  k = [9, 3, 7, 1, 8, 2, 6, 4, 5, 0];
+  sort_keys(k);
+  assert_eq("{k}", "[0,1,2,3,4,5,6,7,8,9]", "l1 sorted");
+  assert_eq(len(k), 10, "l1 length");
+  assert_eq(double_sum(k), 45, "l2 sum");
+  assert_eq("{k}", "[0,2,4,6,8,10,12,14,16,18]", "l2 doubled");
+  w = [1, 2, 3];
+  swap_two(w, w);
+  assert_eq("{w}", "[10,20,30]", "l3 aliased");
+  x = [5, 6, 7];
+  y = [10, 20, 30];
+  swap_two(x, y);
+  assert_eq("{x} {y}", "[11,21,31] [50,60,70]", "l3 apart");
+  r = [7, 8];
+  assert_eq(rebind_in_loop(r), 410, "l4 sum");
+  assert_eq("{r}", "[102,202]", "l4 rebound");
+  p = [1, 2, 3];
+  assert_eq(push_in_loop(p), 6, "l5 sum");
+  assert_eq(len(p), 6, "l5 length");
+  assert_eq(p[5] ?? -1, 12, "l5 last");
+}

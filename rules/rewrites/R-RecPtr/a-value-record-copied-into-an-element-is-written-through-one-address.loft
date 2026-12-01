@@ -1,0 +1,76 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// Its rule: `@FR-R-RecPtr`, crossed with `@FR-R-ValueRecord`.
+// A value record copied into an element, `sc.ck_hexes[idx] = h`, is lowered by
+// `(R-ValueRecord)` to a reference declared null, a put-ref of the element into it, and one
+// field write per field.  The put-ref names a record that already exists, so the reference is
+// a view bound to one place, as `v = sc.ck_hexes[idx]` would bind it: its address is taken
+// once after the put-ref and the field writes go through it.  `Hex` is a value record here
+// because every call to `set_hex` passes a value local (`bump`).  Hand-computed cells, both
+// backends; the interpreter applies none of it:
+//   c1 six bumps into distinct slots, h_a = by and h_g = 2·by, read back as h_a · 10 +
+//      h_g % 10: 100, 112, 124, 136, 148, 150; three chunks;
+//   c2 a second bump of one slot adds to what the first wrote: 10 + 20 = 30, h_g 60;
+//   c3 a write past the end of the element vector is dropped: the slot reads 0 afterwards,
+//      and the vector keeps its 4 elements.
+// Firing read off `--native-emit` and `LOFT_TRACE_RECPTR=1` ("n_set_hex _vr_dst_7 bound"):
+// `set_hex` binds `loft_pa… = loft_rec_ptr(cx, _vr_dst…)` after the put-ref and writes the
+// seven fields with `loft_pa_set_at`.  `LOFT_NO_RECORD_PTR=1`, `LOFT_HOIST_VERIFY=1` and
+// `-DLOFT_VERIFY` answer the same.
+//
+// @falsified-at: none — a conformance guard; before the put-ref was read as a bind the field
+// writes resolved the store each, with the same answers, so only the emission moved.
+struct Hex { h_a: integer, h_b: integer, h_c: integer, h_d: integer, h_e: integer, h_f: integer, h_g: integer }
+struct Chunk { ck_id: integer, ck_hexes: vector<Hex> }
+struct Map { m_chunks: vector<Chunk> }
+
+fn ensure(m: &Map, id: integer) {
+  for ec in m.m_chunks { if ec.ck_id == id { return; } }
+  hs: vector<Hex> = [];
+  for _ in 0..4 { hs += [Hex {}]; }
+  m.m_chunks += [Chunk { ck_id: id, ck_hexes: hs }];
+}
+
+fn set_hex(m: &Map, id: integer, idx: integer, h: Hex) {
+  ensure(m, id);
+  for sc in m.m_chunks {
+    if sc.ck_id == id {
+      sc.ck_hexes[idx] = h;
+      return;
+    }
+  }
+}
+
+fn get_hex(m: const Map, id: integer, idx: integer) -> Hex {
+  for gc in m.m_chunks {
+    if gc.ck_id == id { return gc.ck_hexes[idx] ?? Hex {}; }
+  }
+  Hex {}
+}
+
+fn bump(m: &Map, id: integer, idx: integer, by: integer) {
+  cur = get_hex(m, id, idx);
+  cur.h_a = cur.h_a + by;
+  cur.h_g = cur.h_g + 2 * by;
+  set_hex(m, id, idx, cur);
+}
+
+fn main() {
+  m = Map { m_chunks: [] };
+  for k in 0..6 { bump(m, k % 3, k % 4, 10 + k); }
+  t = 0;
+  for k in 0..6 {
+    g = get_hex(m, k % 3, k % 4);
+    t = t * 1000 + g.h_a * 10 + g.h_g % 10;
+  }
+  assert_eq(t, 100112124136148150, "c1 slots");
+  assert_eq(len(m.m_chunks), 3, "c1 chunks");
+  bump(m, 0, 0, 20);
+  g = get_hex(m, 0, 0);
+  assert_eq(g.h_a, 30, "c2 h_a");
+  assert_eq(g.h_g, 60, "c2 h_g");
+  bump(m, 2, 9, 1);
+  assert_eq(get_hex(m, 2, 9).h_a, 0, "c3 past the end");
+  assert_eq(len(m.m_chunks[2]!.ck_hexes), 4, "c3 length");
+}

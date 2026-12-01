@@ -145,7 +145,39 @@ class Result:
 DOUBLE_FREE = re.compile(r"\[double-free\] ([1-9][0-9]*) re-free|\[double-free\] store #[0-9]+ freed again")
 
 
-def run_cell(loft, cell, mode, timeout):
+USE = re.compile(r"^use ([a-z_][a-z0-9_]*)\s*;", re.M)
+
+
+def loft_tree(loft):
+    """The loft checkout `loft` was built in (`<tree>/target/<profile>/loft`): the first
+    directory above the binary that holds `Cargo.toml`, `default/` and `lib/`.  None for an
+    installed binary."""
+    path = loft if os.sep in loft else shutil.which(loft)
+    if not path:
+        return None
+    d = os.path.dirname(os.path.realpath(path))
+    for _ in range(4):
+        d = os.path.dirname(d)
+        if all(os.path.exists(os.path.join(d, n)) for n in ("Cargo.toml", "default", "lib")):
+            return d
+    return None
+
+
+def cell_cwd(cell, src, tree):
+    """Where `cell` runs.  The attic is the corpus inherited from loft's tree, whose programs ran
+    from loft's root: one that `use`s a library of loft's own `lib/` (the lexer, the parser)
+    finds it only from there, so it runs from the checkout the binary was built in.  Every
+    other cell runs from this directory — an attic cell that writes a file by a relative path
+    writes it here, never into the loft checkout."""
+    if tree and cell.startswith(ATTIC + os.sep):
+        lib = os.path.join(tree, "lib")
+        for name in USE.findall(src):
+            if os.path.exists(os.path.join(lib, name + ".loft")) or os.path.isdir(os.path.join(lib, name)):
+                return tree
+    return ROOT
+
+
+def run_cell(loft, cell, mode, timeout, tree=None):
     with open(cell, encoding="utf-8", errors="replace") as fh:
         src = fh.read()
     env = dict(os.environ)
@@ -176,7 +208,7 @@ def run_cell(loft, cell, mode, timeout):
     r.cell, r.mode = cell, mode
     t0 = time.monotonic()
     try:
-        p = subprocess.run(cmd, env=env, cwd=ROOT, capture_output=True, text=True,
+        p = subprocess.run(cmd, env=env, cwd=cell_cwd(cell, src, tree), capture_output=True, text=True,
                            errors="replace", timeout=timeout + 10)
         r.ok = p.returncode == 0
         r.output = p.stdout + p.stderr
@@ -228,6 +260,8 @@ def cmd_run(a):
             sys.exit(f"loft-suite: no loft binary at {loft}")
     elif shutil.which(loft) is None:
         sys.exit(f"loft-suite: no `{loft}` on PATH (--loft <binary>, or $LOFT)")
+    # The checkout the binary was built in, for the attic cells that read loft's own `lib/`.
+    tree = loft_tree(loft)
     # `both-c` is the per-change run: the interpreter and the C backend.  `both` keeps the
     # rustc-native backend beside the interpreter, and `all` runs the three — the nightly's.
     modes = {
@@ -241,7 +275,7 @@ def cmd_run(a):
     cpu0 = resource.getrusage(resource.RUSAGE_CHILDREN)
     results = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=a.jobs) as ex:
-        futs = [ex.submit(run_cell, loft, c, m, a.timeout) for c, m in jobs]
+        futs = [ex.submit(run_cell, loft, c, m, a.timeout, tree) for c, m in jobs]
         for f in concurrent.futures.as_completed(futs):
             r = f.result()
             results.append(r)
