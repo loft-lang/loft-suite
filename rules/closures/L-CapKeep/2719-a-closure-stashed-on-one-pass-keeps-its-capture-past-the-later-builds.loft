@@ -1,0 +1,68 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// loft#2719, `@FR-L-CapKeep` — A CLOSURE STASHED ON ONE PASS KEEPS ITS CAPTURE PAST THE LATER BUILDS.
+//
+// A closure built in a loop over a local `w` the loop never rebinds, kept in a fn-ref declared
+// outside it on ONE pass only (`if i == 1 { first = f; }`, or the pass a parameter names).  The
+// later passes build records of their own; none of them owns `w`'s store, so the record `first`
+// keeps goes on reading it and the frame releases it once.  The store records read this clean:
+// their pair relation ties the displaced fn-ref (`__fkeep_N = first`) to the kept view the
+// previous stash wrote (`__kept_N = ___clos_1`, under a test of `first` against `___clos_1`),
+// so on the hand-over's skip arm the displaced fn-ref held no record and its drop ends nothing
+// (STORE_RECORDS.md § The pair relation, @PLN237 Q1).
+//
+// Every expected value is by hand: `mk(5)` answers 5, the decoy made after the loop 77.
+//   one():   pass 1 stashes; `first` answers 5, `w` is 5:            "5 5 77".
+//   par(0):  pass 0 stashes; the same:                               "5 5 77".
+//   par(2):  the last pass stashes; the same:                        "5 5 77".
+//   par(9):  no pass stashes; `first` keeps its initial 0:           "0 5 77".
+// A stash on every pass: `2719-a-closure-stashed-on-every-pass-leaves-one-owner-of-its-capture.loft`.
+//
+// Axes this file MOVES:  the pass that stashes (0, 1, 2, none); the condition a literal or a
+//                        parameter.
+// Axes it HOLDS FIXED:   one fn-ref; the local minted by a call and never rebound; a `for` loop
+//                        of three passes; the closure takes no arguments.
+//
+// CHANNEL: an assertion failure — the kept closure reads the decoy's 77 — or a strict-store use
+//   after free / double free where those are armed; a store-records finding under
+//   `LOFT_OWN_ORACLE=check-records` (`scripts/own_sweep.py` reads the cell STATIC).
+// HOLDS: clean under `LOFT_STRICT_STORES=1`, the leak check and the store records on both
+//   backends.
+
+struct In { v: integer }
+
+fn mk(v: integer) -> In { In { v: v } }
+
+fn one() -> text {
+  w = mk(5);
+  first = fn() -> integer { 0 };
+  for i in 0..3 {
+    f = fn() -> integer { w.v };
+    if i == 1 { first = f; }
+  }
+  decoy = mk(77);
+  "{first()} {w.v} {decoy.v}"
+}
+
+fn par(s: integer) -> text {
+  w = mk(5);
+  first = fn() -> integer { 0 };
+  for i in 0..3 {
+    f = fn() -> integer { w.v };
+    if i == s { first = f; }
+  }
+  decoy = mk(77);
+  "{first()} {w.v} {decoy.v}"
+}
+
+fn main() {
+  a = one();
+  assert(a == "5 5 77", "stashed on pass 1: {a}, want 5 5 77");
+  b = par(0);
+  assert(b == "5 5 77", "stashed on pass 0: {b}, want 5 5 77");
+  c = par(2);
+  assert(c == "5 5 77", "stashed on the last pass: {c}, want 5 5 77");
+  d = par(9);
+  assert(d == "0 5 77", "never stashed: {d}, want 0 5 77");
+  println("ok");
+}
