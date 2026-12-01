@@ -1,0 +1,494 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-I-Position`, `@FR-I-Index`, `@FR-I-Last`, `@FR-I-Cursor` — A VECTOR WALK FOLLOWS ITS ELEMENTS
+// (loft#2725, D-iter-24).
+//
+// A walk over a vector `v` or a slice `v[a..b]` (forward or `rev`) keeps its place on the element
+// it gave last, whichever route mutates `v` between steps: inline `remove` / `insert` / `clear`,
+// a helper call (declared above or below the caller, `@FR-F-Order`), another holder of a cursor
+// (`v as iterator<T>`, `v[a..b] as iterator<T>`), or a sibling member of `v`'s linked group
+// (`@FR-Col-Group`).  Elements removed at or behind the place are not skipped past; elements
+// inserted behind the place are not given again; elements inserted or appended ahead of the place
+// are given in their turn; `clear` leaves nothing ahead, and an append after `clear` is given by a
+// forward walk (and not by a `rev` walk).  A slice's end follows the element it ends before.
+// A reorder followed directly by `break` of that loop or `return` is allowed, and an early
+// `return` or dropped cursor releases its walk so a subsequent `sort` / `reverse` succeeds.
+//
+// @falsified-at: 60ec462a6 — `v.remove(1)` at `x == 20` answered `10,20,40,50` (skipping `30`),
+//   `v.insert(0, 99)` at `x == 30` answered `10,20,30,30,40` (giving `30` twice), and `clear` +
+//   append answered `10,20` instead of `10,20,77` on both `--interpret` and `--native`.
+// CHANNEL: interpret (`LOFT_POISON=1 LOFT_LEAK_CHECK=1`) and native (`LOFT_LEAK_CHECK=1`) asserts.
+// ARMED: LOFT_POISON=1, LOFT_LEAK_CHECK=1.
+// WITNESS: `test_remove_at_before_after_and_combo` (`10,20,40,50` vs `10,20,30,40,50`).
+// HOLDS: every test function passes on `--interpret` and `--native` with zero leaks.
+
+struct Holder { items: vector<integer> }
+struct WrapIt { it: iterator<integer> }
+struct GNode { id: integer, name: text }
+struct GBox {
+  items: vector<GNode>,
+  by_id: hash<GNode[id]>
+}
+
+fn drop_at(v: vector<integer>, idx: integer) {
+  v.remove(idx);
+}
+
+fn push_one(v: vector<integer>, val: integer) {
+  v += [val];
+}
+
+fn clear_and_seed(v: vector<integer>, seed: integer) {
+  v.clear();
+  if seed > 0 {
+    v += [seed];
+  }
+}
+
+fn clear_texts_and_seed(ts: vector<text>, seed: text) {
+  ts.clear();
+  if len(seed) > 0 {
+    ts += [seed];
+  }
+}
+
+fn step_one(it: iterator<integer>) -> integer? {
+  next(it)
+}
+
+fn find_and_leave(v: vector<integer>, target: integer) -> integer {
+  for x in v {
+    if x == -999 {
+      drop_at(v, 0);
+    }
+    if x == target {
+      return x;
+    }
+  }
+  -1
+}
+
+fn reorder_and_return(v: vector<integer>, stop_at: integer) -> integer {
+  for x in v {
+    if x == stop_at {
+      v.reverse();
+      return x;
+    }
+  }
+  -1
+}
+
+fn join_ints(v: vector<integer>) -> text {
+  out = "";
+  for x in v {
+    if !x#first { out += ","; }
+    out += "{x}";
+  }
+  out
+}
+
+fn test_remove_at_before_after_and_combo() {
+  // 1. Remove AT current place (`x == 20` at index 1): `30` shifts into slot 1 and must NOT be skipped.
+  v1 = [10, 20, 30, 40, 50];
+  seen1: vector<integer> = [];
+  for x in v1 {
+    seen1 += [x];
+    if x == 20 {
+      v1.remove(1);
+    }
+  }
+  assert_eq(join_ints(seen1), "10,20,30,40,50", "remove at place");
+  assert_eq(join_ints(v1), "10,30,40,50", "v1 after remove at place");
+
+  // 2. Remove BEFORE current place via helper (`x == 30` read at index 2; `drop_at(v2, 0)` removes `10`):
+  //    `x#index` stays `2` (the position `x` was read at, `@FR-I-Index`), while walk's place moves `2 -> 1`,
+  //    so next step gives `40` at index 2.
+  v2 = [10, 20, 30, 40, 50];
+  seen2: vector<integer> = [];
+  idx_at_30 = -1;
+  for x in v2 {
+    seen2 += [x];
+    if x == 30 {
+      drop_at(v2, 0);
+      idx_at_30 = x#index;
+    }
+  }
+  assert_eq(idx_at_30, 2, "x#index keeps read position");
+  assert_eq(join_ints(seen2), "10,20,30,40,50", "remove before place");
+  assert_eq(join_ints(v2), "20,30,40,50", "v2 after remove before place");
+
+  // 3. Remove AFTER current place (`x == 20` removes `40` at index 3): `40` is never given.
+  v3 = [10, 20, 30, 40, 50];
+  seen3: vector<integer> = [];
+  for x in v3 {
+    seen3 += [x];
+    if x == 20 {
+      v3.remove(3);
+    }
+  }
+  assert_eq(join_ints(seen3), "10,20,30,50", "remove after place");
+  assert_eq(join_ints(v3), "10,20,30,50", "v3 after remove after place");
+
+  // 4. Remove BEFORE place AND `x#remove` in the same round (`x == 30` shifts from index 2 to 1,
+  //    then `x#remove` removes `30` at index 1 rather than `40` at index 2!).
+  v4 = [10, 20, 30, 40, 50];
+  seen4: vector<integer> = [];
+  for x in v4 {
+    seen4 += [x];
+    if x == 30 {
+      drop_at(v4, 0);
+      x#remove;
+    }
+  }
+  assert_eq(join_ints(seen4), "10,20,30,40,50", "remove before + x#remove");
+  assert_eq(join_ints(v4), "20,40,50", "v4 after remove before + x#remove");
+}
+
+fn test_insert_before_at_after_and_append() {
+  // 1. Insert BEFORE place (`x == 30` at index 2, `v1.insert(0, 99)`): `30` moves to 3 and is NOT given twice.
+  v1 = [10, 20, 30, 40];
+  seen1: vector<integer> = [];
+  for x in v1 {
+    seen1 += [x];
+    assert(len(seen1) <= 8, "insert before place repeated element: {join_ints(seen1)}");
+    if x == 30 {
+      v1.insert(0, 99);
+    }
+  }
+  assert_eq(join_ints(seen1), "10,20,30,40", "insert before place");
+  assert_eq(join_ints(v1), "99,10,20,30,40", "v1 after insert before");
+
+  // 2. Insert AT place (`x == 20` at index 1, `v2.insert(1, 88)` inserts before index 1):
+  //    `88` lands behind `20`, `20` moves to index 2, next step gives `30`.
+  v2 = [10, 20, 30];
+  seen2: vector<integer> = [];
+  for x in v2 {
+    seen2 += [x];
+    assert(len(seen2) <= 8, "insert at place repeated element: {join_ints(seen2)}");
+    if x == 20 {
+      v2.insert(1, 88);
+    }
+  }
+  assert_eq(join_ints(seen2), "10,20,30", "insert at place");
+  assert_eq(join_ints(v2), "10,88,20,30", "v2 after insert at place");
+
+  // 3. Insert AFTER place (`x == 10` at index 0, `v3.insert(1, 15)`): `15` is ahead and is given next.
+  v3 = [10, 20, 30];
+  seen3: vector<integer> = [];
+  for x in v3 {
+    seen3 += [x];
+    if x == 10 {
+      v3.insert(1, 15);
+    }
+  }
+  assert_eq(join_ints(seen3), "10,15,20,30", "insert after place");
+  assert_eq(join_ints(v3), "10,15,20,30", "v3 after insert after place");
+
+  // 4. Bounded append via helper: appended elements are visited in turn.
+  v4 = [1, 2];
+  seen4: vector<integer> = [];
+  for x in v4 {
+    seen4 += [x];
+    if x < 10 {
+      push_one(v4, x + 100);
+    }
+  }
+  assert_eq(join_ints(seen4), "1,2,101,102", "bounded append walk");
+}
+
+fn test_clear_and_post_clear_append() {
+  // Forward clear without append: ends immediately after current round.
+  v1 = [10, 20, 30, 40];
+  seen1: vector<integer> = [];
+  for x in v1 {
+    seen1 += [x];
+    if x == 20 {
+      clear_and_seed(v1, 0);
+    }
+  }
+  assert_eq(join_ints(seen1), "10,20", "clear stops forward walk");
+  assert_eq(len(v1), 0, "v1 empty");
+
+  // Forward clear followed by append: `77` is at index 0 ahead of cleared place and IS given!
+  v2 = [10, 20, 30, 40];
+  seen2: vector<integer> = [];
+  for x in v2 {
+    seen2 += [x];
+    if x == 20 {
+      clear_and_seed(v2, 77);
+    }
+  }
+  assert_eq(join_ints(seen2), "10,20,77", "post-clear append given forward");
+  assert_eq(join_ints(v2), "77", "v2 holds 77");
+
+  // Heap-owning `vector<text>` clear (exercises `clear_vector_release` store-reset + re-prealloc) + append.
+  ts = ["aa", "bb", "cc"];
+  tseen = "";
+  for s in ts {
+    if len(tseen) > 0 { tseen += ","; }
+    tseen += s;
+    if s == "bb" {
+      clear_texts_and_seed(ts, "tail");
+    }
+  }
+  assert_eq(tseen, "aa,bb,tail", "text vector clear + append");
+  assert_eq(len(ts), 1, "ts len 1");
+  assert_eq(ts[0], "tail", "ts[0] tail");
+}
+
+fn test_rev_vector_walk() {
+  // 1. Remove AT place in `rev` (`x == 40` at index 3): next step gives `30, 20, 10`.
+  v1 = [10, 20, 30, 40, 50];
+  seen1: vector<integer> = [];
+  for x in rev(v1) {
+    seen1 += [x];
+    if x == 40 {
+      v1.remove(3);
+    }
+  }
+  assert_eq(join_ints(seen1), "50,40,30,20,10", "rev remove at place");
+  assert_eq(join_ints(v1), "10,20,30,50", "v1 after rev remove at");
+
+  // 2. Remove AHEAD of place in `rev` (`i < place`: `x == 40` at index 3 removes `20` at index 1):
+  //    `40` moves `3 -> 2`, next steps give `30` (at 1) and `10` (at 0); `30` is NOT skipped!
+  v2 = [10, 20, 30, 40, 50];
+  seen2: vector<integer> = [];
+  for x in rev(v2) {
+    seen2 += [x];
+    if x == 40 {
+      v2.remove(1);
+    }
+  }
+  assert_eq(join_ints(seen2), "50,40,30,10", "rev remove ahead of place");
+
+  // 3. Insert AHEAD of place in `rev` (`i <= place`: `x == 30` at index 2 inserts `15` at index 1):
+  //    `30` moves `2 -> 3` (NOT given again!), and `15` IS given in turn (`30, 20, 15, 10`).
+  v3 = [10, 20, 30];
+  seen3: vector<integer> = [];
+  for x in rev(v3) {
+    seen3 += [x];
+    assert(len(seen3) <= 8, "rev insert repeated: {join_ints(seen3)}");
+    if x == 30 {
+      v3.insert(1, 15);
+    }
+  }
+  assert_eq(join_ints(seen3), "30,20,15,10", "rev insert ahead of place");
+
+  // 4. Append BEHIND `rev` (`i > place`: `x == 20` at index 1 appends `99` at index 3): `99` NOT given.
+  v4 = [10, 20, 30];
+  seen4: vector<integer> = [];
+  for x in rev(v4) {
+    seen4 += [x];
+    if x == 20 {
+      push_one(v4, 99);
+    }
+  }
+  assert_eq(join_ints(seen4), "30,20,10", "rev append behind not given");
+  assert_eq(join_ints(v4), "10,20,30,99", "v4 holds appended 99");
+
+  // 5. `clear` + append during `rev`: nothing was below place, so post-clear append is NOT given by `rev`.
+  v5 = [10, 20, 30];
+  seen5: vector<integer> = [];
+  for x in rev(v5) {
+    seen5 += [x];
+    if x == 20 {
+      clear_and_seed(v5, 99);
+    }
+  }
+  assert_eq(join_ints(seen5), "30,20", "rev clear + append stops");
+  assert_eq(join_ints(v5), "99", "v5 holds 99");
+}
+
+fn test_slice_walk_follows_bounds_and_elements() {
+  // 1. Insert before slice start (`v1.insert(0, 5)` while walking `v1[1..4]` = `[20, 30, 40]`):
+  //    both `lo` and `hi` shift up by 1, so the walk still stops before `50`.
+  v1 = [10, 20, 30, 40, 50, 60];
+  seen1: vector<integer> = [];
+  for x in v1[1..4] {
+    seen1 += [x];
+    assert(len(seen1) <= 8, "slice insert before lo repeated: {join_ints(seen1)}");
+    if x == 20 {
+      v1.insert(0, 5);
+    }
+  }
+  assert_eq(join_ints(seen1), "20,30,40", "slice insert before lo");
+
+  // 2. Insert inside slice ahead of place (`v2.insert(3, 35)` while at `x == 20`):
+  //    `hi` shifts `4 -> 5` (still before `50`), so `35` and `40` are both given!
+  v2 = [10, 20, 30, 40, 50, 60];
+  seen2: vector<integer> = [];
+  for x in v2[1..4] {
+    seen2 += [x];
+    if x == 20 {
+      v2.insert(3, 35);
+    }
+  }
+  assert_eq(join_ints(seen2), "20,30,35,40", "slice insert inside ahead");
+
+  // 3. Remove before slice start (`v3.remove(0)` while at `x == 20`):
+  //    `lo`, `hi`, and `place` all shift down by 1, giving `20, 30, 40` and stopping before `50`.
+  v3 = [10, 20, 30, 40, 50, 60];
+  seen3: vector<integer> = [];
+  for x in v3[1..4] {
+    seen3 += [x];
+    if x == 20 {
+      v3.remove(0);
+    }
+  }
+  assert_eq(join_ints(seen3), "20,30,40", "slice remove before lo");
+
+  // 4. Reversed slice `rev(v4[1..5])` (`50, 40, 30, 20`) with `v4.remove(0)` at `x == 40`:
+  //    `lo` shifts `1 -> 0`, `place` shifts `3 -> 2`, giving `50, 40, 30, 20` and stopping at `lo`.
+  v4 = [10, 20, 30, 40, 50, 60];
+  seen4: vector<integer> = [];
+  for x in rev(v4[1..5]) {
+    seen4 += [x];
+    if x == 40 {
+      v4.remove(0);
+    }
+  }
+  assert_eq(join_ints(seen4), "50,40,30,20", "rev slice remove before lo");
+}
+
+fn test_outer_growth_rekey_early_return_and_forward_callee() {
+  // 1. Outer `holders` vector reallocates while walking `holders[0].items`, then `holders[0].items` shifts.
+  holders = [Holder { items: [10, 20, 30, 40] }];
+  seen1: vector<integer> = [];
+  for x in holders[0].items {
+    seen1 += [x];
+    if x == 20 {
+      for k in 0..24 {
+        holders += [Holder { items: [k] }];
+      }
+      holders[0].items.remove(0);
+    }
+  }
+  assert_eq(join_ints(seen1), "10,20,30,40", "outer holder growth + inner remove");
+  assert_eq(join_ints(holders[0].items), "20,30,40", "holders[0].items after remove");
+
+  // 2. Walked vector ITSELF grows/reallocates (`rekey`), then removes index 0 on a later round.
+  v2 = [10, 20, 30];
+  seen2: vector<integer> = [];
+  for x in v2 {
+    seen2 += [x];
+    if x == 10 {
+      for k in 0..20 {
+        push_one(v2, 100 + k);
+      }
+    }
+    if x == 20 {
+      v2.remove(0);
+    }
+  }
+  assert_eq(seen2[0], 10, "rekey 0");
+  assert_eq(seen2[1], 20, "rekey 1");
+  assert_eq(seen2[2], 30, "rekey 2 not skipped after resize + remove");
+  assert_eq(len(seen2), 23, "rekey visited all 23 elements");
+
+  // 3. Early `return` out of a registered loop ends its walk so subsequent `sort()` / `reverse()` works.
+  v3 = [40, 20, 30, 10];
+  got = find_and_leave(v3, 20);
+  assert_eq(got, 20, "early return value");
+  v3.sort();
+  assert_eq(join_ints(v3), "10,20,30,40", "sort after early return succeeds");
+
+  // 4. Callee declared BELOW the caller (`@FR-F-Order`) mutates the walked vector.
+  v4 = [10, 20, 30, 40];
+  seen4: vector<integer> = [];
+  for x in v4 {
+    seen4 += [x];
+    remove_first_on_twenty_below(v4, x);
+  }
+  assert_eq(join_ints(seen4), "10,20,30,40", "forward-declared callee move tracked");
+  assert_eq(join_ints(v4), "20,30,40", "v4 after forward-declared callee");
+}
+
+fn test_linked_group_sibling_remove() {
+  g = GBox {
+    items: [
+      GNode { id: 1, name: "a" },
+      GNode { id: 2, name: "b" },
+      GNode { id: 3, name: "c" },
+      GNode { id: 4, name: "d" }
+    ]
+  };
+  seen = "";
+  for n in g.items {
+    if len(seen) > 0 { seen += ","; }
+    seen += "{n.id}:{n.name}";
+    if n.id == 2 {
+      g.by_id[1] = null;
+    }
+  }
+  assert_eq(seen, "1:a,2:b,3:c,4:d", "linked group sibling remove keeps walk place");
+  assert_eq(len(g.items), 3, "g.items len 3");
+}
+
+fn test_cursors_consumers_last_and_reorder_before_exit() {
+  // 1. Vector cursor stepped in helper, stored in struct, mutated between steps, and dropped early before `sort`.
+  v1 = [30, 10, 20, 40];
+  w = WrapIt { it: v1 as iterator<integer> };
+  a = step_one(w.it) ?? -1;
+  b = step_one(w.it) ?? -1;
+  v1.remove(0);
+  c = step_one(w.it) ?? -1;
+  assert_eq("{a},{b},{c}", "30,10,20", "cursor in struct follows remove(0)");
+  // Rebind `w` to an exhausted empty cursor so the live walk on `v1` is dropped, then `v1.sort()` succeeds!
+  empty: vector<integer> = [];
+  w = WrapIt { it: empty as iterator<integer> };
+  v1.sort();
+  assert_eq(join_ints(v1), "10,20,40", "sort after dropping cursor succeeds");
+
+  // 2. Slice cursor `v2[1..4] as iterator<integer>` follows `remove(0)` and `insert`.
+  v2 = [10, 20, 30, 40, 50];
+  sit = v2[1..4] as iterator<integer>;
+  s1 = next(sit) ?? -1;
+  v2.remove(0);
+  v2.insert(2, 35);
+  rest: vector<integer> = [];
+  for x in sit {
+    rest += [x];
+  }
+  assert_eq(s1, 20, "slice cursor first");
+  assert_eq(join_ints(rest), "30,35,40", "slice cursor rest after remove+insert");
+
+  // 3. Comprehension, `map` / `filter` / `reduce` / format `for`, `x#last` after tail removal, and `sort(); break;`.
+  vc = [10, 20, 30, 40];
+  comp = [for x in vc { if x == 20 { drop_at(vc, 0); } x * 2 }];
+  assert_eq(join_ints(comp), "20,40,60,80", "comprehension follows remove(0)");
+
+  vf = [10, 20, 30, 40];
+  fmt = "{for x in vf { if x == 20 { drop_at(vf, 0); } x }}";
+  assert_eq(fmt, "[10,20,30,40]", "format for follows remove(0)");
+
+  vl = [10, 20, 30];
+  last_flags = "";
+  for x in vl {
+    if x == 20 {
+      vl.remove(2);
+    }
+    last_flags += "{x}:{x#last};";
+  }
+  assert_eq(last_flags, "10:false;20:true;", "x#last reflects tail removal");
+
+  vb = [40, 20, 30, 10];
+  for x in vb {
+    if x == 20 {
+      vb.sort();
+      break;
+    }
+  }
+  assert_eq(join_ints(vb), "10,20,30,40", "sort(); break; allowed");
+
+  vr = [10, 20, 30];
+  rgot = reorder_and_return(vr, 20);
+  assert_eq(rgot, 20, "reverse(); return; allowed");
+  assert_eq(join_ints(vr), "30,20,10", "vr reversed before return");
+}
+
+fn remove_first_on_twenty_below(v: vector<integer>, x: integer) {
+  if x == 20 {
+    v.remove(0);
+  }
+}
