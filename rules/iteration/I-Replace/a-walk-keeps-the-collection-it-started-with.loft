@@ -1,0 +1,311 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @catches: LOFT_NO_WALK_REPLACE_COPY — without start-of-walk isolation, replacing a walked collection frees or wipes its store under the running walk or cursor
+//
+// A WALK OR CURSOR KEEPS THE COLLECTION IT STARTED WITH (`@FR-I-Replace`, crossed with
+// `@FR-I-Write`, `@FR-I-Resume`, `@FR-I-Cursor`, `@FR-F-Order` and `@FR-I-Comp`; loft#2721,
+// D-iter-20).  Replacing the place a walk or cursor read — directly with `=`, through a `&`
+// callee declared above or below the caller, through a `fn(&…)` function value or closure, or by
+// replacing an enclosing holder or field — leaves the walk or cursor on the collection it
+// started with until it ends, while a callee declared below that mutates INTO an ordered
+// collection (`s += …`) is still observed live per `(I-Resume)`.
+//
+// Axes it MOVES: collection kind (`vector`, vector slice, `sorted`, `sorted` range, `index`,
+//   `hash`, `spatial`, `spatial` box slice, `trie`, `trie` prefix slice), replacement route
+//   (body `=`, `&` callee above, `&` callee below, `fn(&…)` value, capturing closure, holder `=`,
+//   field `=`), consumer (`for`, comprehension, `map`, `filter`, `reduce`, format-string `for`,
+//   `as iterator<…>` cursor over local and field), and `@FR-I-Resume` forward-callee control.
+// Values hand-computed per cell.
+//
+// @falsified-at: 1f3b78115 — `hreset_above(h)` under `for p in h` panics reading a freed store on
+//   `--interpret` (`LOFT_POISON=1`) and SIGSEGVs / answers wrong on `--native`; `vreset_above(v)`,
+//   `sreset_below(s)` and `b.nums = …` under a cursor switch to the replacement.
+// CHANNEL: the asserts, under poison and leak gates on both backends.
+// ARMED: `LOFT_LEAK_CHECK=1` and `LOFT_POISON=1`.
+// WITNESS: each assertion prints the sequence walked alongside the post-walk replacement state.
+// HOLDS: `test_forward_callee_into_write_still_resumes` (`so_add_below` yields key 5).
+// @EXPECT_WARNING: loop-source-written
+
+struct P { k: integer, v: text }
+struct Pt2 { x: integer, y: integer, v: integer }
+struct Wd { w: text, v: integer }
+struct BoxV { nums: vector<integer> }
+struct BoxS { s: sorted<P[k]> }
+struct BoxH { h: hash<P[k]> }
+
+fn mh1() -> hash<P[k]> { [P { k: 2, v: "a" }, P { k: 6, v: "c" }] }
+fn mh2() -> hash<P[k]> { [P { k: 99, v: "z" }] }
+fn ms1() -> sorted<P[k]> { [P { k: 2, v: "a" }, P { k: 4, v: "b" }, P { k: 6, v: "c" }] }
+fn ms2() -> sorted<P[k]> { [P { k: 99, v: "z" }] }
+fn mi1() -> index<P[k]> { [P { k: 2, v: "a" }, P { k: 6, v: "c" }] }
+fn mi2() -> index<P[k]> { [P { k: 99, v: "z" }] }
+fn msp1() -> spatial<Pt2[x, y]> { [Pt2 { x: 1, y: 1, v: 11 }, Pt2 { x: 3, y: 3, v: 33 }] }
+fn msp2() -> spatial<Pt2[x, y]> { [Pt2 { x: 9, y: 9, v: 99 }] }
+fn mtr1() -> trie<Wd[w]> { [Wd { w: "ab", v: 10 }, Wd { w: "ac", v: 20 }, Wd { w: "bz", v: 30 }] }
+fn mtr2() -> trie<Wd[w]> { [Wd { w: "zz", v: 99 }] }
+
+fn vreset_above(x: &vector<integer>) { x = [70, 80]; }
+fn sreset_above(x: &sorted<P[k]>) { x = ms2(); }
+fn ireset_above(x: &index<P[k]>) { x = mi2(); }
+fn hreset_above(x: &hash<P[k]>) { x = mh2(); }
+fn spreset_above(x: &spatial<Pt2[x, y]>) { x = msp2(); }
+fn trreset_above(x: &trie<Wd[w]>) { x = mtr2(); }
+fn boxv_field_reset(b: BoxV) { b.nums = [77, 88]; }
+fn boxs_field_reset(b: BoxS) { b.s = ms2(); }
+fn boxh_whole_reset(b: &BoxH) { b = BoxH { h: mh2() }; }
+
+fn step_and_grow_sorted(it: iterator<P>, s: &sorted<P[k]>) -> text {
+  a = next(it);
+  ak = a.k ?? -1;
+  s += [P { k: 3, v: "m" }];
+  b = next(it);
+  bk = b.k ?? -1;
+  c = next(it);
+  ck = c.k ?? -1;
+  "{ak},{bk},{ck}"
+}
+
+fn test_vector_and_ordered_walks() {
+  v1 = [1, 2, 3];
+  o_v1 = "";
+  for x in v1 {
+    if x == 1 { vreset_above(v1); }
+    o_v1 += "{x};";
+  }
+  assert_eq(o_v1, "1;2;3;", "vector &reset above: {o_v1}");
+  assert_eq(len(v1), 2, "v1 after reset");
+  assert_eq(v1[0], 70, "v1[0]");
+
+  v2 = [1, 2, 3];
+  o_v2 = "";
+  for x in v2 {
+    if x == 1 { vreset_below(v2); }
+    o_v2 += "{x};";
+  }
+  assert_eq(o_v2, "1;2;3;", "vector &reset below: {o_v2}");
+  assert_eq(v2[0], 90, "v2[0]");
+
+  v3 = [10, 20, 30, 40, 50];
+  o_v3 = "";
+  for x in v3[1..4] {
+    if x == 20 { vreset_above(v3); }
+    o_v3 += "{x};";
+  }
+  assert_eq(o_v3, "20;30;40;", "vector slice &reset: {o_v3}");
+
+  v4 = [10, 20, 30, 40];
+  o_v4 = "";
+  for x in v4[1..3] {
+    if x == 20 { v4 = [99]; }
+    o_v4 += "{x};";
+  }
+  assert_eq(o_v4, "20;30;", "vector slice inline =: {o_v4}");
+
+  bv = BoxV { nums: [4, 5, 6] };
+  o_bv = "";
+  for x in bv.nums {
+    if x == 4 { boxv_field_reset(bv); }
+    o_bv += "{x};";
+  }
+  assert_eq(o_bv, "4;5;6;", "by-value struct field reset: {o_bv}");
+  assert_eq(bv.nums[0], 77, "bv.nums[0]");
+
+  s1 = ms1();
+  o_s1 = "";
+  for p in s1 {
+    if p.k == 2 { s1 = ms2(); }
+    o_s1 += "{p.k}:{p.v};";
+  }
+  assert_eq(o_s1, "2:a;4:b;6:c;", "sorted inline =: {o_s1}");
+  assert_eq(len(s1), 1, "s1 len");
+
+  s2 = ms1();
+  o_s2 = "";
+  for p in s2 {
+    if p.k == 2 { sreset_below(s2); }
+    o_s2 += "{p.k}:{p.v};";
+  }
+  assert_eq(o_s2, "2:a;4:b;6:c;", "sorted &reset below: {o_s2}");
+
+  s3 = ms1();
+  o_s3 = "";
+  for p in s3[2..=4] {
+    if p.k == 2 { sreset_above(s3); }
+    o_s3 += "{p.k};";
+  }
+  assert_eq(o_s3, "2;4;", "sorted range &reset: {o_s3}");
+
+  bs = BoxS { s: ms1() };
+  o_bs = "";
+  for p in bs.s {
+    if p.k == 2 { bs = BoxS { s: ms2() }; }
+    o_bs += "{p.k};";
+  }
+  assert_eq(o_bs, "2;4;6;", "sorted holder =: {o_bs}");
+
+  i1 = mi1();
+  o_i1 = "";
+  for p in i1 {
+    if p.k == 2 { i1 = mi2(); }
+    o_i1 += "{p.k}:{p.v};";
+  }
+  assert_eq(o_i1, "2:a;6:c;", "index inline =: {o_i1}");
+
+  i2 = mi1();
+  o_i2 = "";
+  for p in i2 {
+    if p.k == 2 { ireset_above(i2); }
+    o_i2 += "{p.k}:{p.v};";
+  }
+  assert_eq(o_i2, "2:a;6:c;", "index &reset: {o_i2}");
+}
+
+fn test_snapshot_walks() {
+  h1 = mh1();
+  o_h1 = "";
+  for p in h1 {
+    if p.k == 2 { h1 = mh2(); }
+    o_h1 += "{p.k}:{p.v};";
+  }
+  assert_eq(o_h1, "2:a;6:c;", "hash inline =: {o_h1}");
+
+  h2 = mh1();
+  o_h2 = "";
+  for p in h2 {
+    if p.k == 2 { hreset_below(h2); }
+    o_h2 += "{p.k}:{p.v};";
+  }
+  assert_eq(o_h2, "2:a;6:c;", "hash &reset below: {o_h2}");
+
+  h3 = mh1();
+  f_hr: fn(&hash<P[k]>) = hreset_above;
+  o_h3 = "";
+  for p in h3 {
+    if p.k == 2 { f_hr(h3); }
+    o_h3 += "{p.k}:{p.v};";
+  }
+  assert_eq(o_h3, "2:a;6:c;", "hash CallRef: {o_h3}");
+
+  bh = BoxH { h: mh1() };
+  o_bh = "";
+  for p in bh.h {
+    if p.k == 2 { boxh_whole_reset(bh); }
+    o_bh += "{p.k}:{p.v};";
+  }
+  assert_eq(o_bh, "2:a;6:c;", "hash holder &reset: {o_bh}");
+
+  sp1 = msp1();
+  o_sp1 = "";
+  for q in sp1 {
+    if q.v == 11 { spreset_above(sp1); }
+    o_sp1 += "{q.v};";
+  }
+  assert_eq(o_sp1, "11;33;", "spatial &reset: {o_sp1}");
+
+  sp2 = msp1();
+  o_sp2 = "";
+  for q in sp2[(0, 0)..(4, 4)] {
+    if q.v == 11 { sp2 = msp2(); }
+    o_sp2 += "{q.v};";
+  }
+  assert_eq(o_sp2, "11;33;", "spatial box slice =: {o_sp2}");
+
+  tr1 = mtr1();
+  o_tr1 = "";
+  for w in tr1 {
+    if w.v == 10 { trreset_above(tr1); }
+    o_tr1 += "{w.w}:{w.v};";
+  }
+  assert_eq(o_tr1, "ab:10;ac:20;bz:30;", "trie &reset: {o_tr1}");
+
+  tr2 = mtr1();
+  o_tr2 = "";
+  for w in tr2["a"..] {
+    if w.v == 10 { tr2 = mtr2(); }
+    o_tr2 += "{w.w};";
+  }
+  assert_eq(o_tr2, "ab;ac;", "trie prefix slice =: {o_tr2}");
+}
+
+fn test_comprehensions_combinators_and_cursors() {
+  hc = mh1();
+  ks = [for p in hc { if p.k == 2 { hreset_above(hc); } p.k * 10 }];
+  assert_eq("{ks}", "[20,60]", "comprehension over replaced hash: {ks}");
+  assert_eq(len(hc), 1, "hc after comp");
+
+  hm = mh1();
+  mapped = hm.map(|p| { if p.k == 2 { hm = mh2(); } "{p.k}{p.v}" });
+  assert_eq("{mapped}", "[\"2a\",\"6c\"]", "map over replaced hash: {mapped}");
+
+  hf = mh1();
+  kept = hf.filter(|p| { if p.k == 2 { hf = mh2(); } p.k > 0 });
+  assert_eq(len(kept), 2, "filter kept count");
+  assert_eq(kept[0].k + kept[1].k, 8, "filter kept sum");
+
+  bsr = BoxS { s: ms1() };
+  sum_r = bsr.s.reduce(0, |acc, p| { if p.k == 2 { boxs_field_reset(bsr); } acc + p.k });
+  assert_eq(sum_r, 12, "reduce over replaced sorted field: {sum_r}");
+
+  hfmt = mh1();
+  txt = "{for p in hfmt { if p.k == 2 { hreset_above(hfmt); } p.v }}";
+  assert_eq(txt, "[a,c]", "format loop over replaced hash: {txt}");
+
+  hl = mh1();
+  ihl = hl as iterator<P>;
+  a1 = next(ihl);
+  hl = mh2();
+  a2 = next(ihl);
+  a3 = next(ihl);
+  assert_eq("{a1.k ?? -1},{a2.k ?? -1},{a3 == null}", "2,6,true", "local hash cursor");
+
+  sl = ms1();
+  isl = sl as iterator<P>;
+  b1 = next(isl);
+  sreset_above(sl);
+  b2 = next(isl);
+  b3 = next(isl);
+  assert_eq("{b1.k ?? -1},{b2.k ?? -1},{b3.k ?? -1}", "2,4,6", "local sorted cursor");
+
+  vl = [10, 20, 30];
+  other_v = [99, 100];
+  ivl = vl as iterator<integer>;
+  v_a = next(ivl) ?? -1;
+  vl = other_v;
+  v_b = next(ivl) ?? -1;
+  v_c = next(ivl) ?? -1;
+  assert_eq("{v_a},{v_b},{v_c}", "10,20,30", "local vector cursor across var =");
+
+  bvf = BoxV { nums: [10, 20, 30] };
+  ibv = bvf.nums as iterator<integer>;
+  f_a = next(ibv) ?? -1;
+  bvf.nums = [99, 100];
+  f_b = next(ibv) ?? -1;
+  f_c = next(ibv) ?? -1;
+  assert_eq("{f_a},{f_b},{f_c}", "10,20,30", "struct vector field cursor");
+
+  bhf = BoxH { h: mh1() };
+  ibh = bhf.h as iterator<P>;
+  fh_a = next(ibh);
+  bhf = BoxH { h: mh2() };
+  fh_b = next(ibh);
+  assert_eq("{fh_a.k ?? -1},{fh_b.k ?? -1}", "2,6", "struct hash field cursor across holder =");
+}
+
+fn test_forward_callee_into_write_still_resumes() {
+  s: sorted<P[k]> = [P { k: 2, v: "a" }, P { k: 8, v: "d" }];
+  out = "";
+  for p in s {
+    if p.k == 2 { so_add_below(s, 5); }
+    out += "{p.k};";
+  }
+  assert_eq(out, "2;5;8;", "forward-declared += callee resumes live: {out}");
+
+  s2: sorted<P[k]> = [P { k: 2, v: "a" }, P { k: 6, v: "c" }];
+  got = step_and_grow_sorted(s2 as iterator<P>, s2);
+  assert_eq(got, "2,3,6", "cursor + non-replacing &sorted arg: {got}");
+}
+
+fn vreset_below(x: &vector<integer>) { x = [90, 91]; }
+fn sreset_below(x: &sorted<P[k]>) { x = ms2(); }
+fn hreset_below(x: &hash<P[k]>) { x = mh2(); }
+fn so_add_below(x: &sorted<P[k]>, k: integer) { x += [P { k: k, v: "new" }]; }

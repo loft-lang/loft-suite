@@ -1,0 +1,86 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A LOOP VARIABLE OVER RECORDS IS A VIEW OF THE ELEMENT (`@FR-B-View`, crossed with
+// `@FR-I-Item` and `@FR-H-Materialise`).  While its collection is undisturbed across the uses of
+// `p` — including when the body grows an unrelated collection or when `p`'s last write precedes
+// a disturbance — `p` aliases the element in place, so `p.v = …` writes the collection's own
+// record.  @PLN236 C10 C.
+//
+// Axes it MOVES: collection kind (vector, slice, sorted, index, hash), unrelated collection
+//   mutation in the body, write-before-disturbance with no use of `p` after the disturbance,
+//   contrasted against a write-after-disturbance that materialises (`@FR-H-Materialise`).
+// Values hand-computed per cell.
+//
+// @falsified-at: f4ab5d225 — `test_disturbed_write_stays_local_while_undisturbed_lands` writes
+//   `"W"` into `ps[1]` (`got bW, want bc`) because the disturbed loop variable stayed a live
+//   alias instead of materialising, interpret and native.
+// CHANNEL: the asserts, under the suite's leak gate.
+// ARMED: `LOFT_LEAK_CHECK=1` (the suite arms it on every run).
+// WITNESS: each message prints the collection's stored field values after the loop.
+// HOLDS: undisturbed writes on vector, slice, sorted, index and hash keep landing in place.
+
+struct P { k: integer, v: text }
+
+fn touch_other(log: &vector<integer>, x: integer) {
+  log += [x];
+}
+
+fn test_undisturbed_writes_land_in_every_collection_kind() {
+  ps = [P { k: 1, v: "a" }, P { k: 2, v: "b" }, P { k: 3, v: "c" }];
+  log: vector<integer> = [];
+  for p in ps {
+    touch_other(log, p.k);
+    if p.k == 2 { p.v = "B"; }
+  }
+  assert_eq("{ps[0].v}{ps[1].v}{ps[2].v}", "aBc", "vector in-place write");
+  assert_eq(len(log), 3, "sibling vector grown");
+
+  for p in ps[1..3] {
+    p.v = "{p.v}!";
+  }
+  assert_eq("{ps[0].v},{ps[1].v},{ps[2].v}", "a,B!,c!", "slice in-place write");
+
+  so: sorted<P[k]> = [P { k: 2, v: "x" }, P { k: 4, v: "y" }];
+  for p in so {
+    if p.k == 4 { p.v = "Y"; }
+  }
+  assert_eq("{so[2]!.v}{so[4]!.v}", "xY", "sorted in-place write");
+
+  ix: index<P[k]> = [P { k: 2, v: "m" }, P { k: 4, v: "n" }];
+  for p in ix {
+    if p.k == 2 { p.v = "M"; }
+  }
+  assert_eq("{ix[2]!.v}{ix[4]!.v}", "Mn", "index in-place write");
+
+  hs: hash<P[k]> = [P { k: 7, v: "q" }];
+  for p in hs {
+    p.v = "Q";
+  }
+  assert_eq(hs[7]!.v, "Q", "hash in-place write");
+}
+
+fn test_write_before_disturbance_lands_when_dead_after() {
+  so: sorted<P[k]> = [P { k: 2, v: "a" }, P { k: 4, v: "b" }, P { k: 6, v: "c" }];
+  for p in so {
+    if p.k == 4 {
+      p.v = "B";
+      so[2] = null;
+    }
+  }
+  assert_eq("{so[4]!.v}{so[6]!.v}", "Bc", "write before disturbance landed");
+}
+
+fn test_disturbed_write_stays_local_while_undisturbed_lands() {
+  ps = [P { k: 1, v: "a" }, P { k: 2, v: "b" }, P { k: 3, v: "c" }];
+  r = "";
+  for p in ps {
+    if p.k == 2 {
+      ps.remove(0);
+      p.v = "W";
+    }
+    r += p.v;
+  }
+  assert_eq("{ps[0].v}{ps[1].v}", "bc", "disturbed p.v did not overwrite ps[1]");
+  assert(r == "aW" || r == "aWc", "r saw W: {r}");
+}
