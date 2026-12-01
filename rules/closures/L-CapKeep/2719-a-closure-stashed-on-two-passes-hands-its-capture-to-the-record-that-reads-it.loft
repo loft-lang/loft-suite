@@ -1,0 +1,77 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// loft#2719, `@FR-L-CapKeep` — A CLOSURE STASHED ON TWO PASSES HANDS ITS CAPTURE TO THE RECORD
+// THAT READS IT.
+//
+// A closure built in a loop over a local `w`, kept in one of two fn-refs declared outside it
+// (`first = f` or `second = f`), with `w` rebound before or after the build on chosen passes.
+// The build that first takes `w`'s store adopts it through its owner slot; a later build over
+// the same store (no rebind between) only views it.  When a fn-ref moves on to a later record,
+// the record it displaces hands the store to a live record viewing it instead of freeing it
+// (`scopes::closure_keep_handover`), decided by store identity.  Before, `first()` read freed
+// memory and a record made after the loop (`decoy`) answered in its place.
+//
+// `run(s, rb, ra)`: three passes; on pass `i` rebind `w` to `10 * i + 5` when bit `i` of `rb` is
+// set, build `f`, stash `first = f` when bit `i` of `s` is set (else `second = f`), rebind `w`
+// to `10 * i + 7` when bit `i` of `ra` is set.  A closure answers the store `w` named at its
+// build.  Every expected value is by hand:
+//   run(7, 0, 0): every pass into `first`, never rebound: "0 0 0 77".
+//   run(7, 1, 0): `w` is 5 from pass 0 on, `first` keeps pass 2's: "5 0 5 77".
+//   run(5, 0, 0): passes 0 and 2 into `first`, pass 1 into `second`: "0 0 0 77".
+//   run(2, 0, 2): `first` keeps pass 1's (built before `w` becomes 17), `second` pass 2's (17):
+//                 "0 17 17 77".
+//   run(6, 0, 4): passes 1 and 2 into `first`, `w` becomes 27 after the last build: "0 0 27 77".
+// The same with `w` never rebound, which the store records also check with the cures off:
+// `2719-a-closure-stashed-on-every-pass-leaves-one-owner-of-its-capture.loft`.  This one has no
+// `@catches`: with the hand-over off its use after free needs a second pass, which the records'
+// loop join reads as one that may not run (STORE_RECORDS.md § The pair relation, Open).
+//
+// Axes this file MOVES:  which passes stash into which fn-ref; a rebind before the build, after
+//                        it, or none, on chosen passes.
+// Axes it HOLDS FIXED:   the local minted by a call; three passes of a `for` loop; the closure
+//                        takes no arguments.
+//
+// @falsified-at: 9b4bfd893d — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 1 assertion failures -> 0
+//
+// CHANNEL: an assertion failure — a kept closure reads the decoy's 77 — or a strict-store use
+//   after free where those are armed.
+// HOLDS: clean under `LOFT_STRICT_STORES=1`, the leak check and the store records on both
+//   backends.
+
+struct In { v: integer }
+
+fn mk(v: integer) -> In { In { v: v } }
+
+fn bit(m: integer, i: integer) -> boolean {
+  d = 1;
+  for _ in 0..i { d = d * 2; }
+  (m / d) % 2 == 1
+}
+
+fn run(s: integer, rb: integer, ra: integer) -> text {
+  w = mk(0);
+  first = fn() -> integer { 0 };
+  second = fn() -> integer { 0 };
+  for i in 0..3 {
+    if bit(rb, i) { w = mk(i * 10 + 5); }
+    f = fn() -> integer { w.v };
+    if bit(s, i) { first = f; } else { second = f; }
+    if bit(ra, i) { w = mk(i * 10 + 7); }
+  }
+  decoy = mk(77);
+  "{first()} {second()} {w.v} {decoy.v}"
+}
+
+fn main() {
+  r1 = run(7, 0, 0);
+  assert(r1 == "0 0 0 77", "stashed every pass: {r1}, want 0 0 0 77");
+  r2 = run(7, 1, 0);
+  assert(r2 == "5 0 5 77", "rebound before pass 0: {r2}, want 5 0 5 77");
+  r3 = run(5, 0, 0);
+  assert(r3 == "0 0 0 77", "passes 0 and 2: {r3}, want 0 0 0 77");
+  r4 = run(2, 0, 2);
+  assert(r4 == "0 17 17 77", "two fn-refs, rebound after pass 1: {r4}, want 0 17 17 77");
+  r5 = run(6, 0, 4);
+  assert(r5 == "0 0 27 77", "passes 1 and 2, rebound at the end: {r5}, want 0 0 27 77");
+  println("ok");
+}
