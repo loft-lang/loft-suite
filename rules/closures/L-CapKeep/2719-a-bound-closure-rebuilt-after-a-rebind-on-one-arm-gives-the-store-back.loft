@@ -4,8 +4,8 @@
 // loft#2719, `@FR-L-CapKeep` — A BOUND CLOSURE REBUILT AFTER A REBIND ON ONE ARM GIVES THE STORE BACK.
 //
 // The bound twin of `2719-a-rebind-on-one-arm-of-the-pass-leaves-the-other-arm-its-store.loft`:
-// the closure is a local (`f = fn(…) { … w … }`) rebuilt each pass, and `w` is reassigned under a
-// condition.  The rebuild gives the record's owner slot back to the frame wherever `w` still
+// the closure is a local (`f = fn(…) { … w … }`) rebuilt on some passes, and `w` is reassigned
+// under a condition; a record built on one pass may outlive a pass that rebinds `w`.  The rebuild gives the record's owner slot back to the frame wherever `w` still
 // names that store (`(L-CapKeep)`), and frees it where the rebind displaced it.  The store
 // records follow both arms and the path that ran no pass (no record built, the owner witness
 // holding `w`'s store) by their pair relation (STORE_RECORDS.md § The pair relation).
@@ -14,15 +14,20 @@
 // `t`, and each pass appends one `9`.
 //   c1 build after the condition, not taken: one store, t = (1 + 3) + (1 + 4) = 9, len 5.
 //   c1 taken: a fresh store each pass, t = (1 + 3) + (1 + 3) = 8, len 4.
+//   c2 build on the other arm, not taken: as c1 not taken, "5 9"; taken: no build, t = 0, len 4.
+//   c3(0, 1) build on pass 0 (t = 1 + 3), rebind on pass 1: the pass-0 record outlives the
+//      rebind holding the first store; len 1 + 3 then +9 = 4, "4 4".
+//   c3(1, 0) rebind on pass 0, build on pass 1 over [1, 2, 3, 9]: t = 1 + 4 = 5, len 5.
+//   c3(0, 0) build (t = 4) then rebind on pass 0, nothing on pass 1: len 3 + 1 + 1 = 5, "5 4".
 //
-// Axes this file MOVES:  the condition taken or not.
-// Axes it HOLDS FIXED:   one closure, bound to a local and called once a pass, built after the
-//                        condition (on its other arm the records do not follow it yet:
-//                        STORE_RECORDS.md § The pair relation); the local minted by a call; two
-//                        passes of a `for` loop; the condition the same on both.
+// Axes this file MOVES:  the condition taken or not; the build after the condition, on its
+//                        other arm (c2), or under a condition of its own on another pass than
+//                        the rebind, before or after it (c3).
+// Axes it HOLDS FIXED:   one closure, bound to a local and called once a pass; the local minted
+//                        by a call; two passes of a `for` loop.
 //
 // @falsified-at: f2fbf9d0ff (switch A/B, `LOFT_NO_OWNER_WITNESS=1`, armed `LOFT_LEAK_CHECK=1
-//   LOFT_STRICT_STORES=1`) — interpret and native-c each leave 4 World stores not freed at exit;
+//   LOFT_STRICT_STORES=1`) — interpret and native-c each leave 7 World stores not freed at exit;
 //   without the switch both are clean.
 // CHANNEL: the leak check (`LOFT_LEAK_CHECK`): stores not freed at exit.
 // HOLDS: clean under `LOFT_STRICT_STORES=1`, the leak check and the store records on both
@@ -44,10 +49,51 @@ fn c1(flag: boolean) -> text {
   "{len(w.w_v)} {t}"
 }
 
+fn c2(flag: boolean) -> text {
+  w = mk();
+  t = 0;
+  for _ in 0..2 {
+    if flag {
+      w = mk();
+    } else {
+      f = fn(x: integer) -> integer { x + len(w.w_v) };
+      t = t + f(1);
+    }
+    w.w_v += [9];
+  }
+  "{len(w.w_v)} {t}"
+}
+
+// The build and the rebind under conditions of their own, so a record built on one pass
+// survives a later pass that rebinds `w` (and the other way round).
+fn c3(build_at: integer, rebind_at: integer) -> text {
+  w = mk();
+  t = 0;
+  for i in 0..2 {
+    if i == build_at {
+      f = fn(x: integer) -> integer { x + len(w.w_v) };
+      t = t + f(1);
+    }
+    if i == rebind_at { w = mk(); }
+    w.w_v += [9];
+  }
+  "{len(w.w_v)} {t}"
+}
+
 fn main() {
   r1 = c1(false);
   assert(r1 == "5 9", "c1 not taken: {r1}, want 5 9");
   r2 = c1(true);
   assert(r2 == "4 8", "c1 taken: {r2}, want 4 8");
+  r3 = c2(false);
+  assert(r3 == "5 9", "c2 not taken: {r3}, want 5 9");
+  r4 = c2(true);
+  assert(r4 == "4 0", "c2 taken: {r4}, want 4 0");
+  r5 = c3(0, 1);
+  assert(r5 == "4 4", "c3 build on pass 0, rebind on pass 1: {r5}, want 4 4");
+  r6 = c3(1, 0);
+  assert(r6 == "5 5", "c3 rebind on pass 0, build on pass 1: {r6}, want 5 5");
+  r7 = c3(0, 0);
+  assert(r7 == "5 4", "c3 build then rebind on pass 0: {r7}, want 5 4");
   println("ok");
 }

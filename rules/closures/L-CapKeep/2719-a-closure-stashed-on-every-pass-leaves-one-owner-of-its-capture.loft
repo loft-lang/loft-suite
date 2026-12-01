@@ -1,0 +1,68 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @catches: LOFT_NO_KEPT_RECORD_HANDOVER — the switch drops the hand-over, so the record a rebind of the fn-ref displaces frees the store the record it now names goes on reading.
+// @catches: LOFT_NO_KEPT_CAPTURE_WITNESS — the switch drops the witness of a captured local no pass rebinds, so every build's capture slot owns the one store and two kept records free it twice.
+// loft#2719, `@FR-L-CapKeep` — A CLOSURE STASHED ON EVERY PASS LEAVES ONE OWNER OF ITS CAPTURE.
+//
+// A closure built in a loop over a local `w` the loop never rebinds, kept in a fn-ref declared
+// outside it (`first = f`, `second = f`).  Two records built over one store are alive at once,
+// and a captured store has one owner.  The local gets an owner witness, so a build only borrows
+// the store; and a rebind of the fn-ref that displaces a record hands that record's store to a
+// live record viewing it instead of freeing it (`scopes::closure_keep_handover`).  Before, a
+// kept record freed `w`'s store under the record the fn-ref named next, and a record made after
+// the loop (`decoy`) answered in its place.
+//
+// Every expected value is by hand: each closure answers the `v` of the store `w` named at its
+// build, and no pass rebinds `w`.
+//   two(1): `first` keeps pass 1's closure (4), `second` pass 2's (4); `w` is 4; "4 4 4 77".
+//   two(9): `first` is never rebound and answers its initial 0; `second` pass 2's 4: "0 4 4 77".
+//   every(): `first` is rebound on both passes, the last closure answers 3.
+// The same with `w` rebound before or after a build:
+// `2719-a-closure-stashed-on-two-passes-hands-its-capture-to-the-record-that-reads-it.loft`.
+//
+// Axes this file MOVES:  which pass stashes into `first` (one, none, every); one fn-ref or two.
+// Axes it HOLDS FIXED:   the local minted by a call and never rebound; a `for` loop of two or
+//                        three passes; the closure takes no arguments.
+//
+// @falsified-at: 9b4bfd893d — interpret exit 1 -> 0, native exit 1 -> 0
+//
+// CHANNEL: an assertion failure — a kept closure reads the decoy's 77 — or a strict-store use
+//   after free / double free where those are armed.
+// HOLDS: clean under `LOFT_STRICT_STORES=1`, the leak check and the store records on both
+//   backends.
+
+struct In { v: integer }
+
+fn mk(v: integer) -> In { In { v: v } }
+
+fn two(s: integer) -> text {
+  w = mk(4);
+  first = fn() -> integer { 0 };
+  second = fn() -> integer { 0 };
+  for i in 0..3 {
+    f = fn() -> integer { w.v };
+    if i == s { first = f; } else { second = f; }
+  }
+  decoy = mk(77);
+  "{first()} {second()} {w.v} {decoy.v}"
+}
+
+fn every() -> integer {
+  w = mk(3);
+  first = fn() -> integer { 0 };
+  for _ in 0..2 {
+    f = fn() -> integer { w.v };
+    first = f;
+  }
+  first()
+}
+
+fn main() {
+  a = two(1);
+  assert(a == "4 4 4 77", "one stash on pass 1, the rest kept elsewhere: {a}, want 4 4 4 77");
+  b = two(9);
+  assert(b == "0 4 4 77", "never into first: {b}, want 0 4 4 77");
+  c = every();
+  assert(c == 3, "stashed every pass, never rebound: {c}, want 3");
+  println("ok");
+}
