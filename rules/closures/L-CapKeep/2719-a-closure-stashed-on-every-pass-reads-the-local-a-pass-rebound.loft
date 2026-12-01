@@ -1,0 +1,59 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @catches: LOFT_NO_KEPT_RECORD_HANDOVER — the switch drops the hand-over, so the record a rebind of the fn-ref displaces frees the store the record it now names goes on reading.
+// loft#2719, `@FR-L-CapKeep` — A CLOSURE STASHED ON EVERY PASS READS THE LOCAL A PASS REBOUND.
+//
+// A closure built in a loop over a local `w`, kept in a fn-ref on EVERY pass (`first = f`),
+// with `w` rebound before the build on one pass (`if i == r { w = mk(…); }`).  Each pass's
+// record captures the store `w` names at its build; the rebind of `first` hands the displaced
+// record's store to the record now viewing it (`scopes::closure_keep_handover`), so no pass's
+// record frees a store a later one reads.  The checker reads it clean: the store records alone
+// report a use after end here — they cannot tell the hand-over's no-take arm holds another
+// store — and the heap graphs, which follow every graph's target there, veto it (@PLN237 H2,
+// STORE_RECORDS.md § The graph set beside the records).
+//
+// Every expected value is by hand: `first` keeps the last pass's closure, which reads the
+// store `w` names at the end; the decoy made after the loop answers 77.
+//   run(1):  `w` rebound to 15 on pass 1:     "15 15 77".
+//   run(0):  rebound on pass 0, to 5:          "5 5 77".
+//   run(2):  rebound on the last pass, to 25:  "25 25 77".
+//   run(9):  never rebound, `mk(4)`:           "4 4 77".
+// A stash on one pass: `2719-a-closure-stashed-on-one-pass-keeps-its-capture-past-the-later-builds.loft`.
+//
+// Axes this file MOVES:  the pass that rebinds (0, 1, 2, none).
+// Axes it HOLDS FIXED:   one fn-ref stashed on every pass; the rebind before the build; the
+//                        local minted by a call; a `for` loop of three passes; the closure
+//                        takes no arguments.
+//
+// CHANNEL: an assertion failure — the kept closure reads the decoy's 77 — or a strict-store use
+//   after free where it is armed; a checker finding under `LOFT_OWN_ORACLE=check-records`
+//   (`scripts/own_sweep.py` reads the cell STATIC).
+// HOLDS: clean under `LOFT_STRICT_STORES=1`, the leak check and the checker on both backends.
+
+struct In { v: integer }
+
+fn mk(v: integer) -> In { In { v: v } }
+
+fn run(r: integer) -> text {
+  w = mk(4);
+  first = fn() -> integer { 0 };
+  for i in 0..3 {
+    if i == r { w = mk(i * 10 + 5); }
+    f = fn() -> integer { w.v };
+    first = f;
+  }
+  decoy = mk(77);
+  "{first()} {w.v} {decoy.v}"
+}
+
+fn main() {
+  a = run(1);
+  assert(a == "15 15 77", "rebound on pass 1: {a}, want 15 15 77");
+  b = run(0);
+  assert(b == "5 5 77", "rebound on pass 0: {b}, want 5 5 77");
+  c = run(2);
+  assert(c == "25 25 77", "rebound on the last pass: {c}, want 25 25 77");
+  d = run(9);
+  assert(d == "4 4 77", "never rebound: {d}, want 4 4 77");
+  println("ok");
+}
