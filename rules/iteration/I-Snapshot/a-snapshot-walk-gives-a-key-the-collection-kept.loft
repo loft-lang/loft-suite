@@ -1,0 +1,261 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-I-Snapshot`, `@FR-I-Item`, `@FR-I-Cursor` — A SNAPSHOT WALK GIVES A KEY THE COLLECTION KEPT
+// (loft#2722, D-iter-21).
+//
+// A walk over a `hash`, `spatial`, or `trie` reads a snapshot taken when the walk starts.  When an
+// existing key in a `hash` or `trie` is REPLACED mid-walk — through a helper `+=`, an inline
+// subscript `c[k] = v`, a linked-group sibling, or between steps of `c as iterator<T>` — the key
+// never left the collection, so the replacing record takes the displaced record's place in the
+// snapshot: replaced ahead of the cursor, the walk yields the new record at that key's turn;
+// replaced at the current step, the materialised loop variable keeps its value (`@FR-I-Item`) and
+// the walk moves on; replaced behind the cursor, it is not given again.  Removing a key first and
+// re-adding it (`h[4] = null; h += [P{k:4,…}]`) drops the key from the snapshot so it is NOT given.
+// A `spatial` index permits multiple records at one point, so adding another record at the same
+// point keeps the snapshot's existing record untouched.
+//
+// @falsified-at: 325b33887 — same-key replace zeroed the snapshot entry via `forget_in_scratches`
+//   (answering `2a 6c` instead of `2a 4NEW 6c`), and repeated inline-hash replaces triggered UAF
+//   under `LOFT_POISON=1` when `inline_rebuild` moved live snapshot entries.
+// CHANNEL: interpret (`LOFT_POISON=1 LOFT_LEAK_CHECK=1`) and native (`LOFT_LEAK_CHECK=1`) asserts.
+// ARMED: LOFT_POISON=1, LOFT_LEAK_CHECK=1.
+// WITNESS: `hash replace ahead via call` (`2a 6c` vs `2a 4NEW 6c`).
+// HOLDS: every test function passes on `--interpret` and `--native` with zero leaks.
+
+struct P { k: integer, v: text }
+struct BoxH { h: hash<P[k]> }
+
+struct W { k: text, v: text }
+struct BoxT { t: trie<W[k]> }
+
+struct Node { id: integer, tag: text, val: text }
+struct Group {
+  by_order: sorted<Node[id]>,
+  by_hash: hash<Node[id]>,
+  by_trie: trie<Node[tag]>
+}
+
+struct Pt { x: integer, y: integer, v: integer }
+struct BoxS { s: spatial<Pt[x, y]> }
+
+fn h_put(b: BoxH, k: integer, v: text) {
+  b.h += [P { k: k, v: v }];
+}
+
+fn h_del_readd(b: BoxH, k: integer, v: text) {
+  b.h[k] = null;
+  b.h += [P { k: k, v: v }];
+}
+
+fn t_put(b: BoxT, k: text, v: text) {
+  b.t += [W { k: k, v: v }];
+}
+
+fn s_put(b: BoxS, x: integer, y: integer, v: integer) {
+  b.s += [Pt { x: x, y: y, v: v }];
+}
+
+fn mk_small_hash() -> BoxH {
+  BoxH { h: [P { k: 2, v: "a" }, P { k: 4, v: "b" }, P { k: 6, v: "c" }] }
+}
+
+fn test_hash_replace_ahead_current_behind_and_inline_rebuild() {
+  // 1. Small inline hash: replace ahead via helper call (`+=`).
+  b1 = mk_small_hash();
+  out1 = "";
+  for p in b1.h {
+    if p.k == 2 { h_put(b1, 4, "NEW"); }
+    out1 += "{p.k}{p.v} ";
+  }
+  assert_eq(out1, "2a 4NEW 6c ", "hash replace ahead via call");
+
+  // 2. Small inline hash: repeated replaces ahead trigger inline table rebuild (tombstones + len
+  // reach half capacity) while the snapshot walk is still live.
+  b_reb = BoxH {
+    h: [P { k: 2, v: "a" }, P { k: 4, v: "b" }, P { k: 6, v: "c" }]
+  };
+  out_reb = "";
+  for p in b_reb.h {
+    if p.k == 2 {
+      h_put(b_reb, 4, "B1");
+      h_put(b_reb, 6, "C1");
+      h_put(b_reb, 4, "B2");
+      h_put(b_reb, 6, "C2");
+    }
+    out_reb += "{p.k}{p.v} ";
+  }
+  assert_eq(out_reb, "2a 4B2 6C2 ", "inline hash multiple replaces across rebuild");
+
+  // 3. Inline subscript `b.h[4] = P { ... }` inside the loop body: ahead, current, behind.
+  b_sub = mk_small_hash();
+  out_sub = "";
+  for p in b_sub.h {
+    if p.k == 2 {
+      b_sub.h[4] = P { k: 4, v: "SUB" };
+    }
+    if p.k == 4 {
+      // Replace current: `p` keeps its materialised value at bind (`4SUB`), and replacing behind
+      // (`k == 2`) does not yield key 2 a second time.
+      b_sub.h[4] = P { k: 4, v: "AFTER" };
+      b_sub.h[2] = P { k: 2, v: "BEHIND" };
+    }
+    out_sub += "{p.k}{p.v} ";
+  }
+  assert_eq(out_sub, "2a 4SUB 6c ", "hash subscript replace ahead/current/behind");
+  assert_eq(b_sub.h[2].v ?? "", "BEHIND", "behind replace landed in hash");
+  assert_eq(b_sub.h[4].v ?? "", "AFTER", "current replace landed in hash");
+
+  // 4. Larger arena-backed hash (20 entries): replace ahead via both `+=` and subscript.
+  b_ar = BoxH { h: [] };
+  for i in 1..=20 {
+    b_ar.h += [P { k: i * 10, v: "v{i}" }];
+  }
+  seen = 0;
+  hit100 = "";
+  hit150 = "";
+  for p in b_ar.h {
+    if p.k == 10 {
+      h_put(b_ar, 100, "R100");
+      b_ar.h[150] = P { k: 150, v: "R150" };
+    }
+    seen += 1;
+    if p.k == 100 { hit100 = p.v; }
+    if p.k == 150 { hit150 = p.v; }
+  }
+  assert_eq(seen, 20, "arena hash visited all 20 keys");
+  assert_eq(hit100, "R100", "arena hash += replace ahead");
+  assert_eq(hit150, "R150", "arena hash subscript replace ahead");
+}
+
+fn test_trie_linked_group_and_controls() {
+  // 1. Trie: replace ahead (via call and subscript), current, behind, and prefix slice.
+  bt = BoxT {
+    t: [W { k: "ab", v: "1" }, W { k: "ac", v: "2" }, W { k: "bc", v: "3" }]
+  };
+  out_t = "";
+  for w in bt.t {
+    if w.k == "ab" {
+      t_put(bt, "ac", "TWO");
+      bt.t["bc"] = W { k: "bc", v: "THREE" };
+    }
+    if w.k == "ac" {
+      t_put(bt, "ab", "OLD_GONE");
+      t_put(bt, "ac", "LATER");
+    }
+    out_t += "{w.k}:{w.v} ";
+  }
+  assert_eq(out_t, "ab:1 ac:TWO bc:THREE ", "trie replace ahead/current/behind");
+
+  bt_pref = BoxT {
+    t: [W { k: "pa", v: "1" }, W { k: "pb", v: "2" }, W { k: "zz", v: "9" }]
+  };
+  out_pref = "";
+  for w in bt_pref.t["p"..] {
+    if w.k == "pa" { t_put(bt_pref, "pb", "TWO_P"); }
+    out_pref += "{w.k}:{w.v} ";
+  }
+  assert_eq(out_pref, "pa:1 pb:TWO_P ", "trie prefix slice replace ahead");
+
+  // 2. Linked group: replacing through `by_order` updates both `by_hash` and `by_trie` snapshots;
+  // when a key field changes (`tag` changes from `"m"` to `"z"` under `id == 4`), `by_hash` keeps
+  // `id == 4` while `by_trie` drops `"m"` (since `"m"` left `by_trie`).
+  g1 = Group {
+    by_order: [
+      Node { id: 2, tag: "a", val: "x" },
+      Node { id: 4, tag: "m", val: "y" },
+      Node { id: 6, tag: "t", val: "z" }
+    ]
+  };
+  out_gh = "";
+  for n in g1.by_hash {
+    if n.id == 2 {
+      g1.by_order += [Node { id: 4, tag: "m", val: "Y_NEW" }];
+    }
+    out_gh += "{n.id}:{n.val} ";
+  }
+  assert_eq(out_gh, "2:x 4:Y_NEW 6:z ", "linked group sibling replace in hash walk");
+
+  g2 = Group {
+    by_order: [
+      Node { id: 2, tag: "a", val: "x" },
+      Node { id: 4, tag: "m", val: "y" },
+      Node { id: 6, tag: "t", val: "z" }
+    ]
+  };
+  out_gt = "";
+  for n in g2.by_trie {
+    if n.tag == "a" {
+      // Same `id` (4), DIFFERENT `tag` ("z"): `"m"` left `by_trie`, so `by_trie` skips `"m"`.
+      g2.by_order += [Node { id: 4, tag: "z", val: "MOVED" }];
+      // Same `id` (6) and SAME `tag` ("t"): `"t"` stayed in `by_trie`, so `by_trie` yields `Z_NEW`.
+      g2.by_order += [Node { id: 6, tag: "t", val: "Z_NEW" }];
+    }
+    out_gt += "{n.tag}:{n.val} ";
+  }
+  assert_eq(out_gt, "a:x t:Z_NEW ", "linked group sibling key-change vs same-key in trie walk");
+
+  // 3. Control: remove-then-readd ahead (`h[4] = null; h += [P{k:4,…}]`) — key 4 left the
+  // collection, so the re-add is a new entry and is NOT yielded by the snapshot walk.
+  b_ctrl = mk_small_hash();
+  out_ctrl = "";
+  for p in b_ctrl.h {
+    if p.k == 2 { h_del_readd(b_ctrl, 4, "READD"); }
+    out_ctrl += "{p.k}{p.v} ";
+  }
+  assert_eq(out_ctrl, "2a 6c ", "remove-then-readd ahead is not given");
+  assert_eq(b_ctrl.h[4].v ?? "", "READD", "re-added key is present after walk");
+
+  // 4. Control: `spatial` allows multiple records at one point, so inserting a second record at
+  // `(3, 4)` does not displace the existing record in the snapshot.
+  bs = BoxS {
+    s: [Pt { x: 1, y: 1, v: 10 }, Pt { x: 3, y: 4, v: 30 }]
+  };
+  out_s = "";
+  for pt in bs.s {
+    if pt.x == 1 { s_put(bs, 3, 4, 99); }
+    out_s += "{pt.x},{pt.y}={pt.v} ";
+  }
+  assert_eq(out_s, "1,1=10 3,4=30 ", "spatial two records at one point keeps snapshot record");
+  assert_eq(len(bs.s), 3, "spatial kept both records at (3,4)");
+}
+
+fn test_comprehensions_combinators_and_cursors() {
+  // Comprehension over hash with replace ahead.
+  bc = mk_small_hash();
+  comp = [for p in bc.h {
+    if p.k == 2 { h_put(bc, 4, "COMP"); }
+    "{p.k}{p.v}"
+  }];
+  assert_eq("{comp}", "[\"2a\",\"4COMP\",\"6c\"]", "comprehension over hash replace ahead");
+
+  // `.map` over hash with replace ahead.
+  bm = mk_small_hash();
+  mapped = bm.h.map(|p| {
+    if p.k == 2 { h_put(bm, 4, "MAP"); }
+    "{p.k}{p.v}"
+  });
+  assert_eq("{mapped}", "[\"2a\",\"4MAP\",\"6c\"]", "map over hash replace ahead");
+
+  // Cursor `h as iterator<P>` and `t as iterator<W>` stepped across inline `+=` and subscript `=`.
+  bh = mk_small_hash();
+  it_h = bh.h as iterator<P>;
+  first_h = next(it_h);
+  assert_eq("{first_h.k ?? 0}{first_h.v ?? ""}", "2a", "hash cursor step 1");
+  bh.h += [P { k: 4, v: "CUR4" }];
+  bh.h[6] = P { k: 6, v: "CUR6" };
+  rest_h = "";
+  for p in it_h { rest_h += "{p.k}{p.v} "; }
+  assert_eq(rest_h, "4CUR4 6CUR6 ", "hash cursor sees replaced keys ahead");
+
+  bt = BoxT {
+    t: [W { k: "k1", v: "a" }, W { k: "k2", v: "b" }, W { k: "k3", v: "c" }]
+  };
+  it_t = bt.t as iterator<W>;
+  first_t = next(it_t);
+  assert_eq("{first_t.k ?? ""}:{first_t.v ?? ""}", "k1:a", "trie cursor step 1");
+  bt.t += [W { k: "k2", v: "B_CUR" }];
+  rest_t = "";
+  for w in it_t { rest_t += "{w.k}:{w.v} "; }
+  assert_eq(rest_t, "k2:B_CUR k3:c ", "trie cursor sees replaced key ahead");
+}
