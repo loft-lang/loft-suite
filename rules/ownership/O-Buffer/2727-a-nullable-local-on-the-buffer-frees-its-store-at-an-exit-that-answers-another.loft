@@ -1,0 +1,118 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @catches: LOFT_NO_NULLABLE_JOIN_SOURCE — the switch asks a `T?` source's type bare, so the store the local minted is freed by nobody at an exit that answers another, which is what this program checks.
+//
+// A NULLABLE LOCAL ON THE BUFFER FREES ITS STORE AT AN EXIT THAT ANSWERS ANOTHER (`@FR-O-Buffer`,
+// `@FR-L-Null`, loft#2727).  A `-> Node` function whose local `rep: Node?` is returned is
+// renamed onto the hidden return buffer, and when the caller binds a fresh local the callee
+// mints the store.  (O-Buffer) says the callee releases what it minted at an exit that answers
+// ANOTHER store — a construction that copied `rep!` in, an early `return` of something else —
+// and (L-Null) gives `t?` the storage of `t`, so the nullable local is released as its dense
+// twin is.  It was released by nobody: one store per call, on both backends, while the dense
+// twin beside it was clean.  Each test binds a fresh local from such a call, once per path.
+// Values by hand: tag reads NdVar { n } as n, NdCall { def_nr } as 100 + def_nr, NdInsert as
+// 1000 + its length.
+//
+// @falsified-at: 9b4bfd893d — interpret exit 1 -> 0, interpret leaked kt=103 NdCall×2 -> clean,
+//   native exit 1 -> 0, native leaked kt=103 NdCall×2 -> clean (scored with LOFT_LEAK_CHECK=1).
+//   CHANNEL: the leak check ("stores not freed at exit") — the suite arms it on every run.
+//   ARMED: every run.
+//   WITNESS: on the control the store `rep` minted outlives the program wherever the call answered
+//   another store (`step`'s two NdCall copies, read by the leak check).
+//   HOLDS: the dense twins (`rep: Node`), clean on both trees.
+
+enum Node {
+  NdNull,
+  NdVar { n: integer },
+  NdCall { def_nr: integer, args: vector<Node> },
+  NdInsert { items: vector<Node> }
+}
+
+struct P { a: integer }
+
+struct F { p: P, xs: vector<integer> }
+
+fn tag(n: Node) -> integer {
+  match n {
+    NdNull => 0,
+    NdVar { n } => n,
+    NdCall { def_nr } => 100 + def_nr,
+    NdInsert { items } => 1000 + len(items)
+  }
+}
+
+fn cl(d: integer, a: vector<Node>) -> Node { NdCall { def_nr: d, args: a } }
+
+// The reported shape: assigned on two branches of a statement `if`, an early return of a join.
+fn step(kind: integer, first: boolean) -> Node {
+  rep: Node? = null;
+  if kind == 1 {
+    rep = cl(10, [NdVar { n: 1 }, NdVar { n: 2 }]);
+  } else if kind == 2 {
+    rep = cl(20, [NdVar { n: 3 }]);
+  }
+  if rep != null {
+    return if first { NdInsert { items: [NdNull, rep!] } } else { rep! };
+  }
+  NdNull
+}
+
+fn test_the_reported_step() {
+  a = step(1, true);
+  b = step(1, false);
+  c = step(0, false);
+  d = step(2, true);
+  assert(tag(a) == 1002 && tag(b) == 110 && tag(c) == 0 && tag(d) == 1002, "step");
+}
+
+fn joined(first: boolean) -> Node {
+  rep: Node? = NdVar { n: 1 };
+  if first { NdInsert { items: [rep!] } } else { rep! }
+}
+
+fn test_a_tail_join_that_copies_on_one_arm() {
+  a = joined(true);
+  b = joined(false);
+  assert(tag(a) == 1001 && tag(b) == 1, "joined");
+}
+
+fn early(c: boolean) -> Node {
+  rep: Node? = NdVar { n: 1 };
+  if c {
+    return NdCall { def_nr: 2, args: [] };
+  }
+  rep!
+}
+
+fn test_an_early_return_of_another_store() {
+  a = early(true);
+  b = early(false);
+  assert(tag(a) == 102 && tag(b) == 1, "early");
+}
+
+fn three(k: integer) -> Node {
+  rep: Node? = NdVar { n: 1 };
+  match k {
+    0 => NdInsert { items: [rep!] },
+    1 => NdCall { def_nr: 5, args: [rep!] },
+    _ => rep!
+  }
+}
+
+fn test_a_match_of_three_arms() {
+  a = three(0);
+  b = three(1);
+  c = three(2);
+  assert(tag(a) == 1001 && tag(b) == 105 && tag(c) == 1, "three");
+}
+
+fn record(first: boolean) -> F {
+  rep: F? = F { p: P { a: 1 }, xs: [1, 2] };
+  if first { F { p: P { a: rep!.p.a + 10 }, xs: rep!.xs } } else { rep! }
+}
+
+fn test_a_struct_with_a_vector_field() {
+  a = record(true);
+  b = record(false);
+  assert(a.p.a == 11 && b.p.a == 1 && len(a.xs) + len(b.xs) == 4, "record");
+}
