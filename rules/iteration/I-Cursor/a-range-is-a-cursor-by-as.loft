@@ -1,0 +1,167 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-I-Cursor`, `@FR-I-Range`, `@FR-I-RangeIncl`, `@FR-I-RangeFrom`, `@FR-I-RangeNull`,
+// `@FR-I-Enum` — A RANGE OR PLAIN ENUM IS A CURSOR BY `as iterator<T>`.
+//
+// `(a..b) as iterator<T>`, `(a..=b) as iterator<T>`, `(a..) as iterator<T>`,
+// `rev(a..b) as iterator<T>`, `rev(a..=b) as iterator<T>`, variant ranges `(Red..Blue) as
+// iterator<Ew>`, and plain enum types `Ew as iterator<Ew>` / `rev(Ew) as iterator<Ew>` step the
+// exact sequence `for` walks, supporting `next`, `peek`, `#count`, `#last`, `#break`, partial
+// consumption across calls, runtime `null` bounds (empty), inclusive / open bounds at the type's
+// maximum (`i64::MAX`, `u8::MAX`), and forward-declared enums.
+//
+// @falsified-at: b64a73cf9 — `(0..20) as iterator<integer>` failed to parse (`Expect token )` at
+//   `..`), and `Ew as iterator<Ew>` failed with `Unknown variable 'Ew'`.
+// CHANNEL: expect / assert — compile refusal on `b64a73cf9`, exit 0 on both `--interpret` and
+//   `--native` after Step H.
+// ARMED: LOFT_POISON=1, LOFT_LEAK_CHECK=1.
+// WITNESS: `test_integer_range_cursors_and_partial_consumption` and `test_enum_range_and_type_cursors`.
+// HOLDS: every test function passes on `--interpret` and `--native` with zero leaks.
+
+enum Ew { Red, Green, Blue, Yellow }
+
+fn take_prefix(it: iterator<integer[#count]>, n: integer) -> text {
+  out = "";
+  for _ in 0..n {
+    v = next(it);
+    if v == null { break; }
+    out += "{v};";
+  }
+  out
+}
+
+fn maybe_int(present: boolean, val: integer) -> integer? {
+  if present { val } else { null }
+}
+
+fn maybe_ew(present: boolean, val: Ew) -> Ew? {
+  if present { val } else { null }
+}
+
+fn test_integer_range_cursors_and_partial_consumption() {
+  it = (0..6) as iterator<integer[#count, #last]>;
+  assert(peek(it) == 0 && it#count == 0, "peek 0");
+  head = take_prefix(it, 2);
+  assert(head == "0;1;" && it#count == 2, "head={head} count={it#count}");
+  tail = "";
+  for x in it {
+    tail += "{x}:{x#last};";
+  }
+  assert(tail == "2:false;3:false;4:false;5:true;", "tail={tail}");
+  assert(it#count == 6 && next(it) == null, "done count={it#count}");
+
+  // Inclusive and reversed ranges.
+  inc_it = (2..=5) as iterator<integer[#last]>;
+  inc = "";
+  for x in inc_it {
+    inc += "{x}:{x#last};";
+  }
+  assert(inc == "2:false;3:false;4:false;5:true;", "inc={inc}");
+
+  rev_ex_it = rev(2..6) as iterator<integer[#last]>;
+  rev_ex = "";
+  for x in rev_ex_it {
+    rev_ex += "{x}:{x#last};";
+  }
+  assert(rev_ex == "5:false;4:false;3:false;2:true;", "rev_ex={rev_ex}");
+
+  rev_inc_it = rev(2..=5) as iterator<integer[#last]>;
+  rev_inc = "";
+  for x in rev_inc_it {
+    rev_inc += "{x}:{x#last};";
+  }
+  assert(rev_inc == "5:false;4:false;3:false;2:true;", "rev_inc={rev_inc}");
+
+  // Open-ended range `(10..)` broken out of.
+  open_it = (10..) as iterator<integer[#count]>;
+  open_seen = "";
+  for x in open_it {
+    open_seen += "{x};";
+    if x == 13 { break; }
+  }
+  assert(open_seen == "10;11;12;13;" && open_it#count == 4, "open_seen={open_seen}");
+  assert(next(open_it) == 14 && open_it#count == 5, "after break next={open_it#count}");
+}
+
+fn test_null_bounds_and_maximum_stops() {
+  // Runtime null bounds produce an empty cursor with no warnings.
+  n_lo = maybe_int(false, 0);
+  n_hi = maybe_int(false, 5);
+  it_lo = (n_lo..5) as iterator<integer>;
+  it_hi = (0..n_hi) as iterator<integer>;
+  it_open_null = (n_lo..) as iterator<integer>;
+  assert(next(it_lo) == null && next(it_hi) == null && next(it_open_null) == null, "null bounds empty");
+
+  p_lo = maybe_int(true, 3);
+  p_hi = maybe_int(true, 6);
+  present = "";
+  for x in ((p_lo..p_hi) as iterator<integer>) {
+    present += "{x};";
+  }
+  assert(present == "3;4;5;", "present={present}");
+
+  // Inclusive range to i64::MAX stops cleanly after yielding i64::MAX (`@FR-I-RangeIncl`).
+  m = 9223372036854775807l;
+  max_it = ((m - 2)..=m) as iterator<integer[#count]>;
+  a = next(max_it);
+  b = next(max_it);
+  c = next(max_it);
+  d = next(max_it);
+  assert(a == m - 2 && b == m - 1 && c == m && d == null && max_it#count == 3, "i64 max incl");
+
+  // Open range over narrow `u8` stops after 255 (`@FR-I-RangeFrom`).
+  u_start: u8 = 253;
+  u_it = (u_start..) as iterator<u8>;
+  u_out = "";
+  for x in u_it {
+    u_out += "{x};";
+  }
+  assert(u_out == "253;254;255;", "u8 open={u_out}");
+}
+
+fn test_enum_range_and_type_cursors() {
+  // Plain enum type as cursor (`Ew as iterator<Ew>`, `rev(Ew) as iterator<Ew>`).
+  all_it = Ew as iterator<Ew[#last]>;
+  all = "";
+  for c in all_it {
+    all += "{c}:{c#last};";
+  }
+  assert(
+    all == "Red:false;Green:false;Blue:false;Yellow:true;",
+    "Ew cursor={all}"
+  );
+
+  all_rev = "";
+  for c in (rev(Ew) as iterator<Ew>) {
+    all_rev += "{c};";
+  }
+  assert(all_rev == "Yellow;Blue;Green;Red;", "rev(Ew)={all_rev}");
+
+  // Enum variant ranges: exclusive, inclusive, open, reversed, runtime null bound.
+  ex = "";
+  for c in ((Red..Blue) as iterator<Ew>) { ex += "{c};"; }
+  assert(ex == "Red;Green;", "Red..Blue={ex}");
+
+  inc = "";
+  for c in ((Green..=Yellow) as iterator<Ew>) { inc += "{c};"; }
+  assert(inc == "Green;Blue;Yellow;", "Green..=Yellow={inc}");
+
+  op = "";
+  for c in ((Blue..) as iterator<Ew>) { op += "{c};"; }
+  assert(op == "Blue;Yellow;", "Blue..={op}");
+
+  rv = "";
+  for c in (rev(Red..=Blue) as iterator<Ew>) { rv += "{c};"; }
+  assert(rv == "Blue;Green;Red;", "rev(Red..=Blue)={rv}");
+
+  en = maybe_ew(false, Red);
+  assert(next((en..=Blue) as iterator<Ew>) == null, "null enum bound empty");
+
+  // Forward-declared enum below (`@FR-F-Order`).
+  fwd = "";
+  for c in (EbBelow as iterator<EbBelow>) { fwd += "{c};"; }
+  assert(fwd == "Ace;King;", "EbBelow={fwd}");
+}
+
+enum EbBelow { Ace, King }
