@@ -1,0 +1,128 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A NULL GUARD NARROWS A TYPE VARIABLE AS IT NARROWS A CONCRETE TYPE (`@FR-N-Guard`).  `a = v[i]`
+// on a `vector<T>` is `T?` (`@FR-N-Index`); a test of the name proves it present, so `a` reads as
+// `T` where the test holds and `@FR-N-Store` has nothing to say about storing it into a `T` slot.
+// Inside a generic the test is not an op yet but a deferred marker the monomorph lowers once `T`
+// is concrete, and the guard read only the op spelling: every guard form below proved nothing,
+// and each guarded store warned that a `T?` "becomes null" in the `T` slot — a gating warning on
+// the very code the warning recommends.  Each guard form once (`!=`, early return on `==`, `&&`,
+// `||` return, truthy, `assert`), each store site once (vector element, return, call argument,
+// declared local), and the companion `C.Item?` with the early return; each instantiated at a
+// scalar, a text and a struct.  Armed with the deny switch a library's CI runs under: a false
+// warning fails.
+//
+// Values hand-computed.
+//
+// @ARMED: LOFT_DENY_WARNINGS=1
+// @falsified-at: 9b4bfd893d — interpret exit 1 -> 0, native exit 1 -> 0 (eight N-Store
+//   warnings under LOFT_DENY_WARNINGS, one per guarded store, before the fix; none after).
+// CHANNEL: no warning (`LOFT_DENY_WARNINGS`), and the asserts.
+// ARMED: LOFT_DENY_WARNINGS=1 makes each false N-Store warning the failure.
+// WITNESS: each assert message names the value it got.
+// HOLDS: every cell on both backends; the guarded and unguarded paths both run.
+
+struct P { n: integer }
+
+interface Src {
+  type Item
+  fn first(self: Self) -> Self.Item
+}
+struct Nums { xs: vector<integer> }
+fn first(self: Nums) -> integer { self.xs[0] ?? 0 }
+
+fn put<T>(o: &vector<T>, x: T) { o += [x]; }
+
+fn if_ne<T>(v: vector<T>, i: integer) -> vector<T> {
+  out: vector<T> = [];
+  a = v[i];
+  if a != null { out += [a]; }
+  out
+}
+
+fn ret_eq<T>(v: vector<T>, i: integer) -> vector<T> {
+  out: vector<T> = [];
+  a = v[i];
+  if a == null { return out; }
+  out += [a];
+  out
+}
+
+fn and_chain<T>(v: vector<T>, i: integer) -> vector<T> {
+  out: vector<T> = [];
+  a = v[i];
+  if i >= 0 && a != null { put(out, a); }
+  out
+}
+
+fn or_ret<T>(v: vector<T>, i: integer) -> vector<T> {
+  out: vector<T> = [];
+  a = v[i];
+  if i < 0 || a == null { return out; }
+  b: T = a;
+  out += [b];
+  out
+}
+
+fn truthy<T>(v: vector<T>, i: integer) -> vector<T> {
+  out: vector<T> = [];
+  a = v[i];
+  if a { out += [a]; }
+  out
+}
+
+fn asserted<T>(v: vector<T>, i: integer) -> vector<T> {
+  out: vector<T> = [];
+  a = v[i];
+  assert(a != null, "present at {i}");
+  out += [a];
+  out
+}
+
+fn pick<T>(v: vector<T>, i: integer, d: T) -> T {
+  a = v[i];
+  if a != null { return a; }
+  d
+}
+
+fn item_ret<C: Src>(c: C, xs: vector<C.Item>, i: integer) -> vector<C.Item> {
+  out: vector<C.Item> = [];
+  a = xs[i];
+  if a == null { return out; }
+  out += [a, c.first()];
+  out
+}
+
+fn main() {
+  ints = [1, 2];
+  assert("{if_ne(ints, 1)}" == "[2]", "if_ne hit: {if_ne(ints, 1)}");
+  assert("{if_ne(ints, 5)}" == "[]", "if_ne miss: {if_ne(ints, 5)}");
+  assert("{ret_eq(ints, 0)}" == "[1]", "ret_eq hit: {ret_eq(ints, 0)}");
+  assert("{ret_eq(ints, 5)}" == "[]", "ret_eq miss: {ret_eq(ints, 5)}");
+  assert("{and_chain(ints, 1)}" == "[2]", "and_chain hit: {and_chain(ints, 1)}");
+  assert("{and_chain(ints, -9)}" == "[]", "and_chain miss: {and_chain(ints, -9)}");
+  assert("{or_ret(ints, 1)}" == "[2]", "or_ret hit: {or_ret(ints, 1)}");
+  assert("{or_ret(ints, 5)}" == "[]", "or_ret miss: {or_ret(ints, 5)}");
+  assert("{truthy(ints, 1)}" == "[2]", "truthy hit: {truthy(ints, 1)}");
+  assert("{truthy(ints, 5)}" == "[]", "truthy miss: {truthy(ints, 5)}");
+  assert("{asserted(ints, 0)}" == "[1]", "asserted: {asserted(ints, 0)}");
+  assert_eq(pick(ints, 1, 9), 2, "pick hit");
+  assert_eq(pick(ints, 5, 9), 9, "pick miss");
+
+  words = ["a", "b"];
+  assert("{if_ne(words, 1)}" == "[\"b\"]", "text if_ne: {if_ne(words, 1)}");
+  assert("{ret_eq(words, 5)}" == "[]", "text ret_eq miss: {ret_eq(words, 5)}");
+  assert_eq(pick(words, 0, "z"), "a", "text pick hit");
+  assert_eq(pick(words, 7, "z"), "z", "text pick miss");
+
+  ps = [P { n: 3 }, P { n: 7 }];
+  assert("{or_ret(ps, 1)}" == "[{{n:7}}]", "struct or_ret: {or_ret(ps, 1)}");
+  assert("{and_chain(ps, 9)}" == "[]", "struct and_chain miss: {and_chain(ps, 9)}");
+  assert_eq(pick(ps, 0, P { n: 0 }).n, 3, "struct pick hit");
+
+  ns = Nums { xs: [4, 6] };
+  assert("{item_ret(ns, ns.xs, 1)}" == "[6,4]", "item_ret hit: {item_ret(ns, ns.xs, 1)}");
+  assert("{item_ret(ns, ns.xs, 5)}" == "[]", "item_ret miss: {item_ret(ns, ns.xs, 5)}");
+  println("ok");
+}
