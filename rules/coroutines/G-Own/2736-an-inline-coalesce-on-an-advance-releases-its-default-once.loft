@@ -19,6 +19,12 @@
 //   WITNESS: "a store was freed twice: store #0" after `-` (a literal default);
 //     `LOFT_STRICT_STORES=1`: "USE AFTER FREE (access)" reading `d.k` (a local default).
 //   HOLDS: every assertion passes, and no store leaks, on both backends.
+//
+// A DROPPABLE default (`@FR-H-Lease`): the lift's guard declined the free but still ran the drop
+// hook, so the default's hook ran at the lift and again at the literal's buffer.  The hook runs
+// where the store is released, so it takes the free's guard.
+// @falsified-at: d97ecd9f6a — interpret and native: trace `d2,d9,d9`, want `d2,d9`.
+//   ARMED: `LOFT_NO_LIFT_WITNESS_HOOK_GUARD=1` runs the hook unguarded again.
 
 struct P { k: text, v: integer }
 struct So { c: sorted<P[k]> }
@@ -75,4 +81,51 @@ fn test_a_loop_and_a_chain() {
   b = none();
   s += " {(next(a) ?? next(b) ?? P { k: "-", v: 0 }).k}";
   assert(s == "--- -", "loop and chain: {s}");
+}
+
+fn trace_path() -> text { return "loft_2736_drop_trace.tmp"; }
+
+fn note(s: text) {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  if cur != "" { cur += ","; }
+  cur += s;
+  bytes: vector<u8> = [];
+  for c in cur { bytes += [c as u8 ?? 0]; }
+  if !write_bytes(trace_path(), bytes) { println("trace write failed"); }
+}
+
+fn drain() -> text {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  empty: vector<u8> = [];
+  if !write_bytes(trace_path(), empty) { println("trace clear failed"); }
+  return cur;
+}
+
+struct Hd { id: integer }
+fn OpDrop(self: Hd) { note("d{self.id}"); }
+struct Rd { h: Hd, k: integer }
+
+fn none_d() -> iterator<Rd> {
+  if false { yield Rd { h: Hd { id: 1 }, k: 1 }; }
+}
+
+fn one_d() -> iterator<Rd> {
+  yield Rd { h: Hd { id: 2 }, k: 2 };
+}
+
+fn read_both() -> text {
+  it = none_d();
+  a = (next(it) ?? Rd { h: Hd { id: 9 }, k: 9 }).k;
+  jt = one_d();
+  b = (next(jt) ?? Rd { h: Hd { id: 8 }, k: 8 }).k;
+  "{a}{b}"
+}
+
+fn test_a_droppable_default_runs_its_hook_once() {
+  drain();
+  got = read_both();
+  trace = drain();
+  assert("{got} {trace}" == "92 d2,d9", "droppable default: {got} {trace}");
 }
