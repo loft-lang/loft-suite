@@ -1,0 +1,73 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @catches: LOFT_NO_NULLABLE_WRAPPER_BIND — the switch binds the type variable to the field's storage wrapper, so the call's answer is a wrapper record nobody releases, which is what this program checks.
+//
+// A GENERIC GIVEN A NULLABLE RECORD FIELD BINDS THE TYPE THE AUTHOR WROTE (`@FR-G-Mono`,
+// `@FR-L-Null`, loft#2729).  A nullable record field is stored as a tagged `__nullable<S>`;
+// (L-Null) makes that the field's storage spelling of `S?`, one notion with it.  (G-Mono) says
+// an instance answers as its concrete twin does, and the twin of `copy<T>(x: T) -> T` called
+// on `st.opt` is `keep(x: Lib?) -> Lib?`.  A type variable bound to the wrapper instead minted
+// a `__nullable<Lib>` instance: its answer was a wrapper record the caller read the payload of
+// and never released — one store per call, on both backends.  The `T?` and `Box<T>` templates,
+// which main refused, are the sibling cell's (`2729b-…`).
+// Axes it MOVES: the argument (a field present, a field null, a vector element), what happens
+//   after (the field rewritten, a loop).
+// Values by hand: "oa" has length 2; each assertion names what it compares.
+//
+// @falsified-at: 9b4bfd893d — interpret exit 1 -> 0, interpret leaked kt=100 __nullable<Lib>×1
+//   -> clean, native exit 1 -> 0, native leaked kt=100 __nullable<Lib>×1 -> clean (scored with
+//   LOFT_LEAK_CHECK=1).
+//   CHANNEL: the run's exit, its assertions and the leak check.
+//   ARMED: every run.
+//   WITNESS: the instance `i_…__nullable<Lib>_n_copy`, whose answer the caller's
+//   `nullable_slot_read` block held in a temp it never freed.
+//   HOLDS: the non-generic twin `keep(x: Lib?)`, and `copy` of a nullable LOCAL.
+
+struct Lib { name: text }
+
+struct State { opt_lib: Lib? }
+
+fn copy<T>(x: T) -> T { x }
+
+fn keep(x: Lib?) -> Lib? { x }
+
+fn test_the_reported_round_trip() {
+  st = State { opt_lib: Lib { name: "oa" } };
+  s = copy(st.opt_lib);
+  st.opt_lib = null;
+  st.opt_lib = s;
+  assert(st.opt_lib != null && st.opt_lib!.name == "oa", "round trip");
+}
+
+fn test_a_null_field_and_the_twin() {
+  e = State { opt_lib: null };
+  n = copy(e.opt_lib);
+  st = State { opt_lib: Lib { name: "oa" } };
+  k = keep(st.opt_lib);
+  assert(n == null && k!.name == "oa", "null and twin");
+}
+
+fn test_a_copy_survives_the_field_rewritten() {
+  st = State { opt_lib: Lib { name: "oa" } };
+  s = copy(st.opt_lib);
+  st.opt_lib = Lib { name: "zz" };
+  assert(s!.name == "oa" && st.opt_lib!.name == "zz", "copy apart: {s!.name}");
+}
+
+fn test_a_loop_of_calls() {
+  st = State { opt_lib: Lib { name: "oa" } };
+  t = 0;
+  for _ in 0..5 {
+    s = copy(st.opt_lib);
+    t += len(s!.name);
+  }
+  // 5 calls × len("oa")
+  assert(t == 10, "loop {t}");
+}
+
+fn test_a_vector_element() {
+  v: vector<Lib?> = [Lib { name: "ab" }, null];
+  a = copy(v[0]);
+  b = copy(v[1]);
+  assert(a!.name == "ab" && b == null, "element");
+}
