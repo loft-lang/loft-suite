@@ -1,0 +1,294 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-I-Remove`, `@FR-I-Cursor`, `@FR-I-Keep`, `@FR-I-Last`, `@FR-I-Peek` — REMOVE IN A SLICE
+// WALK AND ON A COLLECTION CURSOR (loft#2724, D-iter-23).
+//
+// `x#remove` in a walk over a vector slice `v[a..b]` or `rev(v[a..b])` removes `x` from `v`,
+// moves the slice's end back by one so elements past the slice stay outside it, and goes on with
+// the element that followed `x`.
+//
+// `it#remove` on a cursor made by `as` over a mutable collection (`vector`, `rev(v)`, `v[a..b]`,
+// `rev(v[a..b])`, `sorted`, `index`, `hash`, `spatial`, `trie`) removes the item `it` gave last
+// immediately at the statement that asks (before the next `next(it)`, and even when followed by
+// `break` or cursor drop), preserves `it#count`, leaves `peek(it)` and `it#last` targeting the
+// already-taken item, is a no-op before the first `next(it)` or a second time on one item or
+// after exhaustion, crosses function boundaries via `iterator<T[#remove]>`, and backs `x#remove`
+// inside `for x in it`.
+//
+// @falsified-at: 249bee40a — `x#remove` in `for x in v[1..5]` and `it#remove` on `v as
+//   iterator<integer>` were refused at compile time (`'x#remove' is only valid on a loop
+//   iteration variable`).
+// CHANNEL: expect / assert — compile refusal on `249bee40a`, passing runtime assertions on both
+//   `--interpret` and `--native` after Step E.
+// ARMED: LOFT_POISON=1, LOFT_LEAK_CHECK=1.
+// WITNESS: `test_slice_walk_remove_positions_and_bounds` and `test_cursor_vector_eager_remove`.
+// HOLDS: every test function passes on `--interpret` and `--native` with zero leaks.
+
+struct Row { k: integer, tag: text }
+struct Pt2 { x: integer, y: integer, v: integer }
+struct Wd { w: text, v: integer }
+
+fn join_ints(v: const vector<integer>) -> text {
+  s = "";
+  for x in v {
+    if !x#first { s += ","; }
+    s += "{x}";
+  }
+  s
+}
+
+fn prune_negatives(it: iterator<integer[#remove]>) -> integer {
+  removed = 0;
+  for x in it {
+    if x < 0 {
+      x#remove;
+      removed += 1;
+    }
+  }
+  removed
+}
+
+fn take_and_drop_even(it: iterator<integer[#remove]>) -> text {
+  out = "";
+  for _ in 0..100 {
+    x = next(it);
+    if x == null { break; }
+    if (x ?? 0) % 2 == 0 {
+      it#remove;
+    } else {
+      out += "{x};";
+    }
+  }
+  out
+}
+
+fn test_slice_walk_remove_positions_and_bounds() {
+  // Remove first in slice; elements before (10) and after (60, 70) stay untouched.
+  v1 = [10, 20, 30, 40, 50, 60, 70];
+  seen1 = "";
+  for x in v1[1..5] {
+    seen1 += "{x};";
+    if x == 20 { x#remove; }
+  }
+  assert(seen1 == "20;30;40;50;", "seen1={seen1}");
+  assert(join_ints(v1) == "10,30,40,50,60,70", "v1={join_ints(v1)}");
+
+  // Remove last in slice, checking `#last` alongside `#remove`.
+  v2 = [10, 20, 30, 40, 50];
+  last_marks = "";
+  for x in v2[1..4] {
+    if x == 40 { x#remove; }
+    last_marks += "{x}:{x#last};";
+  }
+  assert(last_marks == "20:false;30:false;40:true;", "last_marks={last_marks}");
+  assert(join_ints(v2) == "10,20,30,50", "v2={join_ints(v2)}");
+
+  // Remove every element in slice; suffix [50, 60] never slides into the slice walk!
+  v3 = [10, 20, 30, 40, 50, 60];
+  seen3 = "";
+  for x in v3[1..4] {
+    seen3 += "{x};";
+    x#remove;
+    x#remove; // second #remove on same iteration is a no-op
+  }
+  assert(seen3 == "20;30;40;", "seen3={seen3}");
+  assert(join_ints(v3) == "10,50,60", "v3={join_ints(v3)}");
+
+  // Alternating + filtered slice walk.
+  v4 = [1, 2, 3, 4, 5, 6, 7, 8];
+  for x in v4[1..7] if x % 2 == 0 {
+    x#remove;
+  }
+  assert(join_ints(v4) == "1,3,5,7,8", "v4={join_ints(v4)}");
+}
+
+fn test_slice_walk_rev_and_structs() {
+  vr = [10, 20, 30, 40, 50, 60];
+  seen = "";
+  for x in rev(vr[1..5]) {
+    seen += "{x}:{x#last};";
+    if x == 50 || x == 30 { x#remove; }
+  }
+  assert(seen == "50:false;40:false;30:false;20:true;", "rev seen={seen}");
+  assert(join_ints(vr) == "10,20,40,60", "vr={join_ints(vr)}");
+
+  rows = [
+    Row { k: 1, tag: "keep0" },
+    Row { k: 2, tag: "drop1" },
+    Row { k: 3, tag: "keep2" },
+    Row { k: 4, tag: "drop3" },
+    Row { k: 5, tag: "tail" }
+  ];
+  kept = "";
+  for r in rows[1..4] {
+    if r.k % 2 == 0 {
+      r#remove;
+      kept += "({r.tag})";
+    } else {
+      kept += "[{r.tag}]";
+    }
+  }
+  assert(kept == "(drop1)[keep2](drop3)", "kept={kept}");
+  assert(len(rows) == 3 && rows[0].k == 1 && rows[1].k == 3 && rows[2].k == 5, "rows len={len(rows)}");
+}
+
+fn test_cursor_vector_eager_remove_and_noop_edges() {
+  v = [10, 20, 30, 40];
+  it = v as iterator<integer[#count, #last]>;
+
+  // Before first `next(it)`: no-op.
+  it#remove;
+  assert(len(v) == 4 && it#count == 0, "before first next: len={len(v)}");
+
+  a = next(it);
+  assert(a == 10 && it#count == 1, "a={a}");
+  // Eager removal: `len(v)` drops immediately BEFORE the next `next(it)`!
+  it#remove;
+  assert(len(v) == 3 && v[0] == 20, "after eager remove: len={len(v)} v0={v[0]}");
+  // Second `it#remove` on the same yielded item: no-op, `#count` unchanged.
+  it#remove;
+  assert(len(v) == 3 && it#count == 1, "second remove: len={len(v)} cnt={it#count}");
+
+  // `peek(it)` must NOT shift `it#remove` onto the peeked element!
+  b = next(it);
+  p = peek(it);
+  assert(b == 20 && p == 30 && it#count == 2, "b={b} p={p}");
+  it#remove;
+  assert(len(v) == 2 && v[0] == 30 && v[1] == 40, "after peek+remove: {join_ints(v)}");
+
+  // `c` consumes the stashed `30`; `it#remove` removes `30`, not `40`!
+  c = next(it);
+  assert(c == 30 && it#count == 3, "c={c}");
+  it#remove;
+  assert(len(v) == 1 && v[0] == 40, "after stashed take+remove: {join_ints(v)}");
+
+  // `d` takes `40`, `it#last` peeks EOF (exhausting the generator), and `it#remove` STILL removes `40`!
+  d = next(it);
+  is_end = it#last;
+  assert(d == 40 && is_end && it#count == 4, "d={d} is_end={is_end}");
+  it#remove;
+  assert(len(v) == 0, "after #last+remove: len={len(v)}");
+
+  // After `next(it)` returns `null`: `it#remove` is a no-op.
+  v2 = [99];
+  it2 = v2 as iterator<integer>;
+  _ = next(it2);
+  end_v = next(it2);
+  assert(end_v == null, "end_v={end_v}");
+  it2#remove;
+  assert(len(v2) == 1 && v2[0] == 99, "post-eof remove must be no-op: len={len(v2)}");
+}
+
+fn test_cursor_break_rev_slice_and_helper_keeps() {
+  // `it#remove; break;` leaves removal committed without needing another step.
+  vb = [5, 10, 15, 20];
+  ib = vb as iterator<integer>;
+  for x in ib {
+    if x == 10 {
+      ib#remove;
+      break;
+    }
+  }
+  assert(join_ints(vb) == "5,15,20", "vb={join_ints(vb)}");
+  // Stepping the same cursor after `break` continues cleanly at `15`!
+  rest = next(ib);
+  assert(rest == 15, "rest={rest}");
+
+  // `rev(v) as iterator<T>` and `v[a..b] as iterator<T>` and `rev(v[a..b]) as iterator<T>`.
+  vrev = [1, 2, 3, 4, 5];
+  irev = rev(vrev) as iterator<integer>;
+  out_rev = take_and_drop_even(irev);
+  assert(out_rev == "5;3;1;", "out_rev={out_rev}");
+  assert(join_ints(vrev) == "1,3,5", "vrev={join_ints(vrev)}");
+
+  vsl = [100, -1, 2, -3, 4, 200];
+  isl = vsl[1..5] as iterator<integer>;
+  dropped = prune_negatives(isl);
+  assert(dropped == 2 && join_ints(vsl) == "100,2,4,200", "vsl={join_ints(vsl)}");
+
+  vsl_r = [100, -1, 2, -3, 4, 200];
+  isl_r = rev(vsl_r[1..5]) as iterator<integer>;
+  dropped_r = prune_negatives(isl_r);
+  assert(dropped_r == 2 && join_ints(vsl_r) == "100,2,4,200", "vsl_r={join_ints(vsl_r)}");
+}
+
+fn test_cursor_keyed_collections_remove() {
+  // 1. sorted
+  s: sorted<Row[k]> = [
+    Row { k: 1, tag: "a" },
+    Row { k: 2, tag: "b" },
+    Row { k: 3, tag: "c" },
+    Row { k: 4, tag: "d" }
+  ];
+  its = s as iterator<Row[#last]>;
+  r1 = next(its);
+  assert(r1 != null && (r1?.k ?? 0) == 1, "s r1");
+  r2 = next(its);
+  ps = peek(its);
+  assert((r2?.k ?? 0) == 2 && (ps?.k ?? 0) == 3, "s r2/ps");
+  its#remove; // removes k=2 eagerly, even after peek(its) saw k=3!
+  assert(len(s) == 3 && s[2] == null && s[3] != null, "sorted eager remove");
+  seen_s = "";
+  for r in its {
+    seen_s += "{r.k};";
+    if r.k == 4 { r#remove; }
+  }
+  assert(seen_s == "3;4;" && len(s) == 2 && s[1] != null && s[3] != null && s[4] == null, "sorted rest={seen_s}");
+
+  // 2. index (including rev)
+  ix: index<Row[k]> = [
+    Row { k: 10, tag: "x" },
+    Row { k: 20, tag: "y" },
+    Row { k: 30, tag: "z" }
+  ];
+  itx = rev(ix) as iterator<Row>;
+  seen_x = "";
+  for r in itx {
+    seen_x += "{r.k};";
+    if r.k == 20 { itx#remove; }
+  }
+  assert(seen_x == "30;20;10;" && len(ix) == 2 && ix[20] == null, "index rev remove: {seen_x}");
+
+  // 3. hash
+  h: hash<Row[k]> = [
+    Row { k: 1, tag: "h1" },
+    Row { k: 2, tag: "h2" },
+    Row { k: 3, tag: "h3" }
+  ];
+  ith = h as iterator<Row>;
+  first_h = next(ith);
+  assert((first_h?.k ?? 0) == 1, "hash first");
+  ith#remove;
+  assert(len(h) == 2 && h[1] == null, "hash eager remove");
+  for r in ith {
+    if r.k == 3 { r#remove; }
+  }
+  assert(len(h) == 1 && h[2] != null && h[3] == null, "hash after loop len={len(h)}");
+
+  // 4. spatial
+  sp: spatial<Pt2[x, y]> = [
+    Pt2 { x: 1, y: 2, v: 12 },
+    Pt2 { x: 3, y: 4, v: 34 },
+    Pt2 { x: 5, y: 6, v: 56 }
+  ];
+  itsp = sp as iterator<Pt2>;
+  for p in itsp {
+    if p.v == 34 { p#remove; }
+  }
+  rem_sp = "";
+  for p in sp { rem_sp += "{p.v};"; }
+  assert(rem_sp == "12;56;", "spatial rem={rem_sp}");
+
+  // 5. trie
+  tr: trie<Wd[w]> = [
+    Wd { w: "alpha", v: 1 },
+    Wd { w: "beta", v: 2 },
+    Wd { w: "gamma", v: 3 }
+  ];
+  ittr = tr as iterator<Wd>;
+  for w in ittr {
+    if w.w == "beta" { ittr#remove; }
+  }
+  assert(len(tr) == 2 && tr["beta"] == null && tr["alpha"] != null && tr["gamma"] != null, "trie remove");
+}

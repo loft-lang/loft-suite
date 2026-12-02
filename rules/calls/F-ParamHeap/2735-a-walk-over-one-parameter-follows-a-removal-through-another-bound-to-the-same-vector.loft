@@ -1,0 +1,211 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+
+// `@FR-F-ParamHeap`, `@FR-I-Write`, `@FR-I-Position`, `@FR-I-Item` — A WALK OVER ONE HEAP
+// PARAMETER FOLLOWS A REMOVAL THROUGH ANOTHER PARAMETER BOUND TO THE SAME VECTOR (loft#2735).
+//
+// `g(buf, buf)` binds both parameters to one store (F-ParamHeap), and the route of a write never
+// matters (I-Write): removing through `b` while walking `a` is a removal from the walked vector.
+// The walk follows the element it gave last (I-Position) and the loop variable keeps its record
+// (I-Item).  Routes: a call through the sibling, the reverse, an inline removal, a `const`
+// walked parameter (`const` restricts writes through that name, never aliasing through a
+// sibling), a container and its holder (`g(h.items, h)`), an insert, a clear and append.
+// Controls: two distinct stores, and element types that cannot share a store.  Every loop is
+// bounded, so a walk that repeats fails the log instead of hanging.
+//
+// @falsified-at: f5b87aaeac — interpret exit 1 -> 0, interpret 7 assertion failures -> 0, native exit 1 -> 0, native 14 assertion failures -> 0
+// CHANNEL: the asserts, on `--interpret` and `--native`.
+// ARMED: no instrument.
+// WITNESS: `test_a_call_through_the_sibling` (`1:20,3:40,` before the fix).
+// HOLDS: every test function passes on `--interpret` and `--native`.
+
+struct Seg { a: integer, b: integer }
+struct H { items: vector<Seg> }
+
+fn shrink(v: vector<Seg>) {
+  if len(v) > 1 {
+    v.remove(0);
+  }
+}
+
+fn put_front(v: vector<Seg>, s: Seg) {
+  v.insert(0, s);
+}
+
+fn reset7(v: vector<Seg>) {
+  v.clear();
+  v += [Seg { a: 7, b: 70 }];
+}
+
+fn four() -> vector<Seg> {
+  [Seg { a: 1, b: 10 }, Seg { a: 2, b: 20 }, Seg { a: 3, b: 30 }, Seg { a: 4, b: 40 }]
+}
+
+fn walk_a_shrink_b(a: vector<Seg>, b: vector<Seg>) -> text {
+  log = "";
+  r = 0;
+  for s in a {
+    r += 1;
+    if r > 10 { break }
+    log += "{s.a}";
+    shrink(b);
+    log += ":{s.b},";
+  }
+  log
+}
+
+fn walk_b_shrink_a(a: vector<Seg>, b: vector<Seg>) -> text {
+  log = "";
+  r = 0;
+  for s in b {
+    r += 1;
+    if r > 10 { break }
+    log += "{s.a}";
+    shrink(a);
+    log += ":{s.b},";
+  }
+  log
+}
+
+fn walk_a_remove_b_inline(a: vector<Seg>, b: vector<Seg>) -> text {
+  log = "";
+  r = 0;
+  for s in a {
+    r += 1;
+    if r > 10 { break }
+    log += "{s.a}";
+    if len(b) > 1 {
+      b.remove(0);
+    }
+    log += ":{s.b},";
+  }
+  log
+}
+
+fn walk_const_a(a: const vector<Seg>, b: vector<Seg>) -> text {
+  log = "";
+  r = 0;
+  for s in a {
+    r += 1;
+    if r > 10 { break }
+    log += "{s.a}";
+    shrink(b);
+    log += ":{s.b},";
+  }
+  log
+}
+
+fn walk_a_shrink_holder(a: vector<Seg>, h: H) -> text {
+  log = "";
+  r = 0;
+  for s in a {
+    r += 1;
+    if r > 10 { break }
+    log += "{s.a}";
+    shrink(h.items);
+    log += ":{s.b},";
+  }
+  log
+}
+
+fn walk_a_insert_b(a: vector<Seg>, b: vector<Seg>) -> text {
+  log = "";
+  r = 0;
+  for s in a {
+    r += 1;
+    if r > 10 { break }
+    log += "{s.a}";
+    if s.a == 2 {
+      put_front(b, Seg { a: 9, b: 90 });
+    }
+    log += ":{s.b},";
+  }
+  log
+}
+
+fn walk_a_reset_b(a: vector<Seg>, b: vector<Seg>) -> text {
+  log = "";
+  r = 0;
+  for s in a {
+    r += 1;
+    if r > 10 { break }
+    log += "{s.a}";
+    if s.a == 1 {
+      reset7(b);
+    }
+    log += ":{s.b},";
+  }
+  log
+}
+
+fn walk_a_trim_ints(a: vector<Seg>, b: vector<integer>) -> text {
+  log = "";
+  r = 0;
+  for s in a {
+    r += 1;
+    if r > 10 { break }
+    log += "{s.a}";
+    if len(b) > 1 {
+      b.remove(0);
+    }
+    log += ":{s.b},";
+  }
+  log
+}
+
+fn test_a_call_through_the_sibling() {
+  buf = four();
+  assert_eq(walk_a_shrink_b(buf, buf), "1:10,2:20,3:30,4:40,", "walk a, shrink b");
+  assert_eq(len(buf), 1, "one left");
+}
+
+fn test_the_reverse() {
+  buf = four();
+  assert_eq(walk_b_shrink_a(buf, buf), "1:10,2:20,3:30,4:40,", "walk b, shrink a");
+  assert_eq(len(buf), 1, "one left");
+}
+
+fn test_an_inline_removal_through_the_sibling() {
+  buf = four();
+  assert_eq(walk_a_remove_b_inline(buf, buf), "1:10,2:20,3:30,4:40,", "inline b.remove(0)");
+  assert_eq(len(buf), 1, "one left");
+}
+
+fn test_a_const_walked_parameter() {
+  buf = four();
+  assert_eq(walk_const_a(buf, buf), "1:10,2:20,3:30,4:40,", "const a, shrink b");
+  assert_eq(len(buf), 1, "one left");
+}
+
+fn test_a_container_and_its_holder() {
+  hh = H { items: four() };
+  assert_eq(walk_a_shrink_holder(hh.items, hh), "1:10,2:20,3:30,4:40,", "g(h.items, h)");
+  assert_eq(len(hh.items), 1, "one left");
+}
+
+fn test_an_insert_through_the_sibling() {
+  buf = four();
+  assert_eq(walk_a_insert_b(buf, buf), "1:10,2:20,3:30,4:40,", "the insert behind is not given");
+  assert_eq(len(buf), 5, "five after the insert");
+}
+
+fn test_a_clear_and_append_through_the_sibling() {
+  buf = four();
+  assert_eq(walk_a_reset_b(buf, buf), "1:10,7:70,", "the item keeps its record; the append is given");
+  assert_eq(len(buf), 1, "one after the reset");
+}
+
+fn test_two_distinct_stores() {
+  buf = four();
+  other = four();
+  assert_eq(walk_a_shrink_b(buf, other), "1:10,2:20,3:30,4:40,", "distinct stores");
+  assert_eq(len(buf), 4, "the walked vector untouched");
+  assert_eq(len(other), 1, "the other shrunk");
+}
+
+fn test_types_that_cannot_share_a_store() {
+  buf = four();
+  n = [1, 2, 3];
+  assert_eq(walk_a_trim_ints(buf, n), "1:10,2:20,3:30,4:40,", "a vector of integers is not the walked vector");
+  assert_eq(len(n), 1, "trimmed");
+}

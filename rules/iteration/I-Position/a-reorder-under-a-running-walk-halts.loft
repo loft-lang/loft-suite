@@ -1,0 +1,95 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-I-Position`, `@FR-I-Cursor` — A REORDER UNDER A RUNNING WALK HALTS AT RUNTIME WHERE OPAQUE
+// (loft#2725, D-iter-24).
+//
+// Where the compiler cannot see the walk — an unexhausted cursor (`v as iterator<T>` or
+// `v[a..b] as iterator<T>`) stepped at least once, or a reorder called through a function value
+// (`CallRef`) inside a loop — `sort`, `sort_by`, and `reverse` halt the program rather than
+// silently yielding elements twice or skipping them.  Before a cursor's first step, after it is
+// exhausted, or after its last handle is dropped, reordering `v` succeeds.
+//
+// @falsified-at: 60ec462a6 — all four `@EXPECT_FAIL` functions exited 0 without halting when a
+//   vector was sorted, `sort_by`-reordered, or reversed under a live cursor or `CallRef` loop.
+// CHANNEL: the `@EXPECT_FAIL` expectations — reordering under a live walk must halt.
+// ARMED: LOFT_LEAK_CHECK=1.
+// WITNESS: `test_cursor_sort_halts` passed silently instead of halting.
+// HOLDS: the three positive controls pass and the four `@EXPECT_FAIL` functions halt on both backends.
+
+struct Item { k: integer, v: text }
+struct BoxIt { it: iterator<integer> }
+
+fn key_k(a: Item) -> integer {
+  a.k
+}
+
+fn call_sort(v: vector<integer>) {
+  v.sort();
+}
+
+// @EXPECT_FAIL: while a walk over it was running
+fn test_cursor_sort_halts() {
+  v = [30, 10, 20];
+  b = BoxIt { it: v as iterator<integer> };
+  first = next(b.it) ?? -1;
+  assert_eq(first, 30, "stepped once");
+  v.sort();
+}
+
+// @EXPECT_FAIL: while a walk over it was running
+fn test_cursor_sort_by_halts() {
+  items = [Item { k: 3, v: "c" }, Item { k: 1, v: "a" }, Item { k: 2, v: "b" }];
+  it = items as iterator<Item>;
+  first = next(it);
+  assert(first != null, "stepped item cursor");
+  items.sort_by(key_k);
+}
+
+// @EXPECT_FAIL: while a walk over it was running
+fn test_cursor_slice_reverse_halts() {
+  v = [10, 20, 30, 40];
+  it = v[1..3] as iterator<integer>;
+  first = next(it) ?? -1;
+  assert_eq(first, 20, "stepped slice cursor");
+  v.reverse();
+}
+
+// @EXPECT_FAIL: while a walk over it was running
+fn test_callref_reorder_in_loop_halts() {
+  v = [30, 10, 20];
+  f = call_sort;
+  for x in v {
+    if x == 30 {
+      f(v);
+    }
+  }
+}
+
+fn test_sort_before_first_step_after_exhaustion_and_after_drop_ok() {
+  // 1. Reorder BEFORE first `next(it)` is legal: walk has not started yet, then walks sorted order.
+  v1 = [30, 10, 20];
+  it1 = v1 as iterator<integer>;
+  v1.sort();
+  out1 = "";
+  for x in it1 {
+    out1 += "{x},";
+  }
+  assert_eq(out1, "10,20,30,", "sort before first step");
+
+  // 2. Reorder AFTER exhaustion is legal.
+  v2 = [20, 10];
+  it2 = v2 as iterator<integer>;
+  for _ in it2 {}
+  v2.reverse();
+  assert_eq(v2[0], 10, "reverse after exhaustion");
+
+  // 3. Reorder AFTER dropping unexhausted cursor is legal.
+  v3 = [30, 10, 20];
+  b = BoxIt { it: v3 as iterator<integer> };
+  _ = next(b.it);
+  empty: vector<integer> = [];
+  b = BoxIt { it: empty as iterator<integer> };
+  v3.sort();
+  assert_eq(v3[0], 10, "sort after dropping cursor");
+}
