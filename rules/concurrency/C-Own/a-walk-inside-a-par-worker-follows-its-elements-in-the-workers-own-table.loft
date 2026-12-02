@@ -1,0 +1,74 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+
+// `@FR-C-Own`, `@FR-C-Shared`, `@FR-I-Position`, `@FR-I-Item` — A WALK INSIDE A PAR WORKER FOLLOWS
+// ITS ELEMENTS IN THE WORKER'S OWN TABLE.
+//
+// The table of active walks is a thread's state, kept in its context (C-Own), never in a store:
+// a worker's copy of its starter's stores is shared and read-only (C-Shared).  Each of eight jobs
+// on four workers walks a vector of records while a call removes the front each round — its own
+// vector, and a copy of its job's list (the job's list itself lives in the parent's store) — and
+// the walk follows (I-Position) while the loop variable keeps its record (I-Item).  Each worker
+// answers 100·Σa + Σb + len = 400k + 1101; over k = 0..7 that is 20008.  The parent's lists keep
+// their 32 elements.
+//
+// @falsified-at: fbdd5ef32b — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 2 assertion failures -> 0
+// CHANNEL: the asserts, on `--interpret` and `--native`.
+// ARMED: no instrument.
+// WITNESS: `test_walks_in_par_workers` (`9296` where the walk skipped).
+// HOLDS: every test function passes on `--interpret` and `--native`.
+
+struct Seg { a: integer, b: integer }
+struct Job { k: integer, list: vector<Seg> }
+fn shrink(v: vector<Seg>) { if len(v) > 1 { v.remove(0); } }
+fn four(k: integer) -> vector<Seg> {
+  [Seg { a: k + 1, b: 10 }, Seg { a: k + 2, b: 20 }, Seg { a: k + 3, b: 30 }, Seg { a: k + 4, b: 40 }]
+}
+fn own_walk(j: Job) -> integer {
+  v = four(j.k);
+  acc = 0;
+  r = 0;
+  for s in v {
+    r += 1;
+    if r > 10 { break }
+    acc += s.a * 100;
+    shrink(v);
+    acc += s.b;
+  }
+  acc + len(v)
+}
+fn copy_walk(j: Job) -> integer {
+  c = j.list;
+  acc = 0;
+  r = 0;
+  for s in c {
+    r += 1;
+    if r > 10 { break }
+    acc += s.a * 100;
+    shrink(c);
+    acc += s.b;
+  }
+  acc + len(c)
+}
+
+fn test_walks_in_par_workers() {
+  jobs: vector<Job> = [];
+  for k in 0..8 {
+    jobs += [Job { k: k, list: four(k) }];
+  }
+  own = 0;
+  for j in jobs par(x = own_walk(j), 4) {
+    own += x;
+  }
+  copied = 0;
+  for j in jobs par(y = copy_walk(j), 4) {
+    copied += y;
+  }
+  kept = 0;
+  for j in jobs {
+    kept += len(j.list);
+  }
+  assert_eq(own, 20008, "each worker walks its own vector");
+  assert_eq(copied, 20008, "each worker walks a copy of its job's list");
+  assert_eq(kept, 32, "the parent's lists are untouched");
+}
