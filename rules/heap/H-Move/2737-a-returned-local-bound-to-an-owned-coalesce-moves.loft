@@ -1,0 +1,110 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A RETURNED LOCAL BOUND TO AN OWNED COALESCE MOVES (`@FR-H-Move`, `@FR-H-Copy-Refuse`,
+// loft#2737).  `first = pk() ?? B` binds a value the frame owns on every path: the subject is
+// the call's own store, and the default is a store the frame mints.  `(H-Move)` moves what a
+// `return` answers, so returning `first` hands that store to the caller: one record, one hook.
+// The binding was read as a VIEW of the `??`'s subject temp, the return copied it, and the
+// record became two, each running its drop hook.  A default the frame does not own (a
+// parameter) is borrowed, so that return still copies, and the caller's copy is its own.
+// Axes it MOVES: the subject (an enum, a record), the arm taken (the subject, the default),
+//   the default (a unit variant, a record literal, an owned call, a nested `??`, a parameter),
+//   the return spelling (a tail, `return first;`).  A droppable parameter default is refused
+//   (`@FR-H-Copy-Refuse`), so the borrowed control's record has no hook.
+// Values by hand: `G` is the caller's read and `d` the hook, each with the record's id; a
+//   default the arm does not take is never built, so it runs no hook.
+//
+// @falsified-at: b027b70b58 — interpret 4 assertion failures -> 0, native 4 assertion failures -> 0.
+//   CHANNEL: the assertions on the hook trace.
+//   ARMED: every run; `LOFT_NO_OWNED_JOIN_RETURN=1` copies the returned local again.
+//   WITNESS: `enum: d1,G1,d1 G-1` — the hook ran in the callee as well as the caller.
+//   HOLDS: every assertion passes, and no store leaks, on both backends; the borrowed control
+//     passes either way.
+
+struct H { id: integer }
+enum E { A { h: H }, B }
+struct R { h: H }
+
+fn OpDrop(self: H) { note("d{self.id}"); }
+
+fn pk(i: integer) -> E? { if i > 0 { A { h: H { id: i } } } else { null } }
+fn rk(i: integer) -> R? { if i > 0 { R { h: H { id: i } } } else { null } }
+fn mk(i: integer) -> R { R { h: H { id: i } } }
+fn eid(e: E) -> integer { match e { A { h } => h.id, B => -1 } }
+
+fn trace_path() -> text { return "loft_2737_drop_trace.tmp"; }
+
+fn note(s: text) {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  if cur != "" { cur += ","; }
+  cur += s;
+  bytes: vector<u8> = [];
+  for c in cur { bytes += [c as u8 ?? 0]; }
+  if !write_bytes(trace_path(), bytes) { println("trace write failed"); }
+}
+
+fn drain() -> text {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  empty: vector<u8> = [];
+  if !write_bytes(trace_path(), empty) { println("trace clear failed"); }
+  return cur;
+}
+
+fn e_unit(i: integer) -> E { first = pk(i) ?? B; first }
+fn r_lit(i: integer) -> R { first = rk(i) ?? R { h: H { id: 9 } }; first }
+fn r_call(i: integer) -> R { first = rk(i) ?? mk(5); return first; }
+fn r_chain(i: integer, j: integer) -> R { first = rk(i) ?? rk(j) ?? R { h: H { id: 9 } }; first }
+struct T { s: text }
+fn tn() -> T? { null }
+fn t_param(p: T) -> T { first = tn() ?? p; first }
+
+fn read_e(i: integer) { v = e_unit(i); note("G{eid(v)}"); }
+fn read_lit(i: integer) { v = r_lit(i); note("G{v.h.id}"); }
+fn read_call(i: integer) { v = r_call(i); note("G{v.h.id}"); }
+fn read_chain(i: integer, j: integer) { v = r_chain(i, j); note("G{v.h.id}"); }
+
+fn test_an_enum_subject_moves_on_either_arm() {
+  drain();
+  read_e(1);
+  a = drain();
+  read_e(0);
+  b = drain();
+  assert("{a} {b}" == "G1,d1 G-1", "enum: {a} {b}");
+}
+
+fn test_a_record_literal_default_moves_on_either_arm() {
+  drain();
+  read_lit(2);
+  a = drain();
+  read_lit(0);
+  b = drain();
+  assert("{a} {b}" == "G2,d2 G9,d9", "literal: {a} {b}");
+}
+
+fn test_a_call_default_moves_through_return() {
+  drain();
+  read_call(3);
+  a = drain();
+  read_call(0);
+  b = drain();
+  assert("{a} {b}" == "G3,d3 G5,d5", "call: {a} {b}");
+}
+
+fn test_a_chain_moves_whichever_arm_it_took() {
+  drain();
+  read_chain(0, 4);
+  a = drain();
+  read_chain(0, 0);
+  b = drain();
+  assert("{a} {b}" == "G4,d4 G9,d9", "chain: {a} {b}");
+}
+
+fn test_a_borrowed_default_is_copied() {
+  p = T { s: "p" };
+  v = t_param(p);
+  v.s = "v";
+  assert("{v.s}{p.s}" == "vp", "borrowed: {v.s}{p.s}");
+}
