@@ -1,0 +1,133 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @catches: LOFT_NO_JOIN_BACKING_DISARM — the switch keeps no record of a join's arm work-refs, so the rebind frees the record bare and the arm's work-ref frees it again, which is what this program checks.
+//
+// A LOCAL A JOIN BUILT, THEN REBOUND TO A VIEW, FREES EACH STORE ONCE (`@FR-H-FreeTwice`,
+// `@FR-O-Latest`, loft#2726).  `coll: Node = if c { NdNull } else { NdVar { … } }` builds the
+// record in the work-ref of the arm that ran.  Rebinding `coll` to a view (`coll = fx.code`)
+// releases the record it held — and every arm's work-ref has to stop naming that store, or its
+// scope-end free releases it a second time.  The second free is silent until the number is
+// handed to a store minted in between (`y = expr(9)` below), which it then frees under its new
+// owner: a double free on both backends.  Each test builds such a local from an `if`, a
+// `match`, inside a loop, then rebinds it to a view and mints a store before the frame ends;
+// the run's re-free and leak checks catch a second release.
+// Values by hand: expr(k).code is NdCall { def_nr: k }, so tag reads 100 + k; expr(k).k is k;
+// NdVar { n } tags n, NdNull 0.
+//
+// @falsified-at: 9b4bfd893d — interpret exit 1 -> 0, native exit 1 -> 0
+//   CHANNEL: the run's exit and its re-free report ("a store was freed twice").
+//   ARMED: every run (both backends report a second free of a store).
+//   WITNESS: the control's rebind frees `coll`'s record bare, and the arm's work-ref frees the
+//   same number again at the frame's end — by then the store `y`'s call minted.
+//   HOLDS: a local built by a construction bound directly (not a join), rebound the same way.
+
+enum Node { NdNull, NdVar { n: integer }, NdCall { def_nr: integer, args: vector<Node> } }
+
+enum Ty { TyVoid, TyInt { w: integer }, TyVec { inner: Ty } }
+
+struct Ex { code: Node, tp: Ty, k: integer }
+
+struct Hold { c: Node, t: Ty }
+
+fn expr(k: integer) -> Ex {
+  Ex { code: NdCall { def_nr: k, args: [NdVar { n: 1 }] }, tp: TyVec { inner: TyInt { w: 8 } }, k: k }
+}
+
+fn base(t: Ty) -> Ty {
+  match t {
+    TyVec { inner } => inner,
+    _ => t
+  }
+}
+
+fn tag(n: Node) -> integer {
+  match n {
+    NdNull => 0,
+    NdVar { n } => n,
+    NdCall { def_nr } => 100 + def_nr
+  }
+}
+
+fn width(t: Ty) -> integer {
+  match t {
+    TyInt { w } => w,
+    _ => 0
+  }
+}
+
+// The reported shape: the rebind under an `if`, a call minting `ct`'s store after it.
+fn key_range(fp: boolean, cv: integer, froot: integer) -> Hold {
+  coll: Node = if fp && froot < 0 { NdNull } else { NdVar { n: cv } };
+  ct = TyVoid;
+  if froot >= 0 {
+    fx = expr(froot);
+    coll = fx.code;
+    ct = base(fx.tp);
+  }
+  Hold { c: coll, t: ct }
+}
+
+fn test_an_if_built_local_rebound_under_a_branch() {
+  h1 = key_range(false, 3, 7);
+  h2 = key_range(true, 3, -1);
+  h3 = key_range(false, 4, -1);
+  assert(tag(h1.c) == 107 && width(h1.t) == 8, "h1: {tag(h1.c)} {width(h1.t)}");
+  assert(tag(h2.c) == 0 && width(h2.t) == 0, "h2: {tag(h2.c)}");
+  assert(tag(h3.c) == 4 && width(h3.t) == 0, "h3: {tag(h3.c)}");
+}
+
+fn by_match(k: integer) -> integer {
+  coll: Node = match k {
+    0 => NdNull,
+    1 => NdVar { n: 1 },
+    _ => NdCall { def_nr: 3, args: [] }
+  };
+  fx = expr(7);
+  coll = fx.code;
+  y = expr(9);
+  tag(coll) + y.k
+}
+
+fn test_a_match_built_local() {
+  assert(by_match(0) + by_match(1) + by_match(2) == 3 * 116, "match");
+}
+
+fn twice(c: boolean) -> integer {
+  coll: Node = if c { NdNull } else { NdVar { n: 5 } };
+  fx = expr(7);
+  coll = fx.code;
+  y = expr(9);
+  coll = y.code;
+  z = expr(11);
+  tag(coll) + z.k
+}
+
+fn test_a_local_rebound_twice() {
+  assert(twice(true) + twice(false) == 2 * 120, "twice");
+}
+
+fn test_inside_a_loop() {
+  t = 0;
+  for i in 0..5 {
+    coll: Node = if i > 2 { NdNull } else { NdVar { n: i } };
+    fx = expr(i);
+    coll = fx.code;
+    t += tag(coll);
+    x = expr(i + 10);
+    t += x.k;
+  }
+  // tags 100..104 sum to 510; x.k 10..14 sum to 60
+  assert(t == 570, "loop {t}");
+}
+
+fn test_a_payload_arm_with_a_vector() {
+  t = 0;
+  for c in [true, false] {
+    coll: Node = if c { NdCall { def_nr: 1, args: [NdVar { n: 2 }, NdVar { n: 3 }] } } else { NdVar { n: 5 } };
+    fx = expr(7);
+    coll = fx.code;
+    y = expr(9);
+    t += tag(coll) + y.k;
+  }
+  assert(t == 232, "payload {t}");
+}
