@@ -1,0 +1,163 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-I-Keep`, `@FR-I-Index`, `@FR-I-Text`, `@FR-I-Peek`, `@FR-I-Last` — A CURSOR KEEPS THE
+// POSITION ITS SOURCE IS INDEXED WITH (`iterator<T[#index]>`, `it#index`, `it#next`).
+//
+// On a cursor made by `as` from a positioned source (`vector`, `rev(v)`, `v[a..b]`, `rev(v[a..b])`,
+// `text`, `t[a..b]`), `#index` keeps the position of the item last TAKEN (`it#index`, and
+// `x#index` in `for x in it`), and on a text cursor `it#next` (and `c#next` in `for c in it`) is
+// `it#index + width` so `t[start..it#next]` slices a `peek`-terminated run cleanly even on
+// multi-byte UTF-8 and at EOF after `peek(it)` / `it#last` exhausted the generator.  Neither
+// `peek(it)` nor `it#last` disturbs `it#index` or `it#next`.
+//
+// @falsified-at: 0a2b344a9 — `iterator<character[#index]>` was rejected (`#index is not an
+//   attribute a cursor keeps`), and `it#index` reported `Incorrect #index variable on it`.
+// CHANNEL: expect / assert — compile refusal on `0a2b344a9`, exit 0 on `--interpret` and `--native`
+//   after Step I.
+// ARMED: LOFT_POISON=1, LOFT_LEAK_CHECK=1.
+// WITNESS: `test_peek_scanner_ascii_multibyte_and_eof` and `test_vector_and_slice_cursor_positions`.
+// HOLDS: every test function passes on `--interpret` and `--native` with zero leaks.
+
+fn is_ident_char(c: character) -> boolean {
+  c.is_alphanumeric()
+}
+
+fn scan_ident_runs(t: text) -> text {
+  it = t as iterator<character[#index, #last]>;
+  assert(it#index == null && it#next == null, "null before first next");
+  runs = "";
+  for _ in 0..200 {
+    p = peek(it);
+    if p == null { break; }
+    if !is_ident_char(p ?? ' ') {
+      _ = next(it);
+      continue;
+    }
+    _ = next(it);
+    start = it#index;
+    for _ in 0..200 {
+      nx = peek(it);
+      if nx == null || !is_ident_char(nx ?? ' ') {
+        break;
+      }
+      _ = next(it);
+    }
+    // Even if `peek(it)` above hit EOF on `"12é"`, `it#index` and `it#next` still name `'é'`!
+    tok = t[start..it#next];
+    if runs != "" { runs += "|"; }
+    runs += "{tok}@{start}..{it#next}";
+  }
+  // Consuming EOF via `next(it)` clears the position to `null`.
+  assert(next(it) == null && it#index == null && it#next == null, "null after eof next");
+  runs
+}
+
+fn test_peek_scanner_ascii_multibyte_and_eof() {
+  r1 = scan_ident_runs("123!abc45");
+  assert(r1 == "123@0..3|abc45@4..9", "r1={r1}");
+
+  // Multi-byte mid-string and at EOF: "1" (0..1), "2" (1..2), "é" (2..4), "!" (4..5), "€" (5..8),
+  // "7" (8..9), "ü" (9..11 at EOF!).
+  r2 = scan_ident_runs("12é!€7ü");
+  assert(r2 == "12é@0..4|7ü@8..11", "r2={r2}");
+
+  r3 = scan_ident_runs("12é");
+  assert(r3 == "12é@0..4", "r3={r3}");
+
+  // Explicit check that `peek(it)` and `it#last` never overwrite `it#index` or `it#next`.
+  t = "aé€";
+  it = t as iterator<character[#index, #last, #count]>;
+  assert(peek(it) == 'a' && it#index == null && it#next == null, "peek before first");
+  c0 = next(it);
+  assert(c0 == 'a' && it#index == 0 && it#next == 1 && !it#last, "c0");
+  assert(peek(it) == 'é' && it#index == 0 && it#next == 1, "peek after c0 keeps 0..1");
+  c1 = next(it);
+  assert(c1 == 'é' && it#index == 1 && it#next == 3 && !it#last, "c1");
+  assert(it#index == 1 && it#next == 3, "it#last lookahead kept 1..3");
+  c2 = next(it);
+  assert(c2 == '€' && it#index == 3 && it#next == 6 && it#last, "c2 at eof");
+  assert(it#index == 3 && it#next == 6 && it#count == 3, "it#last at eof kept 3..6");
+}
+
+fn test_text_slice_cursor_and_for_loop_over_cursor() {
+  // "a" (0..1), "é" (1..3), "€" (3..6), "😊" (6..10), "b" (10..11)
+  t = "aé€😊b";
+  it = t[1..10] as iterator<character[#index, #last]>;
+  log = "";
+  for c in it {
+    assert(t[c#index..c#next] == "{c}", "slice cursor char");
+    log += "{c}:{c#index}..{c#next}:{c#last};";
+  }
+  assert(log == "é:1..3:false;€:3..6:false;😊:6..10:true;", "log={log}");
+}
+
+fn sum_plain(it: iterator<integer>) -> integer {
+  total = 0;
+  for x in it { total += x; }
+  total
+}
+
+struct IndexedHolder {
+  cur: iterator<integer[#index, #count]>,
+}
+
+fn step_and_index(it: iterator<integer[#index, #count]>) -> integer {
+  _ = next(it);
+  it#index
+}
+
+fn test_vector_and_slice_cursor_positions_and_subsumption() {
+  v = [10, 20, 30, 40, 50, 60];
+
+  // Slice cursor `v[2..5]`: `it#index` and `x#index` report indices 2, 3, 4 in `v`.
+  sit = v[2..5] as iterator<integer[#index, #last]>;
+  first = next(sit);
+  assert(first == 30 && sit#index == 2 && v[sit#index] == 30, "first slice pos");
+  assert(peek(sit) == 40 && sit#index == 2, "peek preserves sit#index");
+  rest = "";
+  for x in sit {
+    assert(v[x#index] == x, "v[x#index]==x");
+    rest += "{x}@{x#index}:{!x#last};";
+  }
+  assert(rest == "40@3:true;50@4:false;", "rest={rest}");
+
+  // Reversed slice cursor `rev(v[1..5])`: indices 4, 3, 2, 1 in `v`.
+  rit = rev(v[1..5]) as iterator<integer[#index, #last]>;
+  rev_log = "";
+  for x in rit {
+    rev_log += "{x}@{x#index}:{x#last};";
+  }
+  assert(rev_log == "50@4:false;40@3:false;30@2:false;20@1:true;", "rev_log={rev_log}");
+
+  // Reversed vector cursor `rev(v)`.
+  rv = [7, 8, 9];
+  rv_it = rev(rv) as iterator<integer[#index]>;
+  rv_log = "";
+  for x in rv_it {
+    rv_log += "{x}@{x#index};";
+  }
+  assert(rv_log == "9@2;8@1;7@0;", "rv_log={rv_log}");
+
+  // `#index` across struct fields, parameter types, shared local holders, and subsumption.
+  mv = [100, 200, 300, 400];
+  holder = IndexedHolder { cur: mv as iterator<integer[#index, #count]> };
+  mit = holder.cur;
+  alias = mit;
+  idx0 = step_and_index(mit);
+  assert(idx0 == 0 && alias#index == 0 && alias#count == 1, "shared holder index 0");
+  // Subsumption: `iterator<integer[#index, #count]>` passes where `iterator<integer>` is asked.
+  rem_sum = sum_plain(mit);
+  assert(rem_sum == 900, "rem_sum={rem_sum}");
+
+  // `#index` + `#remove` together on a mutable vector cursor.
+  mv2 = [11, 22, 33, 44];
+  dit = mv2 as iterator<integer[#index, #remove]>;
+  d_log = "";
+  for x in dit {
+    d_log += "{x}@{x#index};";
+    if x == 22 { x#remove; }
+  }
+  assert(d_log == "11@0;22@1;33@1;44@2;", "d_log={d_log}");
+  assert(len(mv2) == 3 && mv2[0] == 11 && mv2[1] == 33 && mv2[2] == 44, "mv2 after remove");
+}
