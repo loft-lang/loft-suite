@@ -1,0 +1,68 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A NULL ANSWER RUNS NO HOOK (`@FR-H-Drop`).  A hook runs at a structure's death, and only a
+// structure that was built can die.  A call answering an optional record that answers null
+// built none, so binding its answer — at the top of a function, in an if arm, in a loop body,
+// or reading it only as a condition — runs no hook for it; each record it did build runs its
+// hook once.
+// Axes it MOVES: the enclosing block (the function, an if arm, a loop body over null and
+//   non-null passes), bound versus read as a condition.
+// Values by hand: `d<n>` the hook of the record with id n (ids start at 1, so a `d0` is a hook
+//   on a record nobody built), `N` a null answer, `P<n>` a present one.
+// @catches: LOFT_NO_OPTIONAL_ANSWER_UNPOOLED — the switch hands the call a pooled placeholder,
+//   whose release on the null path runs the hook (`d0`)
+// @falsified-at: b6e0fbaf39 — interpret 2 failed -> 0, native 2 failed -> 0.
+//   CHANNEL: the hook-trace assertions.
+//   ARMED: every run; `LOFT_NO_OPTIONAL_ANSWER_UNPOOLED=1` pools the buffer again.
+//   WITNESS: `null: N,E d0,N,E` — a hook on a record nobody built.
+//   HOLDS: no hook runs for a null answer, and each built record's runs once, on both backends.
+
+struct H { id: integer }
+fn OpDrop(self: H) { note("d{self.id}"); }
+struct R { h: H, k: integer }
+fn mk(i: integer) -> R { R { h: H { id: i }, k: i } }
+fn rk(i: integer) -> R? { if i > 0 { mk(i) } else { null } }
+
+fn trace_path() -> text { return "loft_hdrop_null_answer_trace.tmp"; }
+
+fn note(s: text) {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  if cur != "" { cur += ","; }
+  cur += s;
+  bytes: vector<u8> = [];
+  for c in cur { bytes += [c as u8 ?? 0]; }
+  if !write_bytes(trace_path(), bytes) { println("trace write failed"); }
+}
+
+fn drain() -> text {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  empty: vector<u8> = [];
+  if !write_bytes(trace_path(), empty) { println("trace clear failed"); }
+  return cur;
+}
+
+fn top() { x = rk(0); if x { note("P{x.k}"); } else { note("N"); } note("E"); }
+fn arm(c: boolean) { if c { x = rk(0); if x { note("P{x.k}"); } else { note("N"); } } note("E"); }
+fn body() { for i in 0..3 { x = rk(i); if x { note("P{x.k}"); } else { note("N"); } } note("E"); }
+fn cond() { s = 0; for i in 0..3 { if rk(i) { s += 1; } } note("S{s}"); }
+
+fn test_a_null_answer_releases_nothing() {
+  drain();
+  top();
+  a = drain();
+  arm(true);
+  b = drain();
+  assert("{a} {b}" == "N,E N,E", "null: {a} {b}");
+}
+
+fn test_the_built_answers_release_once_each() {
+  drain();
+  body();
+  a = drain();
+  cond();
+  b = drain();
+  assert("{a} {b}" == "N,P1,d1,P2,d2,E d1,d2,S2", "passes: {a} {b}");
+}

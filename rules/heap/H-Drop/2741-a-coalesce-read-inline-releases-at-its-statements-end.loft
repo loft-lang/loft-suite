@@ -1,0 +1,97 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A COALESCE READ INLINE RELEASES AT ITS STATEMENT'S END (`@FR-H-Drop`).  A hook runs at its
+// structure's death.  A record an inline `??` answers from its subject, or builds for its
+// default, dies with the statement that read it, exactly as an inline call's record does
+// (`mk(2).k` in a print): before the next statement, not at the function's end.  A `??` bound to
+// a local hands both to the local, which releases at its own scope's end.
+// Axes it MOVES: the subject (a call, a generator advance, a chain of `??`), the arm taken (the
+//   subject, a borrowed default, a built default), the enclosing block (the function, an if
+//   arm, a loop body, repeated passes), inline versus bound at the function's top.
+// Values by hand: `d<n>` the hook of the record built with id n, `G<n>` the read, `E` the
+//   statement after; `o`'s own record (id 4) dies last.
+// @catches: LOFT_NO_NCC_STATEMENT_SCOPE — the switch keeps the subject's temp at the head of the
+//   function, so its hook runs after `E`
+// @falsified-at: b6e0fbaf39 — interpret 3 failed -> 0, native 3 failed -> 0.
+//   CHANNEL: the hook-trace assertions.
+//   ARMED: every run; `LOFT_NO_NCC_STATEMENT_SCOPE=1` keeps the temps at the function's head.
+//   WITNESS: `inline: G2,E,d4,d2 d2,G2,E,d4` — the `??`'s record dies after `o`'s.
+//   HOLDS: each record's hook runs at its statement's end, once, on both backends.
+
+struct H { id: integer }
+fn OpDrop(self: H) { note("d{self.id}"); }
+struct R { h: H, k: integer }
+struct O { m: R }
+fn mk(i: integer) -> R { R { h: H { id: i }, k: i } }
+fn rk(i: integer) -> R? { if i > 0 { mk(i) } else { null } }
+fn gen(n: integer) -> iterator<R> { if n > 0 { yield mk(n); } }
+
+fn trace_path() -> text { return "loft_hdrop_ncc_inline_trace.tmp"; }
+
+fn note(s: text) {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  if cur != "" { cur += ","; }
+  cur += s;
+  bytes: vector<u8> = [];
+  for c in cur { bytes += [c as u8 ?? 0]; }
+  if !write_bytes(trace_path(), bytes) { println("trace write failed"); }
+}
+
+fn drain() -> text {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  empty: vector<u8> = [];
+  if !write_bytes(trace_path(), empty) { println("trace clear failed"); }
+  return cur;
+}
+
+fn call() { o = O { m: mk(4) }; note("G{(rk(2) ?? o.m).k}"); note("E"); }
+fn plain() { o = O { m: mk(4) }; note("G{mk(2).k}"); note("E"); }
+fn advance() { o = O { m: mk(4) }; g = gen(2); note("G{(next(g) ?? o.m).k}"); note("E"); }
+fn chain() { o = O { m: mk(4) }; note("G{(rk(0) ?? rk(3) ?? o.m).k}"); note("E"); }
+fn borrowed() { o = O { m: mk(4) }; note("G{(rk(0) ?? o.m).k}"); note("E"); }
+fn arm() { o = O { m: mk(4) }; if o.m.k > 0 { note("G{(rk(2) ?? o.m).k}"); note("I"); } note("E"); }
+fn passes() { o = O { m: mk(4) }; for i in 1..4 { note("G{(rk(i) ?? o.m).k}"); } note("E"); }
+fn built() { for i in 0..3 { note("G{(rk(0) ?? mk(5 + i)).k}"); } note("E"); }
+fn bound() { o = O { m: mk(4) }; x = rk(2) ?? o.m; note("G{x.k}"); note("E"); }
+
+fn test_an_inline_coalesce_releases_as_an_inline_call_does() {
+  drain();
+  call();
+  a = drain();
+  plain();
+  b = drain();
+  assert("{a} {b}" == "d2,G2,E,d4 d2,G2,E,d4", "inline: {a} {b}");
+}
+
+fn test_every_subject_and_arm_releases_at_the_statements_end() {
+  drain();
+  advance();
+  a = drain();
+  chain();
+  b = drain();
+  borrowed();
+  c = drain();
+  built();
+  d = drain();
+  assert("{a} {b} {c} {d}" == "d2,G2,E,d4 d3,G3,E,d4 G4,E,d4 d5,G5,d6,G6,d7,G7,E",
+    "subjects: {a} {b} {c} {d}");
+}
+
+fn test_the_enclosing_block_bounds_it() {
+  drain();
+  arm();
+  a = drain();
+  passes();
+  b = drain();
+  assert("{a} {b}" == "d2,G2,I,E,d4 d1,G1,d2,G2,d3,G3,E,d4", "blocks: {a} {b}");
+}
+
+fn test_a_bound_coalesce_is_the_locals() {
+  drain();
+  bound();
+  a = drain();
+  assert(a == "G2,E,d2,d4", "bound: {a}");
+}
