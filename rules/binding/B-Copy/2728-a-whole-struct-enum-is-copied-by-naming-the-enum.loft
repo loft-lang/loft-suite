@@ -1,0 +1,94 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A WHOLE STRUCT-ENUM IS COPIED BY NAMING THE ENUM (`@FR-B-Copy`, `@FR-E-Record`, loft#2728).
+// Every record type spells its whole-value copy `T { ..base }`: a struct, and now a struct-enum,
+// where `Ty { ..b }` with `b` a `Ty` or one of its variants copies whichever variant `b` holds,
+// tag and fields, and names no fields of its own.  Reading a field binds a VIEW of the place
+// (`@FR-B-View`), which a later write of the place does not end (`@FR-B-Disturb`), so saving a
+// struct-enum field across a call that changes it needs the copy — and `Ty { ..st.expect }` was
+// a parse error, leaving only a hand-written identity function.  The copy is independent: a
+// write of the source after it, a heap payload, a loop of copies.
+// Axes it MOVES: the base (a local, a field, an element, a call result, a variant-typed local,
+//   a value branch), the destination (a new local, a field, an element, an argument, a return),
+//   the payload (scalar, a vector and a text), a callee that writes the place.
+// Values by hand: tag reads TyVoid as 0, TyInt { w } as w, TyVec { xs, name } as
+//   1000 + 10 * len(xs) + len(name).
+//
+// @falsified-at: 9b4bfd893d — interpret exit 1 -> 0, native exit 1 -> 0 (`Ty { ..b }` was
+//   "Expect token ;").
+//   CHANNEL: the exit code — the file does not compile on the control — and the assertions.
+//   ARMED: every run.
+//   WITNESS: "Expect token ;" at `Ty {`.
+//   HOLDS: every assertion passes, and no store leaks, on both backends.
+
+enum Ty {
+  TyVoid,
+  TyInt { w: integer },
+  TyVec { xs: vector<integer>, name: text }
+}
+
+struct State { expect: Ty, all: vector<Ty> }
+
+fn tag(t: Ty) -> integer {
+  match t {
+    TyVoid => 0,
+    TyInt { w } => w,
+    TyVec { xs, name } => 1000 + len(xs) * 10 + len(name)
+  }
+}
+
+fn clobber(st: State) {
+  st.expect = TyVoid;
+}
+
+fn mk(n: integer) -> Ty { TyInt { w: n } }
+
+fn back(st: State) -> Ty { Ty { ..st.expect } }
+
+fn test_a_copy_survives_a_call_that_writes_the_place() {
+  st = State { expect: TyVec { xs: [1, 2], name: "ab" }, all: [] };
+  saved = Ty { ..st.expect };
+  clobber(st);
+  assert(tag(st.expect) == 0, "clobbered: {tag(st.expect)}");
+  st.expect = saved;
+  // 1000 + 2 * 10 + 2
+  assert(tag(st.expect) == 1022 && tag(saved) == 1022, "restored: {tag(st.expect)}");
+}
+
+fn test_every_base() {
+  st = State { expect: TyInt { w: 2 }, all: [TyInt { w: 3 }, TyVoid] };
+  e: Ty = TyInt { w: 1 };
+  c = TyInt { w: 5 };
+  k = true;
+  a = Ty { ..e };
+  b = Ty { ..st.expect };
+  d = Ty { ..st.all[0] };
+  f = Ty { ..mk(4) };
+  g = Ty { ..c };
+  h = Ty { ..if k { st.expect } else { e } };
+  r = "{tag(a)} {tag(b)} {tag(d)} {tag(f)} {tag(g)} {tag(h)}";
+  assert(r == "1 2 3 4 5 2", "bases: {r}");
+}
+
+fn test_every_destination() {
+  st = State { expect: TyInt { w: 2 }, all: [TyVoid, TyVoid] };
+  o: Ty = TyInt { w: 7 };
+  x = Ty { ..st.expect };
+  st.all[1] = Ty { ..o };
+  st.expect = Ty { ..o };
+  r = "{tag(x)} {tag(st.all[1])} {tag(st.expect)} {tag(Ty { ..o })} {tag(back(st))}";
+  assert(r == "2 7 7 7 7", "destinations: {r}");
+}
+
+fn test_the_copy_is_independent() {
+  st = State { expect: TyVec { xs: [1, 2, 3], name: "q" }, all: [] };
+  s = Ty { ..st.expect };
+  st.expect = TyInt { w: 9 };
+  for _ in 0..3 {
+    t = Ty { ..s };
+    s = Ty { ..t };
+  }
+  // 1000 + 3 * 10 + 1
+  assert(tag(s) == 1031 && tag(st.expect) == 9, "independent: {tag(s)} {tag(st.expect)}");
+}
