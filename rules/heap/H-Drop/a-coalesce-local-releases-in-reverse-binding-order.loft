@@ -1,0 +1,71 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A COALESCE LOCAL RELEASES IN REVERSE BINDING ORDER (`@FR-H-Drop`).  A scope's end runs its
+// owners' hooks in reverse declaration order.  A local bound to an owned `??` (`a = f() ?? d`)
+// releases through the `??`'s temps — the subject's, a default's buffer, a nested `??`'s —
+// and those were released in their creation order at the head of the function, so `a`'s
+// record went before `b`'s, wherever the plain locals around them went.
+// Axes it MOVES: the subject (a call, a generator advance), the arm taken (the subject, the
+//   default), the default (a literal, a call, a chain), and plain locals mixed in.
+// Values by hand: the reads first (`r…`), then the hooks, last-bound first.
+// @catches: LOFT_NO_NCC_BINDING_TURN — the switch leaves a `??` local's temps at the head of the
+//   function, so their hooks run in creation order
+// @falsified-at: 39ca7e9862 — interpret 2 failed -> 0, native 2 failed -> 0.
+//   CHANNEL: the hook-trace assertions.
+//   ARMED: every run; `LOFT_NO_NCC_BINDING_TURN=1` keeps the temps' hoisted order.
+//   WITNESS: `subjects: r12,d1,d2 r12,d1,d2` — first-bound released first.
+//   HOLDS: the hooks run last-bound first, each once, on both backends.
+
+struct H { id: integer }
+fn OpDrop(self: H) { note("d{self.id}"); }
+fn mk(id: integer) -> H { return H { id: id }; }
+fn mo(id: integer) -> H? { if id > 0 { mk(id) } else { null } }
+fn two() -> iterator<H> { yield mk(1); yield mk(2); }
+fn none() -> iterator<H> { if false { yield mk(1); } }
+
+fn trace_path() -> text { return "loft_hdrop_ncc_trace.tmp"; }
+
+fn note(s: text) {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  if cur != "" { cur += ","; }
+  cur += s;
+  bytes: vector<u8> = [];
+  for c in cur { bytes += [c as u8 ?? 0]; }
+  if !write_bytes(trace_path(), bytes) { println("trace write failed"); }
+}
+
+fn drain() -> text {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  empty: vector<u8> = [];
+  if !write_bytes(trace_path(), empty) { println("trace clear failed"); }
+  return cur;
+}
+
+fn calls() { a = mo(1) ?? H { id: 0 }; b = mo(2) ?? H { id: 0 }; note("r{a.id}{b.id}"); }
+fn advances() { g = two(); a = next(g) ?? H { id: 0 }; b = next(g) ?? H { id: 0 }; note("r{a.id}{b.id}"); }
+fn defaults() { a = mo(0) ?? H { id: 7 }; b = mo(0) ?? H { id: 8 }; note("r{a.id}{b.id}"); }
+fn mixed() { a = mk(1); g = none(); b = next(g) ?? H { id: 9 }; c = mk(3); note("r{a.id}{b.id}{c.id}"); }
+fn chains() { a = mo(0) ?? mo(0) ?? mk(5); b = mo(0) ?? mk(6); note("r{a.id}{b.id}"); }
+
+fn test_the_subjects_release_last_bound_first() {
+  drain();
+  calls();
+  a = drain();
+  advances();
+  b = drain();
+  assert("{a} {b}" == "r12,d2,d1 r12,d2,d1", "subjects: {a} {b}");
+}
+
+fn test_the_defaults_release_last_bound_first() {
+  drain();
+  defaults();
+  a = drain();
+  mixed();
+  b = drain();
+  chains();
+  c = drain();
+  assert("{a} {b} {c}" == "r78,d8,d7 r193,d3,d9,d1 r56,d6,d5", "defaults: {a} {b} {c}");
+}
