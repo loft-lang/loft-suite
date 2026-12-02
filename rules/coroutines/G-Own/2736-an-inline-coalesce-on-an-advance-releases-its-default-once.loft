@@ -1,0 +1,78 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// AN INLINE `??` ON AN ADVANCE RELEASES ITS DEFAULT ONCE (`@FR-G-Own`, `@FR-H-FreeTwice`,
+// loft#2736).  What `next` produces is the consumer's, so a `??` read inline is lifted into a
+// temporary that frees the subject's store.  The default is not the temporary's: a local, or the
+// buffer a record literal is built in, is freed by its own owner.  The lift freed whatever the
+// `??` answered, so an exhausted generator's default was freed a second time.  A literal default was
+// freed twice, and a local default (`next(it) ?? d`) was freed under the live local.
+// Axes it MOVES: the cursor (a generator, a vector and a sorted taken `as iterator`), the default
+//   (a literal, a local), the position (a format hole, a call argument, a loop body, a chain of
+//   two `??`), and the arm taken (the default on an empty cursor, the item on a full one).
+// Values by hand: the default literal's `k` is "-", the local's "d"; a full cursor's first item
+//   is the one built first ("b", "q"); `len("-")` is 1.
+//
+// @falsified-at: 0526fcd0e — interpret exit 1 -> 0, native exit 1 -> 0.
+//   CHANNEL: the exit code — "a store was freed twice" halts the run — and the leak gate.
+//   ARMED: every run; `LOFT_NO_NCC_REF_ARM_WITNESS=1` brings the double free back.
+//   WITNESS: "a store was freed twice: store #0" after `-` (a literal default);
+//     `LOFT_STRICT_STORES=1`: "USE AFTER FREE (access)" reading `d.k` (a local default).
+//   HOLDS: every assertion passes, and no store leaks, on both backends.
+
+struct P { k: text, v: integer }
+struct So { c: sorted<P[k]> }
+
+fn none() -> iterator<P> {
+  if false { yield P { k: "x", v: 1 }; }
+}
+
+fn one() -> iterator<P> {
+  yield P { k: "b", v: 2 };
+}
+
+fn test_an_exhausted_generator_answers_the_literal_default() {
+  it = none();
+  s = "{(next(it) ?? P { k: "-", v: 0 }).k}";
+  assert(s == "-", "generator: {s}");
+}
+
+fn test_a_local_default_outlives_the_coalesce() {
+  it = none();
+  d = P { k: "d", v: 4 };
+  s = "{(next(it) ?? d).k}";
+  assert("{s} {d.k}" == "d d", "local default: {s} {d.k}");
+}
+
+fn test_a_full_generator_answers_its_item() {
+  it = one();
+  s = "{(next(it) ?? P { k: "-", v: 0 }).k}";
+  assert(s == "b", "full generator: {s}");
+}
+
+fn test_every_cursor_and_position() {
+  v: vector<P> = [];
+  it = v as iterator<P>;
+  n = len((next(it) ?? P { k: "-", v: 0 }).k);
+  db = So { c: [] };
+  sc = db.c as iterator<P>;
+  s = "{(next(sc) ?? P { k: "-", v: 0 }).k}";
+  w = [P { k: "q", v: 1 }];
+  wi = w as iterator<P>;
+  d = P { k: "d", v: 4 };
+  t = "{(next(wi) ?? d).k}";
+  assert("{n} {s} {t} {d.k} {w[0].k}" == "1 - q d q", "cursors: {n} {s} {t} {d.k} {w[0].k}");
+}
+
+fn test_a_loop_and_a_chain() {
+  s = "";
+  for _ in 0..3 {
+    v: vector<P> = [];
+    it = v as iterator<P>;
+    s += "{(next(it) ?? P { k: "-", v: 0 }).k}";
+  }
+  a = none();
+  b = none();
+  s += " {(next(a) ?? next(b) ?? P { k: "-", v: 0 }).k}";
+  assert(s == "--- -", "loop and chain: {s}");
+}
