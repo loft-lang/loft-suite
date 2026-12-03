@@ -72,7 +72,8 @@
 // a `??` — both backends.  The bind is now written out per arm by the parser's own vector-bind
 // selector, the one home of the vector copy: a whole variable and an owned field read copy, a
 // `??` hoist of a projection copies exactly where the projection would, and every other arm
-// (a call's buffer, a literal, an index read's view) keeps the value it has.
+// (a call's buffer, a literal) keeps the value it has.  An index read's arm copies too: a plain
+// bind copies and `&` links (`@FR-B-Copy`), so the arm gets what its single bind `x = vv[0]` gets.
 //
 // The keyed twin is the control: `OpReplaceKeyed` copies whatever the arm, and always did.
 //
@@ -414,12 +415,19 @@ fn parameter_sources(va: vector<integer>, vb: vector<integer>, c: boolean) -> te
   x[0] = 7;
   "{x[0]}{va[0]}{vb[0]}"
 }
-fn index_arms_view(c: boolean) -> text {
+fn index_arms_copy(c: boolean) -> text {
   vv = [[1, 2], [3, 4]]; vo = [9];
   x: vector<integer> = vo;
   x = if c { vv[0] } else { vv[1] };
   x[0] = 7;
   "{x[0]}{vv[0][0]}{vv[1][0]}"
+}
+// The `&` twin: `&` cannot be spelled on an arm, so each arm binds its own link.
+fn index_arms_link(c: boolean) -> text {
+  vv = [[1, 2], [3, 4]];
+  s = "";
+  if c { xa = &vv[0]; xa[0] = 7; s = "{xa[0]}"; } else { xb = &vv[1]; xb[0] = 7; s = "{xb[0]}"; }
+  "{s}{vv[0][0]}{vv[1][0]}"
 }
 fn test_each_arm_gets_the_bind_a_single_bind_of_its_tail_has() {
   assert(projection_arms(true) == "713" && projection_arms(false) == "713", "an owned field read copies: {projection_arms(true)} {projection_arms(false)}, want 713 713");
@@ -427,8 +435,12 @@ fn test_each_arm_gets_the_bind_a_single_bind_of_its_tail_has() {
   assert(block_arms(true) == "713" && block_arms(false) == "713", "a block arm's tail: {block_arms(true)} {block_arms(false)}, want 713 713");
   a = [1, 2]; b = [3, 4];
   assert(parameter_sources(a, b, true) == "713" && parameter_sources(a, b, false) == "713" && a[0] == 1, "a parameter as the source: {parameter_sources(a, b, true)} {parameter_sources(a, b, false)} a0={a[0]}, want 713 713 1");
-  // The control: an INDEX read is a view whatever the spelling (@FR-B-View-Depth).
-  assert(index_arms_view(true) == "773" && index_arms_view(false) == "717", "an index read stays a view: {index_arms_view(true)} {index_arms_view(false)}, want 773 717");
+  // An INDEX read arm copies like its single bind (@FR-B-Copy; @FR-B-View-Depth only where no
+  // write observes it): x = copy of vv[0] = [1,2], x[0] = 7 -> "7" "1" "3"; the false arm
+  // copies vv[1] = [3,4] -> "7" "1" "3".  The `&` twin writes the element: true -> x=7, vv[0][0]=7,
+  // vv[1][0]=3 -> "773"; false -> 7, 1, 7 -> "717".
+  assert(index_arms_copy(true) == "713" && index_arms_copy(false) == "713", "an index read arm copies: {index_arms_copy(true)} {index_arms_copy(false)}, want 713 713");
+  assert(index_arms_link(true) == "773" && index_arms_link(false) == "717", "an `&` index read links: {index_arms_link(true)} {index_arms_link(false)}, want 773 717");
 }
 
 fn in_a_loop() -> text {
