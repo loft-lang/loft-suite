@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Jurjen Stellingwerff
 // SPDX-License-Identifier: LGPL-3.0-or-later
-// @catches: LOFT_NO_OWNER_WITNESS — the pre-witness form releases the wrong store: the interpreter frees the container a view pointed into (the copy-over test reads the filler's 2 where the element holds 50), and `--native` copies where the view must write through (the write-through test reads 50 where it wrote 55).
+// @catches: LOFT_NO_OWNER_WITNESS — the pre-witness form leaves the stores a call minted into a local that also views an element unreleased: `view_then_mint` leaks 2 stores and `alternating` 6, on both backends.
+// @falsified-at: tuxedo-loft2 with `LOFT_NO_OWNER_WITNESS=1` — both backends: `view_then_mint`
+//   leaves 2 stores unreleased and `alternating` 6 (the leak gate).
 //
 // @FR-O-Witness with the view taken from a `hash<E[k]>` element.
 // A record local whose assignments mix a store of its own (a copy of `a`) and a VIEW
@@ -173,6 +175,51 @@ fn copy_rewrites_key(c: hash<E[k]>) -> integer {
   ((if c[6] == null { 1 } else { 2 }) * 100000 + found.v * 100 + n)?
 }
 
+
+// A call's own store for the local beside the element view.
+fn mke(k: integer, v: integer) -> E { E { k: k, v: v } }
+// view first -> a call's own store, both only READ, so neither bind copies: the witness
+// releases the call's store and never the container's.  50*1e4 + 11*100 + 50
+fn view_then_mint(c: hash<E[k]>) -> integer {
+  s = c[5];
+  r = s.v;
+  s = mke(1, 11);
+  t = s.v;
+  j = junk();
+  assert(j[5].v == 2, "the filler is its own container");
+  (c[5].v * 10000 + t * 100 + r)?
+}
+// the view and a call's store in turn over four passes, only READ: r = 2*50 and t = 2*11, each
+// halved, 50*1e4 + 11*100 + 50
+fn alternating(c: hash<E[k]>) -> integer {
+  t = 0;
+  r = 0;
+  s = mke(1, 11);
+  for i in 0..4 {
+    if i % 2 == 0 {
+      s = c[5];
+      r += s.v;
+    } else {
+      s = mke(1, 11);
+      t += s.v;
+    }
+  }
+  j = junk();
+  assert(j[5].v == 2, "the filler is its own container");
+  (c[5].v * 10000 + t / 2 * 100 + r / 2)?
+}
+
+fn test_a_view_then_a_call_store_releases_the_call_store() {
+  for _rep in 0..2 {
+    assert(view_then_mint(mkc()) == 501150, "got {view_then_mint(mkc())}");
+  }
+}
+
+fn test_a_view_and_a_call_store_in_turn_release_each_call_store() {
+  for _rep in 0..2 {
+    assert(alternating(mkc()) == 501150, "got {alternating(mkc())}");
+  }
+}
 
 fn test_a_write_through_the_copy_leaves_the_element() {
   for _rep in 0..2 {
