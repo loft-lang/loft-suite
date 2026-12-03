@@ -1,0 +1,99 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @catches: LOFT_NO_LINK_SPLIT — the name keeps one variable and the `&` mark on it: a plain bind after a `&` one writes through the ended link on both backends (`loops` reads "50 101 1 2"), and a plain bind before a `&` one copies into a variable no store was bound to (the interpreter panics in `loops_plain_link`; the store checker reports `store-out-of-scope`).
+//
+// A `&` LINK AND A PLAIN BIND OF ONE NAME, IN SCOPES THAT HAVE ENDED, ARE TWO BINDINGS
+// (`@FR-B-Scope`, with `@FR-B-Ref-Repoint`, `@FR-B-Ref-Write` and `@FR-B-Copy`).  A name bound
+// after its binding's scope ended starts a new binding, and whether that binding is a link is
+// spelled by its own bind: `e = &v[i]` names the place, `e = v[i]!` holds a copy.  A whole-value
+// write to a link copies INTO the place it names (`(B-Ref-Write)`), but only while that link's
+// binding lasts — a plain bind of the same name in a later scope is a copy of its own and
+// writes nothing it does not hold.
+//
+// Values by hand: `mk()` holds [1, 2]; each case answers a[0] a[1] b[0] b[1].
+//   loops              for { e = &a[i]; e.a = 50 + i }  for { e = b[i]?; e.a = 100 + i }
+//                                                            -> "50 51 1 2"
+//   loops_plain_link   the plain loop first, the `&` loop second -> "1 2 100 101"
+//   blocks_link_plain  { e = &a[0]; e.a = 50 }  { e = b[0]!; e.a = 100 } -> "50 2 1 2"
+//   blocks_plain_link  { e = a[0]!; e.a = 50 }  { e = &b[0]; e.a = 100 } -> "1 2 100 2"
+//   arms               a `&` arm and a plain arm, then the other way round, over two passes
+//                                                            -> "50 2 1 101"
+//   read_after         the plain loop's copy read after its write: s = 100 + 101 -> 201
+//
+// Axes this file MOVES: the order of the `&` and the plain bind; the scope kind that ends
+// between them (a loop body, a block, an if-arm); whether the plain copy is read after it is
+// written.  Axes it HOLDS FIXED: one record type; element projections of two vectors; one
+// name per case.
+//
+// @falsified-at: d8e049da19 with `LOFT_NO_LINK_SPLIT=1` — both backends: `loops` reads
+//   "50 101 1 2" (b's elements copied into a through the ended link); native also `arms`
+//   "7 2 1 101" and `read_after` "50 101 1 2 201"; the interpreter panics in
+//   `loops_plain_link` (an index out of bounds in the store allocator); the store checker
+//   reports `store-out-of-scope` on `loops_plain_link` and `blocks_plain_link`.
+//   CHANNEL: the asserts.
+//   ARMED: `LOFT_STRICT_STORES=1`.
+//   HOLDS: every assert and the leak gate on both backends.
+
+struct E { a: integer }
+
+fn mk() -> vector<E> { [E { a: 1 }, E { a: 2 }] }
+
+fn show(a: vector<E>, b: vector<E>) -> text { "{a[0]!.a} {a[1]!.a} {b[0]!.a} {b[1]!.a}" }
+
+fn loops() -> text {
+  a = mk();
+  for i in 0..2 { e = &a[i]; e.a = 50 + i; }
+  b = mk();
+  for i in 0..2 { e = b[i]?; e.a = 100 + i; }
+  show(a, b)
+}
+
+fn loops_plain_link() -> text {
+  a = mk();
+  for i in 0..2 { e = a[i]?; e.a = 50 + i; }
+  b = mk();
+  for i in 0..2 { e = &b[i]; e.a = 100 + i; }
+  show(a, b)
+}
+
+fn blocks_link_plain() -> text {
+  a = mk();
+  b = mk();
+  { e = &a[0]; e.a = 50; }
+  { e = b[0]!; e.a = 100; }
+  show(a, b)
+}
+
+fn blocks_plain_link() -> text {
+  a = mk();
+  b = mk();
+  { e = a[0]!; e.a = 50; }
+  { e = &b[0]; e.a = 100; }
+  show(a, b)
+}
+
+fn arms() -> text {
+  a = mk();
+  b = mk();
+  for i in 0..2 { if i == 0 { e = &a[0]; e.a = 50; } else { e = b[1]!; e.a = 100; } }
+  for i in 0..2 { if i == 0 { e = b[0]!; e.a = 7; } else { e = &b[1]; e.a = 101; } }
+  show(a, b)
+}
+
+fn read_after() -> text {
+  a = mk();
+  b = mk();
+  s = 0;
+  for i in 0..2 { e = &a[i]; e.a = 50 + i; }
+  for i in 0..2 { e = b[i]!; e.a = 100 + i; s += e.a; }
+  "{show(a, b)} {s}"
+}
+
+fn main() {
+  assert(loops() == "50 51 1 2", "loops {loops()}");
+  assert(loops_plain_link() == "1 2 100 101", "loops_plain_link {loops_plain_link()}");
+  assert(blocks_link_plain() == "50 2 1 2", "blocks_link_plain {blocks_link_plain()}");
+  assert(blocks_plain_link() == "1 2 100 2", "blocks_plain_link {blocks_plain_link()}");
+  assert(arms() == "50 2 1 101", "arms {arms()}");
+  assert(read_after() == "50 51 1 2 201", "read_after {read_after()}");
+}
