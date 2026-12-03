@@ -11,9 +11,11 @@
 // record at every position (`reference-tuple-heap-elements-link.loft`).
 //
 // Scored against `formal/binding.md`:
-//   (B-Copy)  a plain bind copies a heap WHOLE-VALUE  — the `text` cells
-//   (B-View)  a STRUCT-typed projection is a VIEW and aliases WITHOUT `&`  — the struct
-//             cell, which is why its swap answers y|y and NOT y|x
+//   (B-Copy)  a plain bind COPIES — the `text` cells, and the struct cells too: a plain bind
+//             of a struct element holds its value at the bind (`@FR-B-Copy`), which is why its
+//             swap answers y|x
+//   `&`       is the link: a `&`-bound struct element aliases, both ways — the `&` twins, and
+//             the link's swap answers y|y
 // The collection-element case is D-bind-12 (open) and is deliberately absent here: it
 // aliases where B-Copy says it copies, and a failing cell cannot land.
 
@@ -56,38 +58,57 @@ fn test_mixed_scalar_and_text() {
   assert(v[0].1 == "nine", "text half: {v[0].1}");
 }
 
-// A STRUCT element off a BORROWED base is a VIEW, not a copy — `formal/binding.md`
-// B-View: "a STRUCT-typed PROJECTION is a VIEW that aliases WITHOUT `&`".  It used to be
-// the ONE of four projection cells that copied, because the stored-tuple element read took
-// the synthetic struct's attribute type verbatim and carried neither the base's deps nor
-// the base variable — so the bind typed as an OWNER while holding a handle into someone
-// else's record, and was handed an `OpFreeRef` to match.
-fn test_struct_element_is_a_view() {
+// A STRUCT element off a BORROWED base, bound plainly, COPIES (`@FR-B-Copy`): `held` holds
+// "keep" at the bind, so overwriting `p.0` afterwards does not reach it; the loop variable's
+// write lands in `v`.  (This cell once caught the stored-tuple element read typing the bind
+// as an OWNER of a handle into someone else's record, handed an `OpFreeRef` to match.)
+fn test_struct_element_bind_copies() {
   v: vector<(RtTag, integer)> = [(RtTag { name: "keep" }, 0)];
   for p in v {
     held = p.0;
     p.0 = RtTag { name: "over" };
-    assert(held.name == "over", "B-View: the struct element must alias, held={held.name}");
+    assert(held.name == "keep", "B-Copy: the struct element bind must copy, held={held.name}");
   }
   assert(v[0].0.name == "over", "the write did not land: {v[0].0.name}");
 }
 
-// And the view is BIDIRECTIONAL — a write THROUGH it reaches the container.  A read-only
-// alias would pass the cell above and still be wrong.
-fn test_struct_element_view_writes_through() {
+// The `&` twin: a LINK to the struct element names the place, so the overwrite of `p.0`
+// (written INTO the place) reads through it as "over".
+fn test_struct_element_link_is_a_view() {
+  v: vector<(RtTag, integer)> = [(RtTag { name: "keep" }, 0)];
+  for p in v {
+    held = &p.0;
+    p.0 = RtTag { name: "over" };
+    assert(held.name == "over", "the struct element link must alias, held={held.name}");
+  }
+  assert(v[0].0.name == "over", "the write did not land: {v[0].0.name}");
+}
+
+// A write THROUGH a plain bind stays in the bind: the element keeps "a".
+fn test_struct_element_bind_does_not_write_through() {
   v: vector<(RtTag, integer)> = [(RtTag { name: "a" }, 0)];
   for p in v {
     held = p.0;
     held.name = "written";
+    assert(held.name == "written", "the bind reads its own write: {held.name}");
   }
-  assert(v[0].0.name == "written", "the view did not write through: {v[0].0.name}");
+  assert(v[0].0.name == "a", "the bind wrote through: {v[0].0.name}");
 }
 
-// The CONSEQUENCE, pinned so it stays a decision: a three-step swap through a bound
-// element does NOT swap, because `held` names the place rather than a value.  It reads
-// y|y, the same as its three sibling projections — which is the point.  Writing the swap
-// needs a value that is not a view (rebuild the element, below).
-fn test_swap_through_a_view_does_not_swap() {
+// And the link is BIDIRECTIONAL — a write THROUGH it reaches the container.  A read-only
+// alias would pass the link cell above and still be wrong.
+fn test_struct_element_link_writes_through() {
+  v: vector<(RtTag, integer)> = [(RtTag { name: "a" }, 0)];
+  for p in v {
+    held = &p.0;
+    held.name = "written";
+  }
+  assert(v[0].0.name == "written", "the link did not write through: {v[0].0.name}");
+}
+
+// A three-step swap through a plainly bound element SWAPS: `held` holds x at the bind,
+// `p.0 = p.1` makes .0 y, `p.1 = held` makes .1 x — y|x.
+fn test_swap_through_a_bind_swaps() {
   v: vector<(RtTag, RtTag)> = [(RtTag { name: "x" }, RtTag { name: "y" })];
   for p in v {
     held = p.0;
@@ -95,10 +116,24 @@ fn test_swap_through_a_view_does_not_swap() {
     p.1 = held;
   }
   assert(v[0].0.name == "y", "swap .0: {v[0].0.name}");
-  assert(v[0].1.name == "y", "a view-based swap must NOT swap: {v[0].1.name}");
+  assert(v[0].1.name == "x", "a bind-based swap swaps: {v[0].1.name}");
 }
 
-// The cure the cell above implies: hold the VALUE, not the place.  Binding the field to a
+// The `&` twin, pinned so it stays a decision: a swap through a LINK does NOT swap, because
+// `held` names the place rather than a value — after `p.0 = p.1` it reads y, so `p.1 = held`
+// writes y back: y|y.
+fn test_swap_through_a_link_does_not_swap() {
+  v: vector<(RtTag, RtTag)> = [(RtTag { name: "x" }, RtTag { name: "y" })];
+  for p in v {
+    held = &p.0;
+    p.0 = p.1;
+    p.1 = held;
+  }
+  assert(v[0].0.name == "y", "swap .0: {v[0].0.name}");
+  assert(v[0].1.name == "y", "a link-based swap must NOT swap: {v[0].1.name}");
+}
+
+// The other cure for the link cell above: hold the VALUE, not the place.  Binding the field to a
 // scalar/text local and rebuilding after the write swaps correctly.
 //
 // ⚠ The obvious spelling — `held = Tg { name: p.0.name }` BEFORE the write — does NOT work,
