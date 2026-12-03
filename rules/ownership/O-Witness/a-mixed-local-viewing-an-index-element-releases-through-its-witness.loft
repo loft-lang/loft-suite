@@ -9,6 +9,13 @@
 // view from a vector element or a field, so the container KIND sat at one value; this cell
 // and its siblings (hash, sorted, index, spatial, tuple) move it.
 //
+// A plain bind COPIES (`@FR-B-Copy`), and the compiler keeps it a view of `c[5]` only where
+// nothing written observes the difference, so the WITNESS is exercised by the binds that are
+// only READ (copy-over, view first, one arm, the walk, the absent key, the callee's
+// container).  A bind written through is a copy: `write_through` and `frame_container` assert
+// that the write stays in the local.  Their `&` twins are a SECOND local — one local cannot be
+// both a copy and a link, the `&` being its type for its whole life (`(B-Ref-Intro)`).
+//
 // A release of the wrong store frees the CONTAINER.  The filler `junk()`, built right after
 // the copy-over, then takes that store, and a read of the original sees 1, 2, 3 where it
 // holds 30, 50, 80.  Every test runs its case twice, so a store freed in the first round and
@@ -31,7 +38,8 @@ fn mkc() -> index<E[k]> { [E { k: 3, v: 30 }, E { k: 5, v: 50 }, E { k: 8, v: 80
 // store to this one, and a read of the original then sees 1, 2, 3.
 fn junk() -> index<E[k]> { [E { k: 3, v: 1 }, E { k: 5, v: 2 }, E { k: 8, v: 3 }] }
 
-// copy -> view -> filler, write through the view: 55*1e6 + 55*1e4 + 11*100 + 22
+// copy -> copy of the element -> filler, write through the binding: the write stays in the
+// copy, 55*1e6 + 50*1e4 + 11*100 + 22
 fn write_through(c: index<E[k]>) -> integer {
   a = E { k: 1, v: 11 };
   x: E? = a;
@@ -40,6 +48,16 @@ fn write_through(c: index<E[k]>) -> integer {
   filler = E { k: 2, v: 22 };
   x.v = 55;
   (x.v * 1000000 + c[5].v * 10000 + a.v * 100 + filler.v)?
+}
+
+// the `&` twin: a link of the element -> filler, write through the link: 55*1e6 + 55*1e4 +
+// 11*100 + 22
+fn write_through_link(c: index<E[k]>) -> integer {
+  a = E { k: 1, v: 11 };
+  y = &c[5];
+  filler = E { k: 2, v: 22 };
+  y.v = 55;
+  (y.v * 1000000 + c[5].v * 10000 + a.v * 100 + filler.v)?
 }
 
 // SHARP copy -> view -> copy -> write: c[5] 50, a 11, b 12, s 7
@@ -116,7 +134,7 @@ fn callee_container() -> integer {
   (c[3].v * 10000 + a.v * 100 + s.v)?
 }
 
-// a local literal container, write through a view then rebind: 88*100 + 30
+// a local literal container, write through a copy then rebind: c[8] keeps 80, 80*100 + 30
 fn frame_container() -> integer {
   c: index<E[k]> = [E { k: 3, v: 30 }, E { k: 5, v: 50 }, E { k: 8, v: 80 }];
   x: E? = E { k: 1, v: 11 };
@@ -126,6 +144,16 @@ fn frame_container() -> integer {
   t = c[8].v;
   x = c[3];
   (t * 100 + x.v)?
+}
+
+// the `&` twin: write through a link, then re-point it: 88*100 + 30
+fn frame_container_link() -> integer {
+  c: index<E[k]> = [E { k: 3, v: 30 }, E { k: 5, v: 50 }, E { k: 8, v: 80 }];
+  y = &c[8];
+  y.v = 88;
+  t = c[8].v;
+  y = &c[3];
+  (t * 100 + y.v)?
 }
 
 // the copy over a view rewrites its KEY: the collection still finds 5, not 6; keys sum 16
@@ -146,9 +174,15 @@ fn copy_rewrites_key(c: index<E[k]>) -> integer {
 }
 
 
-fn test_a_write_through_the_view_reaches_the_element() {
+fn test_a_write_through_the_copy_leaves_the_element() {
   for _rep in 0..2 {
-    assert(write_through(mkc()) == 55551122, "got {write_through(mkc())}");
+    assert(write_through(mkc()) == 55501122, "got {write_through(mkc())}");
+  }
+}
+
+fn test_a_write_through_a_link_reaches_the_element() {
+  for _rep in 0..2 {
+    assert(write_through_link(mkc()) == 55551122, "got {write_through_link(mkc())}");
   }
 }
 
@@ -196,7 +230,13 @@ fn test_a_container_a_callee_returned() {
 
 fn test_a_container_built_in_the_frame() {
   for _rep in 0..2 {
-    assert(frame_container() == 8830, "got {frame_container()}");
+    assert(frame_container() == 8030, "got {frame_container()}");
+  }
+}
+
+fn test_a_link_into_a_container_built_in_the_frame() {
+  for _rep in 0..2 {
+    assert(frame_container_link() == 8830, "got {frame_container_link()}");
   }
 }
 

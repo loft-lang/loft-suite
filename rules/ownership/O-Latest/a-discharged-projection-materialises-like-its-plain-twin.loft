@@ -23,20 +23,20 @@
 //     an `if`, and read as "not a branch" it never reached the copy.
 //   * COPY — supplied per ARM, as loft#1396/#1399 supply it for a branch-valued binding:
 //     `arm_bind` gives the discharge hoist its own `__lift_N`, gated on the walk having NAMED
-//     the binding.  Ungated it would copy every discharge and lose writes that land today,
-//     which cells 11-13 pin.
+//     the binding.  Under `@FR-B-Copy` a write through the binding is itself such an event
+//     (cells 11-13), so the gate now copies every discharge a write can observe.
 //   * SPELLING — a discharged `v[i]` arrives as `OpGetVectorNullable`, which is `v[i]` with a
 //     null answer for an out-of-range index and is a projection by every structural test.  It
 //     is deliberately off `is_projection_op` because the deps PROXY strands a store on it, so
 //     `view_source_place` is the reading for a walk that only NAMES a place.
 //
-// ⚠ THE CONTROLS ARE THE HALF THAT CONSTRAINS THE FIX.  Over-materialising is not a smaller
-// error than under-materialising — it silently LOSES a write that lands today.  Cell 11 (no
-// disturbance), cell 12 (last use before the disturbance) and cell 13 (a different member of
-// the same container disturbed) must all keep aliasing.  Cell 13 would prove nothing on its
-// own — the walk could simply never have named it — so cell 14 is the same shape with the
-// WHOLE container reassigned, and it must materialise.  Cell 13 passing while cell 14 fails
-// means the place test went blind, not that it got precise.
+// A plain bind COPIES (`@FR-B-Copy`), the discharged spelling included: a write through the
+// binding never lands in the container, whatever is or is not disturbed.  Cells 11 (no
+// disturbance), 12 (last use before the disturbance) and 13 (a different member of the same
+// container disturbed) assert that copy; each has an `&` twin (11l-13l) that LINKS the element
+// and asserts the write landing.  `&` cannot spell a `??` chain, so the twins link `v[1]`
+// itself — the place the discharge would have named.  Cell 14 is cell 13's shape with the
+// WHOLE container reassigned: the binding keeps its own value and the new container its own.
 //
 // @falsified-at: 2f471b15 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 1 assertion failures -> 0
 //   One failure, not four, because `assert` stops the run: cells 1, 2, 6 and 9 each read
@@ -153,35 +153,63 @@ fn test_the_discharge_in_a_loop() {
   assert(tot == 9, "loop rebind: got {tot}, want 2+3+4");
 }
 
-// 11 — CONTROL: nothing is disturbed, so the discharge stays an ALIAS and the write lands.
-fn test_an_undisturbed_discharge_still_aliases() {
+// 11 — nothing is disturbed, and the discharge still COPIES: the write stays in `c`, `v[1]`
+// keeps its 2.
+fn test_an_undisturbed_discharge_copies() {
   v: vector<Box> = [Box{n:1}, Box{n:2}, Box{n:3}];
   c = v[1] ?? Box{n:0};
   c.n = 99;
-  assert((v[1] ?? Box{n:0}).n == 99, "undisturbed alias: got {(v[1] ?? Box{n:0}).n}, want 99");
+  assert(c.n == 99 && (v[1] ?? Box{n:0}).n == 2, "undisturbed copy: got {(v[1] ?? Box{n:0}).n}, want 2");
 }
 
-// 12 — CONTROL: the last use PRECEDES the disturbance, so the write must reach the container.
-fn test_a_use_before_the_disturbance_still_writes_through() {
+// 11l — the `&` twin: the link writes the element, 99.
+fn test_an_undisturbed_link_writes_through() {
+  v: vector<Box> = [Box{n:1}, Box{n:2}, Box{n:3}];
+  c = &v[1];
+  c.n = 99;
+  assert((v[1] ?? Box{n:0}).n == 99, "undisturbed link: got {(v[1] ?? Box{n:0}).n}, want 99");
+}
+
+// 12 — the last use PRECEDES the disturbance; the write stays in the copy, so after the
+// removal `v[0]` is the old `v[1]`, still 2.
+fn test_a_use_before_the_disturbance_stays_in_the_copy() {
   v: vector<Box> = [Box{n:1}, Box{n:2}, Box{n:3}];
   c = v[1] ?? Box{n:0};
   c.n = 77;
   v.remove(0);
-  assert((v[0] ?? Box{n:0}).n == 77, "use before disturbance: got {(v[0] ?? Box{n:0}).n}, want 77");
+  assert((v[0] ?? Box{n:0}).n == 2, "use before disturbance: got {(v[0] ?? Box{n:0}).n}, want 2");
 }
 
-// 13 — CONTROL: a DIFFERENT member of the same container is disturbed.  `va` is untouched, so
-// the view of its element keeps aliasing.  Read cell 14 with this one.
-fn test_a_disturbance_of_another_member_leaves_the_view_alone() {
+// 12l — the `&` twin: the link's write lands before the removal shifts it to `v[0]`, 77.
+fn test_a_link_used_before_the_disturbance_writes_through() {
+  v: vector<Box> = [Box{n:1}, Box{n:2}, Box{n:3}];
+  c = &v[1];
+  c.n = 77;
+  v.remove(0);
+  assert((v[0] ?? Box{n:0}).n == 77, "link before disturbance: got {(v[0] ?? Box{n:0}).n}, want 77");
+}
+
+// 13 — a DIFFERENT member of the same container is disturbed; the write stays in the copy,
+// `t.va[0]` keeps its 1.  Read cell 14 with this one.
+fn test_a_disturbance_of_another_member_leaves_the_copy_apart() {
   t = Pair{va: [Box{n:1}, Box{n:2}], vb: [Box{n:3}, Box{n:4}]};
   c = t.va[0] ?? Box{n:0};
   t.vb.remove(0);
   c.n = 55;
-  assert((t.va[0] ?? Box{n:0}).n == 55, "other member: got {(t.va[0] ?? Box{n:0}).n}, want 55");
+  assert(c.n == 55 && (t.va[0] ?? Box{n:0}).n == 1, "other member: got {(t.va[0] ?? Box{n:0}).n}, want 1");
 }
 
-// 14 — cell 13's channel, proven live: the WHOLE container is reassigned, so the place matches
-// and the view must materialise.  If this read 55 the place test would be inert.
+// 13l — the `&` twin: `va` is untouched, so the link of its element keeps aliasing, 55.
+fn test_a_disturbance_of_another_member_leaves_the_link_alone() {
+  t = Pair{va: [Box{n:1}, Box{n:2}], vb: [Box{n:3}, Box{n:4}]};
+  c = &t.va[0];
+  t.vb.remove(0);
+  c.n = 55;
+  assert((t.va[0] ?? Box{n:0}).n == 55, "other member, link: got {(t.va[0] ?? Box{n:0}).n}, want 55");
+}
+
+// 14 — cell 13's shape with the WHOLE container reassigned: the binding keeps its own value,
+// and the new container reads its own 9.
 fn test_the_whole_container_reassigned_does_materialise() {
   t = Pair{va: [Box{n:1}, Box{n:2}], vb: [Box{n:3}]};
   c = t.va[0] ?? Box{n:0};
@@ -210,9 +238,12 @@ fn main() {
   test_a_parameter_container();
   test_a_binding_assigned_twice();
   test_the_discharge_in_a_loop();
-  test_an_undisturbed_discharge_still_aliases();
-  test_a_use_before_the_disturbance_still_writes_through();
-  test_a_disturbance_of_another_member_leaves_the_view_alone();
+  test_an_undisturbed_discharge_copies();
+  test_an_undisturbed_link_writes_through();
+  test_a_use_before_the_disturbance_stays_in_the_copy();
+  test_a_link_used_before_the_disturbance_writes_through();
+  test_a_disturbance_of_another_member_leaves_the_copy_apart();
+  test_a_disturbance_of_another_member_leaves_the_link_alone();
   test_the_whole_container_reassigned_does_materialise();
   test_the_default_arm_is_not_a_view();
 }
