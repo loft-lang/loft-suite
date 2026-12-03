@@ -1,0 +1,100 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A TUPLE THE FUNCTION ANSWERS FROM AN ARM IS A JUMP, TO ANY DEPTH (`@FR-R-TailSelf`, @C155,
+// `@FR-F-Ret`).  A tuple with a heap member (`(text, integer)`, `(Pk, integer)`,
+// `(vector<integer>, integer)`) is answered as a stored record.  When the self-call was an
+// `if` or `match` arm's value, it called into a buffer of its own and the result was then
+// copied member by member into the function's result record.  Work followed the call, so it
+// was no tail: it stayed a call, silently, and stopped at 10 000 frames where the same call as
+// the body's tail or after `return` jumps (@PLN236 D5).  The arm's call now writes straight
+// into the result record, so nothing follows it.  An arm that calls ANOTHER function answering
+// the same tuple takes the same delivery, and must answer that function's value.  An arm whose
+// callee answers a different tuple keeps the copy, which converts its members.
+//
+// Axes it MOVES: the arm form (`if`, `match`), the heap member (text, struct, vector), the
+// callee (self, another function, two others), the depth (100 000 and shallow), and a callee
+// whose tuple converts (`(text, integer)` into `(text, float)`).  HELD: one tuple per function;
+// a scalar-only tuple is carried by value and jumped before (`157-value-tail`).  Values
+// hand-computed.
+//
+// Cross-backend; `main` runs every cell so the leak gate reads the file.
+//
+// @falsified-at: 9b4bfd893d — interpret exit 1 -> 0, native exit 1 -> 0 (the deep cells stop at
+//   "exceeded 10000 stack frames", or SIGSEGV on native; the shallow and other-callee cells pass there)
+// CHANNEL: exit — the depth fault; the asserts for the values.
+// ARMED: no instrument.
+// WITNESS: each message prints the value.
+// HOLDS: the body-tail and `return` spellings beside it (`a-self-call-in-tail-position-runs-to-any-depth`).
+
+struct Pk { x: integer }
+
+fn text_if(n: integer, s: text) -> (text, integer) {
+  if n == 0 { (s, n) } else { text_if(n - 1, s) }
+}
+
+fn text_match(n: integer, s: text) -> (text, integer) {
+  match n { 0 => (s, n), _ => text_match(n - 1, s) }
+}
+
+fn struct_if(n: integer, p: Pk) -> (Pk, integer) {
+  if n == 0 { (p, n) } else { struct_if(n - 1, p) }
+}
+
+fn vector_if(n: integer, v: vector<integer>) -> (vector<integer>, integer) {
+  if n == 0 { (v, n) } else { vector_if(n - 1, v) }
+}
+
+fn bang(s: text) -> (text, integer) { (s + "!", 7) }
+fn query(s: text) -> (text, integer) { (s + "?", 8) }
+
+fn three_arms(n: integer, s: text) -> (text, integer) {
+  match n { 0 => (s, n), 1 => bang(s), _ => three_arms(n - 2, s) }
+}
+
+fn other_callee(c: boolean, p: Pk) -> (Pk, integer) {
+  if c { (p, 1) } else { mk_pk(p) }
+}
+fn mk_pk(p: Pk) -> (Pk, integer) { (p, 7) }
+
+fn two_callees(c: boolean, s: text) -> (text, integer) {
+  if c { bang(s) } else { query(s) }
+}
+
+fn plain(s: text) -> (text, integer) { (s, 3) }
+fn converted(c: boolean, s: text) -> (text, float) {
+  if c { (s, 1.5) } else { plain(s) }
+}
+
+fn main() {
+  (a, b) = text_if(100000, "abc");
+  assert(a == "abc" && b == 0, "text_if: {a} {b}");
+  (a, b) = text_match(100000, "def");
+  assert(a == "def" && b == 0, "text_match: {a} {b}");
+  (p, k) = struct_if(100000, Pk { x: 5 });
+  assert(p.x == 5 && k == 0, "struct_if: {p.x} {k}");
+  (v, m) = vector_if(100000, [1, 2]);
+  assert("{v}" == "[1,2]" && m == 0, "vector_if: {v} {m}");
+  (a, b) = three_arms(100001, "k");
+  assert(a == "k!" && b == 7, "three_arms odd: {a} {b}");
+  (a, b) = three_arms(100000, "k");
+  assert(a == "k" && b == 0, "three_arms even: {a} {b}");
+  t = 0;
+  for i in 0..1000 {
+    (q, r) = other_callee(i % 2 == 0, Pk { x: i });
+    t += q.x + r;
+  }
+  assert(t == 503500, "other_callee: {t}");
+  u = 0;
+  for i in 0..1000 {
+    (w, z) = two_callees(i % 2 == 0, "q");
+    u += len(w) + z;
+  }
+  (a, b) = two_callees(true, "x");
+  (c, d) = two_callees(false, "y");
+  assert(u == 9500 && a == "x!" && b == 7 && c == "y?" && d == 8, "two_callees: {u} {a} {b} {c} {d}");
+  (e, f) = converted(false, "x");
+  (g, h) = converted(true, "y");
+  assert(e == "x" && f == 3.0 && g == "y" && h == 1.5, "converted: {e} {f} {g} {h}");
+  println("ok");
+}
