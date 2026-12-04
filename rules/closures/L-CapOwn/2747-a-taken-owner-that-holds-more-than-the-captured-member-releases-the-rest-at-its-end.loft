@@ -1,0 +1,213 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// loft#2747, `@FR-L-CapOwn`, `@FR-H-Drop`, @C180 — A TAKEN OWNER THAT HOLDS MORE THAN THE CAPTURED
+// MEMBER RELEASES THE REST AT ITS END.  `mkh(o.h)` hands the factory one member of a local that
+// owns more: another hooked member, a vector of them, a hooked record around the member, or a
+// drop hook of its own.  Kept past the local's end, the closure takes the local's store over
+// and runs the hooks of the member it holds at its own release; the local's end runs every
+// other hook, once, where it always did.  Before, an owner like this was not taken over: its
+// release freed the store the closure still read (a use after free).
+//
+// Expected, hand-computed: a closure over `H { id: a, n: b }` answers `a * 100 + b`; over a
+// vector `v` of them, `v[0].id + v[1].id`.  Kept from the pass with `i == 1`.  Each hook notes
+// `d<id>` (`a<tag>`, `o<tag>` for the enclosing records' own hooks) in the trace.
+//
+// @catches: LOFT_NO_CAPTURE_TAKEOVER
+// @falsified-at: 3b17efaf22 (tuxedo-work before the except cascade) — interpret and native, and
+//   on the fix with LOFT_NO_CAPTURE_TAKEOVER=1: c1 is the first to fail, a use after free
+//   (strict stores) after pass 1's `d1` ran at pass 1's end.
+// CHANNEL: the hook trace and the answered values, on both backends.
+
+fn trace_path() -> text { return "loft_2747_except_trace.tmp"; }
+
+fn note(s: text) {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  if cur != "" { cur += ","; }
+  cur += s;
+  bytes: vector<u8> = [];
+  for c in cur { bytes += [c as u8 ?? 0]; }
+  if !write_bytes(trace_path(), bytes) { println("trace write failed"); }
+}
+
+fn drain() -> text {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  empty: vector<u8> = [];
+  if !write_bytes(trace_path(), empty) { println("trace clear failed"); }
+  return cur;
+}
+
+fn count(trace: text, item: text) -> integer {
+  n = 0;
+  for part in trace.split(',') {
+    if part == item { n += 1; }
+  }
+  n
+}
+
+struct H { id: integer, n: integer }
+fn OpDrop(self: H) { note("d{self.id}"); }
+
+// Two hooked members; the closure holds `h`.
+struct Two { h: H, k: H }
+// A drop hook of its own beside the captured member.
+struct Own { h: H, tag: integer }
+fn OpDrop(self: Own) { note("o{self.tag}"); }
+// Nested: the captured member sits two levels down, not at offset 0.
+struct In2 { x: H, inner: H }
+struct Deep { k: H, a: In2 }
+// Nested at offset 0, inside a record with a hook of its own.
+struct InA { inner: H, tag: integer }
+fn OpDrop(self: InA) { note("a{self.tag}"); }
+struct Zero { a: InA, k: H }
+// A vector of hooked members beside the captured one.
+struct WithV { h: H, vs: vector<H> }
+// The captured member is the vector; a hooked member beside it.
+struct VecK { items: vector<H>, k: H }
+
+fn mkh(p: const H) -> fn() -> integer {
+  fn() -> integer { p.id * 100 + p.n }
+}
+
+fn mkhv(v: const vector<H>) -> fn() -> integer {
+  fn() -> integer { v[0].id + v[1].id }
+}
+
+fn c1() {
+  f = mkh(H { id: 0, n: 0 });
+  for i in 1..4 {
+    note("p{i}");
+    o = Two { h: H { id: i, n: 2 }, k: H { id: 10 + i, n: 0 } };
+    g = mkh(o.h);
+    if i == 1 { f = g; }
+    note("e{i}");
+  }
+  note("r{f()}");
+}
+
+fn c2() {
+  f = mkh(H { id: 0, n: 0 });
+  for i in 1..4 {
+    note("p{i}");
+    o = Own { h: H { id: i, n: 2 }, tag: i };
+    g = mkh(o.h);
+    if i == 1 { f = g; }
+    note("e{i}");
+  }
+  note("r{f()}");
+}
+
+fn c3() {
+  f = mkh(H { id: 0, n: 0 });
+  for i in 1..4 {
+    note("p{i}");
+    o = Deep { k: H { id: 10 + i, n: 0 }, a: In2 { x: H { id: 20 + i, n: 0 }, inner: H { id: i, n: 2 } } };
+    g = mkh(o.a.inner);
+    if i == 1 { f = g; }
+    note("e{i}");
+  }
+  note("r{f()}");
+}
+
+fn c4() {
+  f = mkh(H { id: 0, n: 0 });
+  for i in 1..4 {
+    note("p{i}");
+    o = Zero { a: InA { inner: H { id: i, n: 2 }, tag: i }, k: H { id: 10 + i, n: 0 } };
+    g = mkh(o.a.inner);
+    if i == 1 { f = g; }
+    note("e{i}");
+  }
+  note("r{f()}");
+}
+
+fn c5() {
+  f = mkh(H { id: 0, n: 0 });
+  for i in 1..4 {
+    note("p{i}");
+    o = WithV { h: H { id: i, n: 2 }, vs: [H { id: 30 + i, n: 0 }, H { id: 40 + i, n: 0 }] };
+    g = mkh(o.h);
+    if i == 1 { f = g; }
+    note("e{i}");
+  }
+  note("r{f()}");
+}
+
+fn c6() {
+  f = mkhv([H { id: 0, n: 0 }, H { id: 50, n: 0 }]);
+  for i in 1..4 {
+    note("p{i}");
+    o = VecK { items: [H { id: i, n: 0 }, H { id: 20 + i, n: 0 }], k: H { id: 10 + i, n: 0 } };
+    g = mkhv(o.items);
+    if i == 1 { f = g; }
+    note("e{i}");
+  }
+  note("r{f()}");
+}
+
+fn outer(i: integer) -> fn() -> integer {
+  o = Two { h: H { id: i, n: 2 }, k: H { id: 4 + i, n: 0 } };
+  mkh(o.h)
+}
+
+fn c7() {
+  f = outer(3);
+  note("r{f()}");
+}
+
+// A write through the local after the keep, in the same pass, is seen inside.
+fn c8() {
+  f = mkh(H { id: 0, n: 0 });
+  for i in 1..4 {
+    note("p{i}");
+    o = Two { h: H { id: i, n: 2 }, k: H { id: 10 + i, n: 0 } };
+    g = mkh(o.h);
+    if i == 1 {
+      f = g;
+      o.h.n = 5;
+    }
+    note("e{i}");
+  }
+  note("r{f()}");
+}
+
+// A case's trace starts `want`, and every hook in `once` ran exactly once.
+fn check(name: text, t: text, want: text, once: vector<text>) {
+  assert(t.starts_with(want), "{name} hook order: {t}, want it to start {want}");
+  for id in once {
+    assert(count(t, id) == 1, "{name} {id} ran {count(t, id)} times: {t}");
+  }
+}
+
+fn main() {
+  drain();
+  c1();
+  check("c1 two hooked members", drain(), "p1,e1,d11,p2,e2,d12,d2,p3,e3,d13,d3,r102",
+    ["d0", "d1", "d2", "d3", "d11", "d12", "d13"]);
+  c2();
+  check("c2 an owner with a hook of its own", drain(), "p1,e1,o1,p2,e2,o2,d2,p3,e3,o3,d3,r102",
+    ["d0", "d1", "d2", "d3", "o1", "o2", "o3"]);
+  c3();
+  check("c3 nested past offset 0", drain(),
+    "p1,e1,d21,d11,p2,e2,d22,d12,d2,p3,e3,d23,d13,d3,r102",
+    ["d0", "d1", "d2", "d3", "d11", "d12", "d13", "d21", "d22", "d23"]);
+  c4();
+  check("c4 nested at offset 0 in a hooked record", drain(),
+    "p1,e1,d11,a1,p2,e2,d12,a2,d2,p3,e3,d13,a3,d3,r102",
+    ["d0", "d1", "d2", "d3", "d11", "d12", "d13", "a1", "a2", "a3"]);
+  c5();
+  check("c5 a vector beside the member", drain(),
+    "p1,e1,d31,d41,p2,e2,d32,d42,d2,p3,e3,d33,d43,d3,r102",
+    ["d0", "d1", "d2", "d3", "d31", "d32", "d33", "d41", "d42", "d43"]);
+  c6();
+  check("c6 the vector member beside a hooked one", drain(),
+    "p1,e1,d11,p2,e2,d12,d2,d22,p3,e3,d13,d3,d23,r22",
+    ["d0", "d50", "d1", "d2", "d3", "d11", "d12", "d13", "d21", "d22", "d23"]);
+  c7();
+  check("c7 returned", drain(), "d7,r302", ["d3", "d7"]);
+  c8();
+  check("c8 a write after the keep", drain(), "p1,e1,d11,p2,e2,d12,d2,p3,e3,d13,d3,r105",
+    ["d0", "d1", "d2", "d3", "d11", "d12", "d13"]);
+  println("ok");
+}
