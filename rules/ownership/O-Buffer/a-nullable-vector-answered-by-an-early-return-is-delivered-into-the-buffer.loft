@@ -1,0 +1,76 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A NULLABLE VECTOR ANSWERED BY AN EARLY RETURN IS DELIVERED INTO THE BUFFER (`@FR-O-Buffer`, the
+// buffer is the caller's store; `@FR-N-Road`, `τ?` takes `τ`'s road).  `b` answers `[k, 1]` from
+// an early `return` and `null` from its tail.  Every other vector return delivers into the
+// caller's buffer; this one kept a store of its own, so a function forwarding its buffer into `b`
+// (`b(c, k) ?? b(c.next, k)`, a call in an `if` arm, a recursive `??`) answered a store nobody
+// freed, and a caller declared above `b` lowered the call differently from one declared below.
+// `x = b(c, k) ?? return null; x` is the same delivery through a guard: the call now fills the
+// buffer itself.  Each value is computed by hand; the leak gate holds every store.
+//
+// @falsified-at: `LOFT_NO_NULL_TAIL_DELIVERY=1`, which returns `b`'s own store again: interpret
+//   reads a corrupt reference, native fails the leak gate -> ok.  The guard's half alone:
+//   `LOFT_NO_NCR_COLLAPSE=1` leaves one store per `guard` call (51 on the interpreter), and
+//   interpret and native fail the leak gate -> ok.
+// CHANNEL: the leak gate and the strict store checks.
+// @ARMED: LOFT_STRICT_STORES=1
+// HOLDS: every value, on both backends, with the guard's collapse and without it
+//   (`LOFT_NO_NCR_COLLAPSE=1`); without the delivery the interpreter stops on a corrupt reference.
+
+struct Cell { key: integer, next: Cell? }
+
+// declared ABOVE `b`: it lowers its calls from `b`'s first-pass signature
+fn above(c: Cell?, k: integer) -> vector<integer>? { b(c, k) ?? b(c.next, k) }
+
+fn b(c: Cell?, k: integer) -> vector<integer>? {
+  if c == null { return null; }
+  if c.key == k { return [c.key, 1]; }
+  null
+}
+
+fn below(c: Cell?, k: integer) -> vector<integer>? { b(c, k) ?? b(c.next, k) }
+
+fn arms(c: Cell?, k: integer) -> vector<integer>? { if k > 50 { b(c, k) } else { b(c.next, k) } }
+
+fn walk(c: Cell?, k: integer) -> vector<integer>? {
+  if c == null { return null; }
+  b(c, k) ?? walk(c.next, k)
+}
+
+fn guard(c: Cell?, k: integer) -> vector<integer>? {
+  x = b(c, k) ?? return null;
+  x
+}
+
+fn show(v: vector<integer>?) -> text { "{v ?? [-1]}" }
+
+fn main() {
+  l = Cell { key: 3, next: Cell { key: 5, next: Cell { key: 7 } } };
+  s = "{show(above(l, 5))} {show(above(l, 3))} {above(l, 7) == null}";
+  assert(s == "[5,1] [3,1] true", "declared above: {s}");
+  s = "{show(below(l, 5))} {show(below(l, 3))} {below(l, 9) == null}";
+  assert(s == "[5,1] [3,1] true", "declared below: {s}");
+  // k <= 50 reads the second cell only
+  s = "{show(arms(l, 5))} {arms(l, 3) == null} {arms(l, 99) == null}";
+  assert(s == "[5,1] true true", "a call in an if arm: {s}");
+  s = "{show(walk(l, 7))} {show(walk(l, 3))} {walk(l, 9) == null}";
+  assert(s == "[7,1] [3,1] true", "a recursive coalesce: {s}");
+  s = "{show(guard(l, 3))} {guard(l, 5) == null}";
+  assert(s == "[3,1] true", "a guard: {s}");
+  t = 0;
+  for i in 0..300 {
+    t += len(walk(l, i % 9) ?? [9, 9, 9]);
+  }
+  // keys 3, 5, 7 hit (2 each), the six others miss (3 each): 33 cycles of 9 = 297 (33 * 24),
+  // then i % 9 in 0, 1, 2 all miss (9)
+  assert(t == 33 * (3 * 2 + 6 * 3) + 9, "in a loop: {t}");
+  g = 0;
+  for i in 0..100 {
+    g += len(guard(l, 3 + i % 2) ?? []);
+  }
+  // 3 hits (2), 4 misses (0): 50 * 2
+  assert(g == 100, "a guard in a loop: {g}");
+  println("nullable vector delivered ok");
+}
