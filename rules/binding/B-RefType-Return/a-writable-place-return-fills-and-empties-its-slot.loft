@@ -1,0 +1,65 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A WRITABLE PLACE RETURN FILLS AND EMPTIES ITS SLOT (`@FR-B-RefType-Return`: `f(a)` IS the
+// place it returns; @C182: the `?` of a writable `-> &τ?` is what the place holds).  For a
+// record `I` off every size cycle the place of an `I?` is one tagged slot — a field and a
+// `vector<I?>` element alike — so `pin(h) = I { … }` fills an absent slot and `pin(h) = null`
+// empties a present one, as `h.inner = …` does.  Before, the callee read the slot through its
+// tag and handed back the record or no place: an absent slot took no write and `= null` was
+// lost.  By name, through a variable, a parameter of function type, a lambda; a branch over a
+// field and an element; a `null` exit, which names no place and takes no write.  Each value is
+// computed by hand.
+//
+// @falsified-at: `LOFT_NO_SLOT_PLACE_RETURN=1`, which reads the slot through its tag in the
+//   callee: interpret and native refuse `pick` (a branch over a field and an element read as
+//   no place), and without `pick` leave the absent slot absent ("fill by name: -1").
+// CHANNEL: the asserts.
+// HOLDS: the leak gate and the strict store checks on both backends.
+
+struct I { a: integer }
+struct H { n: integer, inner: I?, vs: vector<I?>, m: integer }
+
+fn pin(h: H) -> &I? { h.inner }
+fn second(h: H) -> &I? { h.vs[1] }
+fn pick(h: H, field: boolean) -> &I? { if field { h.inner } else { h.vs[0] } }
+fn maybe(h: H, none: boolean) -> &I? {
+  if none { return null; }
+  h.inner
+}
+fn put(h: H, at: fn(H) -> &I?, v: integer) { at(h) = I { a: v }; }
+fn clear(h: H, at: fn(H) -> &I?) { at(h) = null; }
+
+fn main() {
+  h = H { n: 1, inner: null, vs: [I { a: 2 }, null], m: 3 };
+  pin(h) = I { a: 7 };
+  assert((h.inner.a ?? -1) == 7, "fill by name: {h.inner.a ?? -1}");
+  pin(h).a = 8;
+  assert((pin(h).a ?? -1) == 8, "a field write and a read by name: {pin(h).a ?? -1}");
+  pin(h) = null;
+  assert(h.inner == null, "empty by name");
+  second(h) = I { a: 9 };
+  assert((h.vs[1].a ?? -1) == 9, "fill an element: {h.vs[1].a ?? -1}");
+  second(h) = null;
+  assert(h.vs[1] == null && len(h.vs) == 2, "empty an element, the vector keeps its length");
+
+  g = pin;
+  g(h) = I { a: 10 };
+  assert((h.inner.a ?? -1) == 10, "fill through a variable: {h.inner.a ?? -1}");
+  g(h) = null;
+  assert(h.inner == null, "empty through a variable");
+  put(h, second, 11);
+  assert((h.vs[1].a ?? -1) == 11, "fill through a parameter: {h.vs[1].a ?? -1}");
+  clear(h, second);
+  assert(h.vs[1] == null, "empty through a parameter");
+  put(h, fn(x: H) -> &I? { x.inner }, 12);
+  assert((h.inner.a ?? -1) == 12, "fill through a lambda: {h.inner.a ?? -1}");
+
+  pick(h, true) = null;
+  pick(h, false) = I { a: 13 };
+  assert(h.inner == null && (h.vs[0].a ?? -1) == 13, "a branch: {h.vs[0].a ?? -1}");
+  maybe(h, true) = I { a: 14 };
+  assert(h.inner == null, "a `null` exit names no place and takes no write");
+  maybe(h, false) = I { a: 15 };
+  assert((h.inner.a ?? -1) == 15 && h.n == 1 && h.m == 3, "the other exit, and the neighbours");
+}
