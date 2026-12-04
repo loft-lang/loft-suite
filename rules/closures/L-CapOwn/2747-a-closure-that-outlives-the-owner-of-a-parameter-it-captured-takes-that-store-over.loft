@@ -1,7 +1,8 @@
 // Copyright (c) 2026 Jurjen Stellingwerff
 // SPDX-License-Identifier: LGPL-3.0-or-later
 // loft#2747, `@FR-L-CapOwn`, @C180 — A CLOSURE THAT OUTLIVES THE OWNER OF A PARAMETER IT
-// CAPTURED TAKES THAT STORE OVER.  `mk` returns a closure that shares its record parameter
+// CAPTURED TAKES THAT STORE OVER (`@FR-H-Drop`: a taken record's hook runs once, at the
+// closure's release).  `mk` returns a closure that shares its record parameter
 // (`(L-CapHeap)`).  Kept past the argument's owner — in a local of an outer scope, or returned —
 // the closure takes the store over on that run: it answers the record it was built over, and a
 // write through the owner before the owner's end is still seen inside.  Before, the owner's
@@ -14,13 +15,43 @@
 // @catches: LOFT_NO_CAPTURE_TAKEOVER
 // @falsified-at: fcb6401043 (tuxedo-work before the take-over) — interpret and native: the first
 //   cell to fail is c2, a loop literal kept from the first pass, `303` for `101`; c3 answers
-//   null (a use after free), c5 `303 303`.
+//   null (a use after free), c5 `303 303`.  c8 (a record with a drop hook): on 6eea1c2b7e the
+//   hook ran at the owner's end and again at the closure's release, "a value was released twice".
 // CHANNEL: the value assertions, on both backends.
 
 struct P { x: integer, y: integer }
 
 fn mk(p: const P) -> fn() -> integer {
   fn() -> integer { p.x * 100 + p.y }
+}
+
+// The drop-hook trace c8 reads.
+fn trace_path() -> text { return "loft_2747_struct_trace.tmp"; }
+
+fn note(s: text) {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  if cur != "" { cur += ","; }
+  cur += s;
+  bytes: vector<u8> = [];
+  for c in cur { bytes += [c as u8 ?? 0]; }
+  if !write_bytes(trace_path(), bytes) { println("trace write failed"); }
+}
+
+fn drain() -> text {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  empty: vector<u8> = [];
+  if !write_bytes(trace_path(), empty) { println("trace clear failed"); }
+  return cur;
+}
+
+fn count(trace: text, item: text) -> integer {
+  n = 0;
+  for part in trace.split(',') {
+    if part == item { n += 1; }
+  }
+  n
 }
 
 // 1 — sharing: a write through the owner after the build is seen inside.
@@ -98,6 +129,26 @@ fn c7() -> integer {
   f()
 }
 
+// 8 — a record with a drop hook: it runs once, the kept pass's at the closure's release.
+struct HP { x: integer, y: integer }
+fn OpDrop(self: HP) { note("d{self.x}"); }
+
+fn mkh(p: const HP) -> fn() -> integer {
+  fn() -> integer { p.x * 100 + p.y }
+}
+
+fn c8() {
+  f = mkh(HP { x: 0, y: 0 });
+  for i in 1..4 {
+    note("p{i}");
+    q = HP { x: i, y: i };
+    g = mkh(q);
+    if i == 1 { f = g; }
+    note("e{i}");
+  }
+  note("r{f()}");
+}
+
 fn main() {
   assert(c1() == 501, "c1 sharing: {c1()}");
   assert(c2() == 101, "c2 loop literal: {c2()}");
@@ -109,5 +160,13 @@ fn main() {
   assert(c5() == "101 202", "c5 two holders: {c5()}");
   assert(c6() == 701, "c6 write after keep: {c6()}");
   assert(c7() == 101, "c7 continue: {c7()}");
+  drain();
+  c8();
+  t = drain();
+  want = "p1,e1,p2,e2,d2,p3,e3,d3,r101";
+  assert(t.starts_with(want), "c8 hook order: {t}, want it to start {want}");
+  for id in ["d0", "d1", "d2", "d3"] {
+    assert(count(t, id) == 1, "c8 {id} ran {count(t, id)} times: {t}");
+  }
   println("ok");
 }
