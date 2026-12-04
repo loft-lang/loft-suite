@@ -11,10 +11,13 @@
 //   - a call arm hands over the call's own store;
 //   - a whole-local or constant arm is a plain bind, which copies (`(B-Copy)`), so the source
 //     is untouched by what the closure sees;
-//   - a struct projection arm (`base.inner`) is a view (`(B-View)`), so a write through the
-//     closure reaches `base`, and a later write to `base` reaches the closure.  The same holds
-//     where the branch is a call argument (`keep(find(p) ?? base.inner)`): the chosen operand
-//     is passed, not bound, and a heap argument shares the caller's store (`(F-ParamHeap)`).
+//   - a struct projection arm (`base.inner`) is a plain bind too, so it copies as well
+//     (`(B-Copy)`): the closure's write lands in the binding's copy and `base` keeps 40.  A
+//     LINK (`r = &base.inner`, which `&` cannot spell inside an arm) is what the closure writes
+//     through to `base` (`(B-View)`).  Where the branch is a call argument
+//     (`keep(find(p) ?? base.inner)`) the chosen operand is passed, not bound, and a heap
+//     argument shares the caller's store (`(F-ParamHeap)`): a later write to `base` reaches
+//     the closure.
 //
 // The cell walks what the chapter's other cells leave out: the captured binding a vector (a
 // call arm against a copied arm, a block arm, a constant arm, a rebind on one path only), a
@@ -62,10 +65,23 @@ fn shout(src: vector<text>) -> vector<text> {
 }
 fn check(name: text, got: integer, want: integer) { assert(got == want, "{name}: got {got}, want {want}"); }
 
-// The closure writes through the join: the view arm reaches `base`, the call arm does not.
+// The closure writes through the join: neither arm reaches `base` — the call arm hands over
+// the call's store, the projection arm copies (`(B-Copy)`).  77 * 100 + 40 = 7740 both ways.
 fn write_through(p: boolean) -> integer {
   base = bx();
   r = if p { mk(5) } else { base.inner };
+  g = fn() { r.v = 77; };
+  g();
+  filler = mk(99);
+  r.v * 100 + base.inner.v + filler.v * 0
+}
+
+// The `&` twin: a captured LINK is written through to `base`, 77 * 100 + 77 = 7777.  `&`
+// cannot be spelled inside a branch arm, so the join is a re-point on one path.
+fn write_through_link(p: boolean) -> integer {
+  base = bx();
+  r = &base.inner;
+  if p { r = &base.inner; }
   g = fn() { r.v = 77; };
   g();
   filler = mk(99);
@@ -174,7 +190,9 @@ fn global_arm(p: boolean) -> integer {
 fn test_write_through() {
   for _i in 0..2 {
     check("write through: call arm", write_through(true), 7740);
-    check("write through: view arm", write_through(false), 7777);
+    check("write through: projection arm copies", write_through(false), 7740);
+    check("write through: a link, one path", write_through_link(true), 7777);
+    check("write through: a link, the other", write_through_link(false), 7777);
   }
 }
 fn test_vec_append() {

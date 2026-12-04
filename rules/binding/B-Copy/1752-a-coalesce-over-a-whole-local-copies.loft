@@ -1,15 +1,18 @@
 // Copyright (c) 2026 Jurjen Stellingwerff
 // SPDX-License-Identifier: LGPL-3.0-or-later
 // loft#1752 — a `??` whose subject is a WHOLE local reached through a cast, a branch or a block
-// copies it (`@FR-B-Copy`); one whose subject is a projection views it (`@FR-B-View`).
+// copies it (`@FR-B-Copy`); so, under the copy rule, does one whose subject is a projection —
+// a plain bind copies; `&` links, and `&` cannot spell a `??`, so a write meant for the place
+// is written back (`@FR-B-View` is the optimisation where no write observes the copy).
 //
 // A subject that is not a variable is hoisted into a `__ncc_N` temp that views what the
 // subject evaluated to.  For `(e as Block?) ?? d` that is the local `e` itself, and the
 // destination bound the temp, so writes through it reached `e` on the interpreter; `--native`
 // copied into the temp instead and nothing freed that copy.  The same held for
 // `(if c { s } else { null }) ?? d`, `{ os } ?? d` and a parameter subject, and for a plain
-// `t = { s }`, which aliased what `t = s` copies.  The view cells at the bottom are the other
-// half of the boundary: a cast of a PROJECTION names a place, and keeps viewing it.
+// `t = { s }`, which aliased what `t = s` copies.  The projection cells at the bottom were
+// the other half of the boundary when a projection bind viewed; a cast of a PROJECTION now
+// copies too, and each carries a write-back twin that puts the written copy into the place.
 //
 // Every cell asserts the source AND the destination, so a fix that copies nothing (both read
 // 42) and a fix that loses the write (both read 1) each fail.
@@ -137,17 +140,26 @@ fn test_rebound_cast_destination_copies() {
   assert(len_of(e) == 1 && bl.length == 42, "a re-bound cast aliased: {len_of(e)} {bl.length}");
 }
 
-// ── VIEW: the subject is a projection ────────────────────────────────────────────────
-fn test_cast_of_an_element_is_a_view() {
+// ── COPY too: the subject is a projection (`@FR-B-Copy`) ─────────────────────────────
+// The bind copies Block{1}; the write makes the copy 42 and leaves the element at 1.  `&`
+// cannot spell a `??`, so the twin writes the copy back: the element then reads 42.
+fn test_cast_of_an_element_copies() {
   c = Code { code: [Block { length: 1 }, Other { n: 2 }] };
   bl = (c.code[0] as Block?) ?? Block { length: 0 };
   bl.length = 42;
-  assert((c.code[0] as Block?).length == 42, "the cast of an element stopped viewing it");
+  assert((c.code[0] as Block?).length == 1 && bl.length == 42,
+         "the cast of an element is a copy: {(c.code[0] as Block?).length} {bl.length}");
+  c.code[0] = bl;
+  assert((c.code[0] as Block?).length == 42, "the copy written back reaches the element");
 }
 
-fn test_cast_of_a_field_is_a_view() {
+// The bind copies S{1}; the write makes the copy 42 and leaves `o.inner` at 1; written back,
+// `o.inner` reads 42.
+fn test_cast_of_a_field_copies() {
   o = O { inner: S { n: 1 } };
   t = (o.inner as S?) ?? S { n: 0 };
   t.n = 42;
-  assert(o.inner.n == 42 && t.n == 42, "the cast of a field stopped viewing it: {o.inner.n}");
+  assert(o.inner.n == 1 && t.n == 42, "the cast of a field is a copy: {o.inner.n} {t.n}");
+  o.inner = t;
+  assert(o.inner.n == 42, "the copy written back reaches the field: {o.inner.n}");
 }

@@ -1,0 +1,93 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A FIELD OF A VARIANT NOT PROVEN HELD IS A PLACE A LINK NAMES (`@FR-B-Ref-Lvalue`, `@FR-C-Var`).
+// `sh.inner` on an `sh: Subj` whose variant no test proved reads through a guarded receiver —
+// the record itself on a variant that declares the field, a null receiver on any other — and
+// the access stays the place it is: `sh.inner = x` writes it, and `x = &sh.inner` links it.
+// On the declaring variant a write through the link lands in the field; on any other the link
+// names nothing, so it reads null and a write through it is ignored, as a write through the
+// field itself is.  The link was refused as "not an addressable operand" for every kind of
+// field; a scalar or text link was typed one way on each pass besides.
+//
+// Values by hand (`hs()` is `Holder { inner: P { a: 1 }, n: 2, t: "h" }`):
+//   record    x = &sh.inner; x.a = 9                    sh.inner.a        9
+//   scalar    x = &sh.n; x = 9                          sh.n              9
+//   text      x = &sh.t; x += "!"                       sh.t              "h!"
+//   param     bump(sh) links `&sh.inner`, x.a += 5      sh.inner.a        6
+//   element   x = &v[1].inner; x.a = 7, v[1] a Holder   v[1].inner.a      7
+//   loop      x = &v[i].inner; x.a += 10 over [H, Empty, H]
+//                                                       sum of a          11 + 11 = 22
+//   absent    on an Empty, each link reads null and the subject stays an Empty
+//   checked   `if sh is Holder { x = &sh.n; x = 4 }`    sh.n              4 (the proven form)
+//
+// Axes this file MOVES: the field's kind (record, scalar, text); the receiver (a local, a
+// parameter, a vector element, a loop's element); the variant held (declaring, not).
+// Axes it HOLDS FIXED: one variant declares the field (the guard, not the tag-switching read of
+// a field every variant declares at different offsets).
+//
+// @ARMED: LOFT_STRICT_STORES=1 LOFT_POISON=1
+// @falsified-at: b48d4dbb49 — interpret exit 1 -> 0, native exit 1 -> 0: the link refused as
+//   "`&` requires an addressable operand" on both backends.
+//   CHANNEL: the program compiles and its assertions hold.
+//   HOLDS: every value and the leak gate on both backends.
+
+struct P { a: integer }
+enum Subj { Holder { inner: P, n: integer, t: text }, Empty }
+
+fn hs() -> Subj { Holder { inner: P { a: 1 }, n: 2, t: "h" } }
+
+fn bump(sh: Subj) { x = &sh.inner; x.a += 5; }
+
+fn main() {
+  r: Subj = hs();
+  x = &r.inner;
+  x.a = 9;
+  assert(r.inner.a == 9, "record {r.inner.a}");
+
+  s: Subj = hs();
+  n = &s.n;
+  n = 9;
+  assert(s.n == 9, "scalar {s.n}");
+
+  t: Subj = hs();
+  w = &t.t;
+  w += "!";
+  assert(t.t == "h!", "text {t.t}");
+
+  p: Subj = hs();
+  bump(p);
+  assert(p.inner.a == 6, "param {p.inner.a}");
+
+  v: vector<Subj> = [Empty, hs()];
+  e = &v[1].inner;
+  e.a = 7;
+  assert(v[1].inner.a == 7, "element {v[1].inner.a}");
+
+  u: vector<Subj> = [hs(), Empty, hs()];
+  for i in 0..len(u) {
+    l = &u[i].inner;
+    l.a += 10;
+  }
+  sum = 0;
+  for o in u {
+    if o is Holder { sum += o.inner.a; }
+  }
+  assert(sum == 22, "loop {sum}");
+
+  a: Subj = Empty;
+  ar = &a.inner;
+  ar.a = 9;
+  an = &a.n;
+  an = 9;
+  at = &a.t;
+  at += "!";
+  assert(ar.a == null && an == null && at == null && a is Empty, "absent {ar.a} {an} {at}");
+
+  c: Subj = hs();
+  if c is Holder {
+    cn = &c.n;
+    cn = 4;
+  }
+  assert(c.n == 4, "checked {c.n}");
+}

@@ -15,15 +15,19 @@
 //
 // **Two cells are the ones that say the cure is not "suppress the callee's hook".**
 //
-// `c4` chooses the FIELD arm, so the binding views `s.h` and the caller gets a COPY of a
+// `c4` chooses the FIELD arm, so the binding holds `s.h`'s value and the caller gets a COPY of a
 // member.  `s` is a container the frame KEEPS, its release is its own, and the callee's hook
-// there is correct — it is not a holder and must not be suppressed.  Its trace carries a `d7`
+// there is correct — it is not a holder and must not be suppressed.  Its trace carries a `d5`
 // in the callee that every other failing cell does not.
 //
 // `c7` takes a SECOND exit that returns something else.  The temps then hold a value nobody
 // took, and their hook is the only release it gets.  So the suppression is PER EXIT, not a
 // hand-off recorded once — which is what `arm_dropped` already is, and why the fix reads the
 // holders at the return instead of marking them when they are made.
+//
+// Each callee writes `b` BEFORE the bind (`b.id = 7`): under the copy rule (`@FR-B-Copy`) a
+// write through `x` after `x: H = s.h ?? b` makes the bind copy the member `s.h`, whose drop
+// hook forbids the copy (`copy-of-droppable`), and `&` cannot spell a `??` chain.
 //
 // Every cell's trace is exact and hand-computed, mints included, because a lost release and a
 // doubled one produce traces of the same LENGTH in different places: `m2,d7,G7,d7` against
@@ -73,11 +77,11 @@ fn ok(nm: text, got: text, want: text) {
 
 // The callees.  `f_lift` and friends decline the per-arm write-out — an arm that VIEWS makes
 // `ncc_arms_are_all_owned` false — so the binding borrows its arms' temps.
-fn f_lift() -> H { s = SN { h: null }; b = mk(2); x: H = s.h ?? b; x.id = 7; return x; }
-fn f_arm(k: integer) -> H { s = SN { h: null }; b = mk(2); x: H = if k > 0 { s.h ?? b } else { mk(3) }; x.id = 7; return x; }
-fn f_field() -> H { s = SN { h: mk(5) }; b = mk(2); x: H = s.h ?? b; x.id = 7; return x; }
-fn f_member() -> W { s = SW { w: null }; b = wmk(2); x: W = s.w ?? b; x.h.id = 7; return x; }
-fn f_two(k: integer) -> H { s = SN { h: null }; b = mk(2); x: H = s.h ?? b; x.id = 7; if k > 5 { return mk(9); } return x; }
+fn f_lift() -> H { s = SN { h: null }; b = mk(2); b.id = 7; x: H = s.h ?? b; return x; }
+fn f_arm(k: integer) -> H { s = SN { h: null }; b = mk(2); b.id = 7; x: H = if k > 0 { s.h ?? b } else { mk(3) }; return x; }
+fn f_field() -> H { s = SN { h: mk(5) }; b = mk(2); b.id = 7; x: H = s.h ?? b; return x; }
+fn f_member() -> W { s = SW { w: null }; b = wmk(2); b.h.id = 7; x: W = s.w ?? b; return x; }
+fn f_two(k: integer) -> H { s = SN { h: null }; b = mk(2); b.id = 7; x: H = s.h ?? b; if k > 5 { return mk(9); } return x; }
 // Controls: a plain owned local, and a branch whose arms are all owned so it writes out per arm.
 fn k_local() -> H { b = mk(2); b.id = 7; return b; }
 fn k_sunk(k: integer) -> H { b = mk(2); x: H = if k > 0 { b } else { mk(3) }; x.id = 7; return x; }
@@ -89,11 +93,12 @@ fn c1() { y = f_lift(); note("G{y.id}"); }
 fn c2() { y = f_arm(1); note("G{y.id}"); }
 
 // 3 — the CALL arm taken, whose owner is a parser-made `join-arm-owner` `__ref_N` the binding's
-//     dep list never names.  `b` is untouched on this path and keeps its own release (`d2`).
+//     dep list never names.  `b` (7) is not taken on this path and keeps its own release (`d7`);
+//     the mint (3) is handed out.
 fn c3() { y = f_arm(0); note("G{y.id}"); }
 
-// 4 — the FIELD arm chosen: the binding VIEWS `s.h`, the caller gets a copy of a member, and
-//     `s` keeps its own release.  The callee's `d7` here is `s.h`'s and is CORRECT — the cell
+// 4 — the FIELD arm chosen: the binding holds `s.h`'s value, the caller gets a copy of a member,
+//     and `s` keeps its own release.  The callee's `d5` here is `s.h`'s and is CORRECT — the cell
 //     that says a holder is not simply "whatever the callee would have released".
 fn c4() { y = f_field(); note("G{y.id}"); }
 
@@ -123,9 +128,9 @@ fn main() {
   c2();
   ok("c2 lift in an if arm      ", drain(), "m2,G7,d7");
   c3();
-  ok("c3 the call arm's owner   ", drain(), "m2,m3,d2,G7,d7");
+  ok("c3 the call arm's owner   ", drain(), "m2,m3,d7,G3,d3");
   c4();
-  ok("c4 the field arm, s keeps ", drain(), "m5,m2,d2,d7,G7,d7");
+  ok("c4 the field arm, s keeps ", drain(), "m5,m2,d7,d5,G5,d5");
   c5();
   ok("c5 through a cascade      ", drain(), "m2,G7,d7");
   c6();

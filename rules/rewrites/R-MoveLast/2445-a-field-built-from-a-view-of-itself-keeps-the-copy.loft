@@ -4,17 +4,22 @@
 // A FIELD BUILT FROM A VIEW OF ITSELF KEEPS THE COPY (`@FR-R-MoveLast`, the build-into clause,
 // loft#2445).  `a.f = y` may build `y` in `a.f` — the field cleared where `y`'s build begins —
 // only where nothing in that build names `a.f`'s container.  A local bound to the field (`l =
-// bl.v`) is that container under another name: walking it after the moved clear read an empty
-// vector, and the field kept only what was appended after the walk — `[9]` for `[10,20,30,9]`,
-// silently, on both backends.
+// bl.v`) holds the field's value at the bind (`@FR-B-Copy`), and since nothing writes it before
+// the build the compiler keeps it a view — that container under another name: walking it after
+// the moved clear read an empty vector, and the field kept only what was appended after the
+// walk — `[9]` for `[10,20,30,9]`, silently, on both backends.  `bl` is a `&` link to `rs[0]`
+// so the build lands in `rs[0]`; a plain bind would hold a copy, and `rs[0]` would keep
+// `[1,2,3,4]`.
 //
 // Answers hand-computed from `v = [1, 2, 3, 4]`: a comprehension over `l[0..3]` times ten, then
 // `9`, gives `[10,20,30,9]`; a `for` loop copying `l`, then `9`, gives `[1,2,3,4,9]`; texts
 // upper-cased with "?" then "z" give `["A?","B?","C?","z"]`.
 //
 // Axes it MOVES: how the source is built (comprehension, `for` loop); the element type
-//   (integer, text); how `bl` is a view (a vector element, a match capture); a view of the
-//   view; a source that reads no view (the rewrite still builds it in place).
+//   (integer, text); how `bl` names the record (a `&` link to a vector element; a copy bound
+//   from a match arm, where `&` cannot be spelled — its build lands in the copy, and `e` keeps
+//   `[1,2,3,4]`); a view of the view; a source that reads no view (the rewrite still builds it
+//   in place).
 // Held FIXED: one vector field, the view bound right before the build.
 //
 // @falsified-at: 309999235 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0,
@@ -29,7 +34,7 @@ enum E { EB { rs: vector<R> }, EN }
 
 fn comprehension() {
   rs = [R { v: [1, 2, 3, 4] }];
-  bl = rs[0];
+  bl = &rs[0];
   l = bl.v;
   ops = [for x in l[0..3] { x * 10 }];
   ops += [9];
@@ -39,7 +44,7 @@ fn comprehension() {
 
 fn loop_copy() {
   rs = [R { v: [1, 2, 3, 4] }];
-  bl = rs[0];
+  bl = &rs[0];
   l = bl.v;
   ops: vector<integer> = [];
   for x in l {
@@ -52,7 +57,7 @@ fn loop_copy() {
 
 fn texts() {
   rs = [Rt { v: ["a", "b", "c"] }];
-  bl = rs[0];
+  bl = &rs[0];
   l = bl.v;
   ops = [for x in l { x.to_uppercase() + "?" }];
   ops += ["z"];
@@ -62,7 +67,7 @@ fn texts() {
 
 fn view_of_view() {
   rs = [R { v: [1, 2, 3, 4] }];
-  bl = rs[0];
+  bl = &rs[0];
   l = bl.v;
   m = l;
   ops = [for x in m[0..3] { x * 10 }];
@@ -73,18 +78,20 @@ fn view_of_view() {
 
 fn capture() {
   e = EB { rs: [R { v: [1, 2, 3, 4] }] };
+  // A bind from a match arm copies (`@FR-B-Copy`); `&` cannot be spelled in an arm, so the
+  // build is read back from `bl` itself and `e` keeps what it held.
   bl = match e { EB { rs } => rs[0], _ => R { v: [] } };
   l = bl.v;
   ops = [for x in l[0..3] { x * 10 }];
   ops += [9];
   bl.v = ops;
   got = match e { EB { rs } => "{rs[0].v}", _ => "" };
-  assert(got == "[10,20,30,9]", "capture: {got}");
+  assert("{bl.v}" == "[10,20,30,9]" && got == "[1,2,3,4]", "capture: {bl.v} {got}");
 }
 
 fn no_view() {
   rs = [R { v: [1, 2, 3, 4] }];
-  bl = rs[0];
+  bl = &rs[0];
   ops = [for x in 0..3 { x + 7 }];
   bl.v = ops;
   assert("{rs[0].v}" == "[7,8,9]", "no view: {rs[0].v}");

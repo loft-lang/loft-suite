@@ -1,13 +1,15 @@
 // Copyright (c) 2026 Jurjen Stellingwerff
 // SPDX-License-Identifier: LGPL-3.0-or-later
 // @catches: LOFT_NO_OWNER_WITNESS — the switch emits the pre-witness form, whose release of a local that both owns and views is what this program checks.
+// @catches: LOFT_NO_UNCOPIED_BIND_WITNESS — a local the copy rule copies and then rebinds to a stored reference read is left unwitnessed: it frees the record it borrows (`test_alternating_copies_and_views` reads null for 1224 after a use after free on the interpreter; native frees a store twice).
 //
 // A heap-record local whose assignments MIX ownership — one hands it a store of its own,
 // another a view — releases its stores through an OWNER WITNESS (loft#1336,
 // `formal/ownership.md` @FR-O-Witness).
 //
 // The filed shape was the walker: `cur: Node? = a; while cur != null { cur = cur.next }`.
-// `(B-Copy)` gives `cur` a store of its own at the bind; `(B-View)` makes the rebind a view.
+// `(B-Copy)` gives `cur` a store of its own at the bind; `(B-View)` keeps the rebind a view,
+// the optimisation of a plain bind nothing written observes (`@FR-B-Copy`).
 // A binding carries ONE dep list, flow-insensitively, recording whichever assignment parsed
 // LAST — so `cur` read as a borrow for the whole frame and the copy was released by nobody
 // (both backends), while the inverse order read as an owner and a later copy-bind was
@@ -30,6 +32,9 @@
 //   HOLDS: leak, panic, free-refusal, expectations are equal on both trees. Falsify prints
 //   only the channels that MOVE and requires HERE to be clean, so each of those is clean on
 //   both. The native side was not scored in this sweep.
+// @falsified-at: tuxedo-loft2 with `LOFT_NO_UNCOPIED_BIND_WITNESS=1` — both backends:
+//   `test_alternating_copies_and_views` fails (interpreter: a use after free, then null for
+//   1224); the store checker reads CAUGHT.
 
 struct Node { value: integer, next: reference<Node>? }
 struct Leaf { v: integer }
@@ -122,14 +127,20 @@ fn test_a_call_minted_local_frees_what_a_view_displaces() {
 }
 
 // A plain NESTED field, no `reference` anywhere: the reference field is not the axis either.
-fn test_a_nested_field_view_displaces_the_copy() {
+// The rebind is a plain bind, which COPIES `t.l` (`@FR-B-Copy`): the write stays in `x`,
+// 8 * 100 + 5 * 10 + 3 = 853.  A local cannot be both a copy and a `&` link (the `&` is its
+// type for its whole life, `(B-Ref-Intro)`), so the link is a second local: 8 * 10 + 3 = 83.
+fn test_a_nested_field_rebind_displaces_the_copy() {
   l0 = Leaf { v: 3 };
   t = Tree { l: Leaf { v: 5 }, w: 1 };
   x: Leaf? = l0;
   x = t.l;
   x.v = 8;
   got = x.v * 100 + t.l.v * 10 + l0.v;
-  assert(got == 883, "x views t.l (write reaches it), l0 untouched: got {got}, want 883");
+  assert(got == 853, "x copies t.l (write stays in x), l0 untouched: got {got}, want 853");
+  y = &t.l;
+  y.v = 8;
+  assert(t.l.v * 10 + l0.v == 83, "a link of t.l writes through: got {t.l.v * 10 + l0.v}, want 83");
 }
 
 // The DENSE twin, self-read through a non-null reference field.  It answered right before

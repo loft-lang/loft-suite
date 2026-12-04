@@ -1,0 +1,183 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @catches: LOFT_NO_MATERIALISED_CAPTURE_WITNESS — the captured local keeps the capture's per-binding veto, so the store a rebind displaces leaks on both backends, and a record kept across loop passes frees the store the frame's exit releases too (`kept`).
+// @catches: LOFT_NO_CAPTURED_ELEMENT_COPY — the bind stays the view: the write through `x` reaches the caller's record on both backends (`after` reads 909, `base` 9).
+//
+// A PROJECTION BOUND INTO A CAPTURED LOCAL IS A COPY, AND THE FRAME RELEASES EACH STORE ONCE
+// (`@FR-B-Copy`, `@FR-L-CapHeap`, `@FR-O-Witness`).  `x = base.inner` gives `x` the value of the
+// member at the bind (`(B-Copy)`), so a write through `x` never reaches `base`, whether a closure
+// captures `x` or not.  A closure shares the store `x` names AT ITS BUILD (`(L-CapHeap)`): the copy,
+// when built after the bind, the store an earlier bind gave, when built before.  Every store the
+// local takes — `mk(…)`'s and the copy's — is released once, by the frame's owner witness or by
+// the record that keeps it.
+//
+// Values by hand: `base.inner.v` is 40 and stays 40; `mk(n)` holds n; each closure answers `x.v`.
+//   after    x = mk(1); x = base.inner; build; x.v = 9         -> 40*100 + 9 = 4009
+//   before   the same, x.v = 9 before the build                -> 4009
+//   uncalled the closure never called                          -> 40
+//   frame    the projection off a record the frame made        -> 4009
+//   early    built over mk(1), then x = base.inner; x.v = 9    -> 40*100 + 1 = 4001
+//   leaves   the closure returned after the write              -> 9, base 40
+//   twice    x = base.inner; x = base.other; build; x.v = 9    -> 4009, other stays 50
+//   loop     mk(i) then the projection in each pass            -> "9 9 "
+//   outer    x declared before the loop, x.v = 9 + i           -> "9 10 "
+//   kept     each pass's record kept in g past the loop        -> "9 10 10"
+//   cond     the build on the first pass only                  -> "9 0 "
+//
+// Axes this file MOVES: where the closure is built against the rebind (after, before, not
+// called, never built on a pass); what the projection is off (a parameter, a frame record);
+// how many binds precede the build (a mint, a projection); whether the record leaves the frame
+// or outlives the pass that built it; the loop the local is declared in.
+// Axes it HOLDS FIXED: one captured local per closure; a one-field element record.
+//
+// @falsified-at: b9f7813486 with each cure's switch — `LOFT_NO_MATERIALISED_CAPTURE_WITNESS=1`:
+//   `kept` frees a store twice on both backends (the store checker: `store-double-end`,
+//   own_sweep CAUGHT); `LOFT_NO_CAPTURED_ELEMENT_COPY=1`: `after` reads 909 on both backends
+//   (a value, which the asserts catch and the store checker is not asked).
+//   CHANNEL: the asserts, then the leak gate.
+//   ARMED: `LOFT_STRICT_STORES=1`.
+//   HOLDS: every assert and the leak gate on both backends.
+
+struct In { v: integer }
+struct Box { inner: In, other: In }
+
+fn mk(v: integer) -> In { In { v: v } }
+fn bx() -> Box { Box { inner: In { v: 40 }, other: In { v: 50 } } }
+
+fn after(base: Box) -> integer {
+  x = mk(1);
+  q = x.v;
+  x = base.inner;
+  f = fn() -> integer { x.v };
+  x.v = 9;
+  base.inner.v * 100 + f() + q * 0
+}
+
+fn before(base: Box) -> integer {
+  x = mk(1);
+  q = x.v;
+  x = base.inner;
+  x.v = 9;
+  f = fn() -> integer { x.v };
+  base.inner.v * 100 + f() + q * 0
+}
+
+fn uncalled(base: Box) -> integer {
+  x = mk(1);
+  q = x.v;
+  x = base.inner;
+  f = fn() -> integer { x.v };
+  x.v = 9;
+  base.inner.v + q * 0
+}
+
+fn frame() -> integer {
+  b = bx();
+  x = mk(1);
+  q = x.v;
+  x = b.inner;
+  f = fn() -> integer { x.v };
+  x.v = 9;
+  b.inner.v * 100 + f() + q * 0
+}
+
+fn early(base: Box) -> integer {
+  x = mk(1);
+  f = fn() -> integer { x.v };
+  x = base.inner;
+  x.v = 9;
+  base.inner.v * 100 + f()
+}
+
+fn leaves(base: Box) -> fn() -> integer {
+  x = mk(1);
+  q = x.v;
+  x = base.inner;
+  f = fn() -> integer { x.v + q * 0 };
+  x.v = 9;
+  f
+}
+
+fn twice(base: Box) -> integer {
+  x = base.inner;
+  x = base.other;
+  f = fn() -> integer { x.v };
+  x.v = 9;
+  base.inner.v * 100 + f()
+}
+
+fn in_loop(base: Box) -> text {
+  s = "";
+  for i in 0..2 {
+    x = mk(i);
+    x = base.inner;
+    f = fn() -> integer { x.v };
+    x.v = 9;
+    s += "{f()} ";
+  }
+  s
+}
+
+fn outer(base: Box) -> text {
+  x = mk(0);
+  s = "";
+  for i in 0..2 {
+    x = base.inner;
+    f = fn() -> integer { x.v };
+    x.v = 9 + i;
+    s += "{f()} ";
+  }
+  s
+}
+
+fn kept(base: Box) -> text {
+  x = mk(0);
+  g = fn() -> integer { x.v };
+  s = "";
+  for i in 0..2 {
+    x = base.inner;
+    f = fn() -> integer { x.v };
+    x.v = 9 + i;
+    g = f;
+    s += "{f()} ";
+  }
+  "{s}{g()}"
+}
+
+fn cond(base: Box) -> text {
+  s = "";
+  for i in 0..2 {
+    x = mk(i);
+    x = base.inner;
+    x.v = 9;
+    if i == 0 {
+      f = fn() -> integer { x.v };
+      s += "{f()} ";
+    } else {
+      s += "0 ";
+    }
+  }
+  s
+}
+
+fn main() {
+  b = bx();
+  // Two rounds: a store released twice, or released while a record still reads it, shows on
+  // the second round's allocations under `LOFT_STRICT_STORES=1`.
+  for _round in 0..2 {
+    assert(after(b) == 4009, "after {after(b)}");
+    assert(before(b) == 4009, "before {before(b)}");
+    assert(uncalled(b) == 40, "uncalled {uncalled(b)}");
+    assert(frame() == 4009, "frame {frame()}");
+    assert(early(b) == 4001, "early {early(b)}");
+    g = leaves(b);
+    j = mk(99);
+    assert(g() == 9 && j.v == 99, "leaves {g()} {j.v}");
+    assert(twice(b) == 4009, "twice {twice(b)}");
+    assert(in_loop(b) == "9 9 ", "loop {in_loop(b)}");
+    assert(outer(b) == "9 10 ", "outer {outer(b)}");
+    assert(kept(b) == "9 10 10", "kept {kept(b)}");
+    assert(cond(b) == "9 0 ", "cond {cond(b)}");
+    assert(b.inner.v == 40 && b.other.v == 50, "base {b.inner.v} {b.other.v}");
+  }
+}

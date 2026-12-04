@@ -1,0 +1,106 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @catches: LOFT_NO_CLOSURE_WRITE_THROUGH — the walk reads the frame's body only, so a bind its closure writes stays a view and the closure's write reaches `base` on both backends (`direct` writes `base.inner.v` to 9; `callee`, the next case, reads 909).
+//
+// A CLOSURE THAT WRITES ITS CAPTURE WRITES THE COPY ITS BIND MADE (`@FR-B-Copy`,
+// `@FR-L-CapWrite`, `@FR-L-CapHeap`).  `x = base.inner` gives `x` the member's value at the bind
+// (`(B-Copy)`); a closure capturing `x` shares the store `x` names (`(L-CapHeap)`), which is that
+// copy, so the closure's write lands in it and never in `base`, however the write is spelled:
+// directly, through a callee that writes its parameter, or through a lambda nested in the
+// closure.  The frame reads the copy the closure wrote.
+//
+// Values by hand: `base.inner.v` is 40 and stays 40; each closure sets `x.v` and answers it.
+//   direct   fn() { x.v = 9; x.v }                       -> 40*100 + 9 = 4009
+//   callee   fn() { poke(x); x.v }, poke sets 9          -> 4009
+//   nested   fn() { g = fn() { x.v = 9; }; g(); x.v }    -> 4009
+//   mixed    x = mk(1) first, then the projection        -> 4009
+//   shared   the frame reads x.v after the call          -> "4009 9"
+//   uncalled the writing closure never called            -> 40
+//   passes   a writing closure built each pass (9 + i)   -> "9 10 "
+//
+// Axes this file MOVES: how the closure writes its capture (directly, a callee, a nested
+// lambda); whether the local held a store of its own first; whether the frame reads the local
+// after the call; whether the closure is called; a closure built per loop pass.
+// Axes it HOLDS FIXED: one captured local per closure; the closure called in the frame that
+// built it; a one-field element record.
+//
+// @falsified-at: 7f6f529cdb with `LOFT_NO_CLOSURE_WRITE_THROUGH=1` — on both backends `direct`
+//   still answers 4009 (it reads `base` before the call) and leaves `base.inner.v` 9, so
+//   `callee` reads 909, the first assert to fail; run alone, every called case writes `base`.
+//   CHANNEL: the asserts.
+//   ARMED: `LOFT_STRICT_STORES=1`.
+//   HOLDS: every assert and the leak gate on both backends.
+
+struct In { v: integer }
+struct Box { inner: In, id: integer }
+
+fn mk(v: integer) -> In { In { v: v } }
+fn bx() -> Box { Box { inner: In { v: 40 }, id: 1 } }
+fn poke(p: In) { p.v = 9; }
+
+fn direct(base: Box) -> integer {
+  x = base.inner;
+  f = fn() -> integer { x.v = 9; x.v };
+  base.inner.v * 100 + f()
+}
+
+fn callee(base: Box) -> integer {
+  x = base.inner;
+  f = fn() -> integer { poke(x); x.v };
+  base.inner.v * 100 + f()
+}
+
+fn nested(base: Box) -> integer {
+  x = base.inner;
+  f = fn() -> integer { g = fn() { x.v = 9; }; g(); x.v };
+  base.inner.v * 100 + f()
+}
+
+fn mixed(base: Box) -> integer {
+  x = mk(1);
+  q = x.v;
+  x = base.inner;
+  f = fn() -> integer { x.v = 9; x.v };
+  base.inner.v * 100 + f() + q * 0
+}
+
+fn shared(base: Box) -> text {
+  x = base.inner;
+  f = fn() -> integer { x.v = 9; x.v };
+  r = base.inner.v * 100 + f();
+  "{r} {x.v}"
+}
+
+fn uncalled(base: Box) -> integer {
+  x = mk(1);
+  q = x.v;
+  x = base.inner;
+  f = fn() -> integer { x.v = 9; x.v };
+  base.inner.v + q * 0
+}
+
+fn passes(base: Box) -> text {
+  s = "";
+  for i in 0..2 {
+    x = base.inner;
+    f = fn() -> integer { x.v = 9 + i; x.v };
+    s += "{f()} ";
+  }
+  s
+}
+
+fn main() {
+  b = bx();
+  // Two rounds: a store released twice, or released while a record still reads it, shows on
+  // the second round's allocations under `LOFT_STRICT_STORES=1`.
+  for _round in 0..2 {
+    assert(direct(b) == 4009, "direct {direct(b)}");
+    assert(callee(b) == 4009, "callee {callee(b)}");
+    assert(nested(b) == 4009, "nested {nested(b)}");
+    assert(mixed(b) == 4009, "mixed {mixed(b)}");
+    assert(shared(b) == "4009 9", "shared {shared(b)}");
+    assert(uncalled(b) == 40, "uncalled {uncalled(b)}");
+    assert(passes(b) == "9 10 ", "passes {passes(b)}");
+    assert(b.inner.v == 40, "base {b.inner.v}");
+  }
+}

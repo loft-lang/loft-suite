@@ -25,6 +25,10 @@
 // kinds (`hash`, `index`, `trie`, `spatial`), a sibling MEMBER removed, a sibling member GROWN,
 // and an undisturbed two-container branch.  Each has a FIRING twin here, so none of them can
 // read green by never being reached — `LOFT_DEBUG_F8=1` names exactly the positive cells.
+// Under @FR-B-Copy a plain bind copies, so the write-through controls bind with `&` (a link,
+// which keeps aliasing across a disturbance that does not end its place); the two-container
+// branch cannot be spelled `&` (its arms are `??` chains), so cell 8 now pins the copy and the
+// write back that reaches the container.
 //
 // @falsified-at: f4403e62 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 1 assertion failures -> 0
 //   One failure, not four, because `assert` stops the run — cell 1 is simply reached first.
@@ -46,10 +50,10 @@ fn test_a_sorted_removal_is_a_reshape() {
 }
 
 // 2 — CONTROL: a `hash` gives each element its own record, so a removal renumbers nothing and
-// the view must keep aliasing.  If this materialised, the fix would be keyed on the op.
+// the link must keep aliasing.  If this materialised, the fix would be keyed on the op.
 fn test_a_hash_removal_is_not_a_reshape() {
   h: hash<Box[n]> = [Box{n:1,tag:11}, Box{n:2,tag:22}, Box{n:3,tag:33}];
-  c = h[2];
+  c = &h[2];
   h[1] = null;
   c?.tag = 99;
   assert((h[2] ?? Box{n:0,tag:0}).tag == 99,
@@ -59,7 +63,7 @@ fn test_a_hash_removal_is_not_a_reshape() {
 // 3 — CONTROL: an `index` is the other own-record keyed kind.
 fn test_an_index_removal_is_not_a_reshape() {
   i: index<Box[n]> = [Box{n:1,tag:11}, Box{n:2,tag:22}, Box{n:3,tag:33}];
-  c = i[2];
+  c = &i[2];
   i[1] = null;
   c?.tag = 99;
   assert((i[2] ?? Box{n:0,tag:0}).tag == 99,
@@ -70,13 +74,13 @@ fn test_an_index_removal_is_not_a_reshape() {
 // all five, so the kind gate has to answer for every one of them, not just the two above.
 fn test_the_other_keyed_kinds_are_not_reshaped() {
   t: trie<Key[k]> = [Key{k:"a",tag:11}, Key{k:"b",tag:22}, Key{k:"c",tag:33}];
-  ct = t["b"];
+  ct = &t["b"];
   t["a"] = null;
   ct?.tag = 99;
   assert((t["b"] ?? Key{k:"z",tag:0}).tag == 99,
          "trie removal: got {(t["b"] ?? Key{k:"z",tag:0}).tag}, want the write to land");
   sp: spatial<Pt[x,y]> = [Pt{x:1,y:1,tag:11}, Pt{x:2,y:2,tag:22}, Pt{x:3,y:3,tag:33}];
-  cp = sp[2,2];
+  cp = &sp[2,2];
   sp[1,1] = null;
   cp?.tag = 99;
   assert((sp[2,2] ?? Pt{x:0,y:0,tag:0}).tag == 99,
@@ -91,12 +95,12 @@ fn test_a_removal_through_a_field_is_a_disturbance() {
   assert(c?.tag == 22, "field removal: got {c?.tag}, want the 22 its element held");
 }
 
-// 5 — CONTROL: the disturbance is of a SIBLING member.  `va` is untouched, so the view of its
+// 5 — CONTROL: the disturbance is of a SIBLING member.  `va` is untouched, so the link to its
 // element keeps aliasing and the write must reach the container.  This is the cell that says
 // the fix compares PLACES and not variables — the `moros_editor` shape, in miniature.
 fn test_a_removal_from_a_sibling_member_leaves_the_view_alone() {
   p = Pair{va: [Box{n:1,tag:11}, Box{n:2,tag:22}], vb: [Box{n:3,tag:33}, Box{n:4,tag:44}]};
-  c = p.va[0];
+  c = &p.va[0];
   p.vb.remove(0);
   c?.tag = 55;
   assert((p.va[0] ?? Box{n:0,tag:0}).tag == 55,
@@ -104,10 +108,10 @@ fn test_a_removal_from_a_sibling_member_leaves_the_view_alone() {
 }
 
 // 6 — CONTROL: a sibling field GROWING is the same question on the other half, and it is the
-// one that was measured to break a real program.  A view of `va` must survive `vb` growing.
+// one that was measured to break a real program.  A link to `va` must survive `vb` growing.
 fn test_a_growth_of_a_sibling_member_leaves_the_view_alone() {
   p = Pair{va: [Box{n:1,tag:11}, Box{n:2,tag:22}], vb: []};
-  c = p.va[0];
+  c = &p.va[0];
   p.vb += [Box{n:9,tag:99}, Box{n:8,tag:88}, Box{n:7,tag:77}];
   c?.tag = 55;
   assert((p.va[0] ?? Box{n:0,tag:0}).tag == 55,
@@ -129,16 +133,22 @@ fn test_a_branch_over_two_containers_names_both() {
   assert(other == 77, "two containers, w arm: got {other}, want 77");
 }
 
-// 8 — CONTROL: the same two-container branch with NOTHING disturbed keeps aliasing, so a write
-// through the binding still reaches whichever container the taken arm named.
-fn test_an_undisturbed_two_container_branch_still_aliases() {
+// 8 — CONTROL: the same two-container branch with NOTHING disturbed.  The bind copies
+// (@FR-B-Copy), so a write through it stays in the binding; writing it back into the place the
+// taken arm named (`&` cannot spell a `??` arm) is what reaches the container.
+fn test_an_undisturbed_two_container_branch_copies() {
   w: vector<Box> = [Box{n:7,tag:77}];
   v: vector<Box> = [Box{n:1,tag:11}, Box{n:2,tag:22}];
   k = 0;
   c = if k > 0 { w[0] ?? Box{n:0,tag:0} } else { v[1] ?? Box{n:0,tag:0} };
   c.tag = 55;
+  assert(c.tag == 55, "undisturbed branch: the binding took the write, got {c.tag}");
+  assert((v[1] ?? Box{n:0,tag:0}).tag == 22,
+         "undisturbed branch copy: got {(v[1] ?? Box{n:0,tag:0}).tag}, want 22");
+  v[1] = c;
   assert((v[1] ?? Box{n:0,tag:0}).tag == 55,
-         "undisturbed branch: got {(v[1] ?? Box{n:0,tag:0}).tag}, want 55");
+         "undisturbed branch write-back: got {(v[1] ?? Box{n:0,tag:0}).tag}, want 55");
+  assert((w[0] ?? Box{n:0,tag:0}).tag == 77, "the untaken arm's container is untouched");
 }
 
 // 8b — the container is a PARAMETER, and the disturbance RE-RUNS in a loop.  A view rebound
@@ -198,7 +208,7 @@ fn main() {
   test_a_removal_from_a_sibling_member_leaves_the_view_alone();
   test_a_growth_of_a_sibling_member_leaves_the_view_alone();
   test_a_branch_over_two_containers_names_both();
-  test_an_undisturbed_two_container_branch_still_aliases();
+  test_an_undisturbed_two_container_branch_copies();
   test_a_parameter_container_in_a_loop();
   test_a_remove_loop_over_a_group_member_terminates();
   test_the_plain_and_discharged_spellings_agree();

@@ -13,19 +13,17 @@
 // deps-strip route that would otherwise reach it is (correctly) not taken for a branch-valued
 // binding, which leaves nothing to copy: `--interpret` read the NEW container while `--native`
 // answered correctly by its own route, off empty deps.  `(O-NoDiverge)` forbids the split and
-// `(B-View-Base)` settles the value — *a projection is a VIEW at every element type, not only
-// a struct-typed one* — so the arm is copied, by the same buffer-and-refill
+// `(B-Copy)` settles the value — *a bind holds the value its source had at the bind, at every
+// element type* — so the arm is copied, by the same buffer-and-refill
 // (`ArmBind::CopyVector`, `OpReplaceVector` into a `__lift_N`) a whole-vector copy already
 // uses.
 //
-// ⚠ The BOUNDARY between this and its record twin is the interesting part, and cells 7 and 8
-// are it.  For a RECORD tail an undisturbed projection ALIASES — a write through the binding
-// reaches the container — and that must not change.  For a COLLECTION tail it does NOT:
-// `(B-Copy)` makes a whole-value vector bind a copy, so a write through it reaching nothing is
-// the documented answer, in the branch spelling exactly as in the plain one.  An "undisturbed
-// arms must still alias" control is therefore right for a record and INVERTED for a
-// collection, and reading it the record way is how this fix would be mistaken for an
-// over-wide one.  Both spellings of both kinds are pinned below.
+// ⚠ The BOUNDARY between this and its record twin used to be the interesting part, and cells
+// 7 and 8 were it: under the view rule a RECORD tail's undisturbed projection ALIASED while a
+// COLLECTION tail copied.  Under @FR-B-Copy both kinds copy — a plain bind holds its source's
+// value at the bind, and a write through it reaches nothing — in the branch spelling exactly
+// as in the plain one.  `&` cannot be spelled on a branch arm, so the record's write-through
+// is pinned on its plain `&` twin.  Both spellings of both kinds are pinned below.
 //
 // @falsified-at: c22c318f — interpret exit 1 -> 0, one assertion failure -> 0
 //   (`test_a_branch_arm_projecting_a_collection`, reading 50 where 10 is right).  NATIVE reads
@@ -93,13 +91,22 @@ fn test_a_struct_tail() {
   assert(e.a == 1, "struct tail: got {e.a}, want 1");
 }
 
-// CONTROL — an UNDISTURBED record arm still ALIASES: the write reaches the container, and a
-// copy here would be the over-wide version of this fix.
-fn test_an_undisturbed_record_arm_still_aliases() {
+// CONTROL — an UNDISTURBED record arm copies too (@FR-B-Copy): the write stays in the binding.
+fn test_an_undisturbed_record_arm_copies() {
   h = Hold{inner: Pay{a: 1}, t: "h"};
   r = if h.inner.a > 0 { h.inner } else { Pay{a: 0} };
   r.a = 99;
-  assert(h.inner.a == 99, "record arm alias: got {h.inner.a}, want 99");
+  assert(r.a == 99, "record arm copy took the write: got {r.a}, want 99");
+  assert(h.inner.a == 1, "record arm copy: got {h.inner.a}, want 1");
+}
+
+// …and its `&` twin, in the plain spelling (`&` cannot name a branch arm): the write reaches
+// the container.
+fn test_a_record_link_writes_through() {
+  h = Hold{inner: Pay{a: 1}, t: "h"};
+  r = &h.inner;
+  r.a = 99;
+  assert(h.inner.a == 99, "record link: got {h.inner.a}, want 99");
 }
 
 // CONTROL — an undisturbed COLLECTION arm does NOT alias, and that is `(B-Copy)` rather than a
@@ -125,7 +132,8 @@ fn main() {
   test_one_level_off_an_owned_local();
   test_a_scalar_tail();
   test_a_struct_tail();
-  test_an_undisturbed_record_arm_still_aliases();
+  test_an_undisturbed_record_arm_copies();
+  test_a_record_link_writes_through();
   test_an_undisturbed_collection_arm_copies();
   test_the_plain_collection_bind_copies_too();
 }
