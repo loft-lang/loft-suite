@@ -1,0 +1,60 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A PLACE RETURN THROUGH A FUNCTION VALUE NAMES THE CHILD (`@FR-B-RefType-Return`: `f(a)` IS the
+// place it returns, however `f` is reached; `@FR-L-OutOfLine`: an out-of-line field's type stays
+// `Tree?`, only the bytes differ).  `fn rkid(t: Tree) -> &Tree? { t.right }` hands its caller the
+// child's slot, and a call by name takes the step to the record; through a function value
+// (`g = rkid; g(t).key`) the step was missing and the slot was read as the record — `12884901901`
+// for `6`, and a field write landed outside the child.  By name, through a parameter, a lambda,
+// a capturing lambda; two functions of one type whose exits differ (a child and a `vector<Tree?>`
+// element) handed to one parameter; a loop.  Each value is computed by hand.
+//
+// @falsified-at: `LOFT_NO_PLACE_VALUE_TWIN=1`, which hands the function value the callee itself:
+//   interpret and native read the slot as the record ("by name: 12884901895") -> ok.
+// CHANNEL: the asserts.
+// HOLDS: the leak gate and the strict store checks on both backends.
+
+struct Tree { key: integer, left: Tree?, right: Tree? }
+struct Holder { n: integer, vs: vector<Tree?>, m: integer }
+
+fn rkid(t: Tree) -> &Tree? { t.right }
+fn lkid(t: Tree) -> &Tree? { t.left }
+fn first(h: Holder) -> &Tree? { h.vs[0] }
+fn child(h: Holder) -> &Tree? { h.vs[1] }
+fn tkey(t: Tree, pick: fn(Tree) -> &Tree?) -> integer { pick(t).key ?? -1 }
+fn hkey(h: Holder, pick: fn(Holder) -> &Tree?) -> integer { pick(h).key ?? -1 }
+fn hset(h: Holder, pick: fn(Holder) -> &Tree?, v: integer) { pick(h).key = v; }
+
+fn main() {
+  t = Tree { key: 4, left: Tree { key: 2 }, right: Tree { key: 6 } };
+  g = rkid;
+  assert((g(t).key ?? -1) == 6, "by name: {g(t).key ?? -1}");
+  assert(tkey(t, lkid) == 2 && tkey(t, rkid) == 6, "through a parameter: {tkey(t, lkid)}");
+  g(t).key = 60;
+  assert((t.right.key ?? -1) == 60 && t.key == 4 && (t.left.key ?? -1) == 2, "a field write: {t.right.key ?? -1}");
+  g(t) = Tree { key: 7 };
+  assert((t.right.key ?? -1) == 7, "a whole write over a present child: {t.right.key ?? -1}");
+  assert(tkey(t, fn(x: Tree) -> &Tree? { x.left }) == 2, "a lambda");
+  side = 1;
+  c = fn(x: Tree) -> &Tree? { if side == 1 { x.right } else { x.left } };
+  assert((c(t).key ?? -1) == 7 && tkey(t, c) == 7, "a capturing lambda: {c(t).key ?? -1}");
+  u = Tree { key: 1 };
+  assert((g(u).key ?? -1) == -1, "an absent child reads null");
+
+  h = Holder { n: 1, m: 2 };
+  h.vs += [Tree { key: 5 }, Tree { key: 3, right: Tree { key: 9 } }];
+  assert(hkey(h, first) == 5 && hkey(h, child) == 3, "two exits of one type: {hkey(h, first)} {hkey(h, child)}");
+  hset(h, child, 30);
+  hset(h, first, 50);
+  assert((h.vs[1].key ?? -1) == 30 && (h.vs[0].key ?? -1) == 50 && h.n == 1 && h.m == 2, "writes through both");
+
+  s = 0;
+  for i in 0..5 {
+    g(t).key = i;
+    s += tkey(t, rkid);
+  }
+  // 0 + 1 + 2 + 3 + 4
+  assert(s == 10, "in a loop: {s}");
+  println("function value place ok");
+}
