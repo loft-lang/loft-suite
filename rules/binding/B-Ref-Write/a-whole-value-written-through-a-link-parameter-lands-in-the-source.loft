@@ -1,0 +1,61 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @catches: LOFT_NO_LINK_ARG_WRITE_BACK — the callee's whole-value write re-points the link and leaves its source unwritten, on both backends (`field: got 7 2`).
+//
+// A WHOLE VALUE WRITTEN THROUGH A `&` PARAMETER HANDED A LINK LANDS IN THE LINK'S SOURCE
+// (`@FR-B-Ref-Write`, with `@FR-B-Ref-Alias`, `@FR-F-ParamRef`).  `q = &b.t` names the place
+// `b.t`; `put(q)` with `put(c: &S) { c = mk(7) }` writes through `c` into `q`, and writing a
+// link writes its SOURCE: the place takes the new contents and `q` keeps naming it.  An owned
+// local in the same position takes the new value itself, and its source is untouched.
+//
+// Values by hand: `b.t` starts `2 two`; each case answers `q.t q.s b.t.t`, then `y.t` stays 7.
+//   field    q = &b.t; put writes mk(7)                -> "7 m7 7"
+//   literal  put writes S { t: 7, s: "lit" }           -> "7 lit 7"
+//   param    put writes its by-value parameter, a local y -> "7 y 7": a copy, so y.t = 8 after it
+//            changes neither q nor b
+//   cond     the write on one path, over two rounds    -> "7 m7 7"
+//   element  e = &v[1]; put(e)                          -> "7 m7 7 2" (v keeps its length)
+//   nested   outer(c: &S) { put(c); c.t += 1 }          -> "8 8 m7"
+//   owned    q = S { … } (no link); put(q)              -> "7 m7 2"
+//
+// Axes this file MOVES: what the callee writes (a call's result, a literal, its own by-value
+// parameter); whether the write runs on every path; the place linked (a field, an element);
+// one callee or two; a link against an owned local.  Axes it HOLDS FIXED: a record with a
+// text member, so the copy into the place releases and copies a nested store.
+//
+// @falsified-at: tuxedo-loft2 with `LOFT_NO_LINK_ARG_WRITE_BACK=1` — both backends: `field: got
+//   7 m7 2` (the link followed the new record, `b.t` kept 2).
+// CHANNEL: the asserts, then the leak gate.
+// ARMED: `LOFT_STRICT_STORES=1`.
+// HOLDS: every assert and the leak gate on both backends.
+
+struct S { t: integer, s: text }
+struct H { t: S }
+
+fn mk(n: integer) -> S { S { t: n, s: "m{n}" } }
+fn put(c: &S) { c = mk(7); }
+fn put_lit(c: &S) { c = S { t: 7, s: "lit" }; }
+fn put_par(c: &S, d: S) { c = d; }
+fn put_cond(c: &S, k: boolean) { if k { c = mk(7); } }
+fn outer(c: &S) { put(c); c.t += 1; }
+fn hb() -> H { H { t: S { t: 2, s: "two" } } }
+
+fn field() -> text { b = hb(); q = &b.t; put(q); "{q.t} {q.s} {b.t.t}" }
+fn literal() -> text { b = hb(); q = &b.t; put_lit(q); "{q.t} {q.s} {b.t.t}" }
+fn param() -> text { y = S { t: 7, s: "y" }; b = hb(); q = &b.t; put_par(q, y); y.t = 8; "{q.t} {q.s} {b.t.t}" }
+fn cond() -> text { b = hb(); q = &b.t; for r in 0..2 { put_cond(q, r == 1); } "{q.t} {q.s} {b.t.t}" }
+fn element() -> text { v = [S { t: 1, s: "a" }, S { t: 2, s: "b" }]; e = &v[1]; put(e); "{e.t} {v[1].s} {v[1].t} {len(v)}" }
+fn nested() -> text { b = hb(); f = &b.t; outer(f); "{f.t} {b.t.t} {b.t.s}" }
+fn owned() -> text { b = hb(); q = S { t: 2, s: "own" }; put(q); "{q.t} {q.s} {b.t.t}" }
+
+fn main() {
+  for _round in 0..2 {
+    assert(field() == "7 m7 7", "field: got {field()}");
+    assert(literal() == "7 lit 7", "literal: got {literal()}");
+    assert(param() == "7 y 7", "param: got {param()}");
+    assert(cond() == "7 m7 7", "cond: got {cond()}");
+    assert(element() == "7 m7 7 2", "element: got {element()}");
+    assert(nested() == "8 8 m7", "nested: got {nested()}");
+    assert(owned() == "7 m7 2", "owned: got {owned()}");
+  }
+}

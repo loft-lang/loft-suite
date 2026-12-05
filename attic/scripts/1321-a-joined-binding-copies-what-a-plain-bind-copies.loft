@@ -12,9 +12,9 @@
 // BY ARM — every arm tail a plain bind would copy is rewritten into the bound spelling on a
 // temp (`{ __lift_N = a; __lift_N }`, `scopes.rs::lift_join_arm_tails`), and the temp is bound
 // by that plain bind's own lowering: a record copies at the bind, a vector is refilled into a
-// function-scoped buffer.  The join then borrows the temps.  An arm a plain bind would VIEW
-// stays a view: a projection, a `??` hoist of a projection (`vv[0] ?? [0]`, which is
-// `(B-View-Depth)`'s own spelling), a keyed collection.
+// function-scoped buffer.  The join then borrows the temps.  A plain bind copies, a
+// projection included (`@FR-B-Copy`), so a projection arm and its `??` hoist (`vv[0] ?? [0]`)
+// hold the element's value at the bind too; `&` is the link (`e = &vv[1]`).
 //
 // The other side of the same rule closes the backend split on a call arm that returns a
 // view: `it2 = get(bag) ?? d` viewed on the interpreter and copied (and leaked) on `--native`,
@@ -106,16 +106,20 @@ fn test_an_element_binding_arm_copies_like_its_plain_bind() {
   assert(d.v == 7, "the default arm aliased its variable: got {d.v}");
 }
 
-fn test_a_projection_arm_stays_a_view() {
-  // `(B-View-Depth)` — an index read is a view whatever the element type, and its `??`
-  // spelling hoists the read into a temp the join hands back.  Neither arm copies.
+fn test_a_projection_arm_copies_and_a_link_views() {
+  // @FR-B-Copy — a plain bind copies, a projection included: an index read and its `??`
+  // spelling hold the element's value at the bind, and a later write to `vv` is not seen.
   vv: vector<vector<integer>> = [[41, 42], [43, 44]];
   c = vv[0] ?? [0];
   vv[0][1] = 99;
-  assert(c[1] == 99, "a hoisted index read stopped being a view: got {c[1]}");
+  assert(c[1] == 42, "a hoisted index read saw a later write: got {c[1]}");
   e = vv[1];
   vv[1][1] = 77;
-  assert(e[1] == 77, "a plain index read stopped being a view: got {e[1]}");
+  assert(e[1] == 44, "a plain index read saw a later write: got {e[1]}");
+  // `&` is the link: the write through `vv` reaches it (vv[1] is [43, 77] here).
+  l = &vv[1];
+  vv[1][1] = 88;
+  assert(l[1] == 88, "a link stopped seeing the place: got {l[1]}");
 }
 
 fn test_an_accessor_view_arm_copies_on_both_backends() {
@@ -179,7 +183,7 @@ fn main() {
   test_a_nullable_discharge_copies();
   test_a_parameter_arm_copies_like_its_plain_bind();
   test_an_element_binding_arm_copies_like_its_plain_bind();
-  test_a_projection_arm_stays_a_view();
+  test_a_projection_arm_copies_and_a_link_views();
   test_an_accessor_view_arm_copies_on_both_backends();
   test_a_closure_view_arm_copies_on_both_backends();
   test_a_null_nullable_subject_binds_the_default_by_copy();

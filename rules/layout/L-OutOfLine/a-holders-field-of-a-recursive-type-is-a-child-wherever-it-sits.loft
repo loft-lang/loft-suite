@@ -1,0 +1,71 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A HOLDER'S FIELD OF A RECURSIVE TYPE IS A CHILD WHEREVER IT SITS (`@FR-L-OutOfLine`: a nullable
+// field whose record lies on a size cycle is out of line, in a holder that is on none;
+// `@FR-B-Ref-Uniform`: a link is written as its source is, a nullable slot included).
+// `h.u: Tree?` in a `Holder` was a tagged in-line record, and every place that named it — a local
+// link, a place return `-> &Tree?`, a link of that return — held the payload's address, which
+// has no tag to set or clear: filling an absent `h.u` through it, or writing `null`, was lost,
+// and a whole write through the link was lost even over a present one.  `h.u` is now a child
+// record, as `t.right` inside a `Tree` is, and each place is its slot.  A recursive enum field
+// the same; the copy, equality and rendering of a holder, a holder in a vector, and a loop.
+// Each value is computed by hand.
+//
+// @falsified-at: `LOFT_NO_HOLDER_OUT_OF_LINE=1`, which keeps `h.u` a tagged in-line record:
+//   interpret and native answer `-1` for the fill through the place return -> ok.
+// CHANNEL: the asserts.
+// HOLDS: the leak gate and the strict store checks on both backends.
+
+struct Tree { key: integer, left: Tree?, right: Tree? }
+enum Expr { Num { v: integer }, Add { l: Expr, r: Expr } }
+struct Holder { n: integer, u: Tree?, e: Expr?, m: integer }
+
+fn pl(h: Holder) -> &Tree? { h.u }
+fn total(t: Tree?) -> integer { if t == null { 0 } else { t.key + total(t.left) + total(t.right) } }
+fn ev(x: Expr) -> integer { match x { Num { v } => v, Add { l, r } => ev(l) + ev(r) } }
+
+fn main() {
+  h = Holder { n: 1, m: 2 };
+  pl(h) = Tree { key: 7 };
+  assert((h.u.key ?? -1) == 7 && h.n == 1 && h.m == 2, "a fill through a place return: {h.u.key ?? -1}");
+  pl(h) = null;
+  assert(h.u == null && h.m == 2, "null through a place return");
+  r = &h.u;
+  r = Tree { key: 5, right: Tree { key: 6 } };
+  assert(total(h.u) == 11, "a fill through a link: {total(h.u)}");
+  r = Tree { key: 8 };
+  assert(total(h.u) == 8, "a whole write through a link over a present one: {total(h.u)}");
+  r = null;
+  assert(h.u == null, "null through a link");
+  q = &pl(h);
+  q = Tree { key: 9 };
+  assert((h.u.key ?? -1) == 9, "a fill through a link of a place return: {h.u.key ?? -1}");
+  pl(h).key = 90;
+  pl(h).left = Tree { key: 1 };
+  assert(total(h.u) == 91 && h.n == 1 && h.m == 2, "a field write through the place: {total(h.u)}");
+
+  h.e = Add { l: Num { v: 2 }, r: Num { v: 3 } };
+  assert(ev(h.e ?? Num { v: 0 }) == 5, "a recursive enum field: {ev(h.e ?? Num { v: 0 })}");
+
+  c = h;
+  c.u.key = 1;
+  assert(total(h.u) == 91 && total(c.u) == 2, "a bind is a deep copy (B-Copy): {total(h.u)} {total(c.u)}");
+  d = h;
+  assert(d == h && !(c == h), "equality follows the child");
+  assert("{h.n} {h.u.key ?? -1} {h.m}" == "1 90 2", "rendering: {h.u.key ?? -1}");
+
+  v: vector<Holder> = [];
+  for i in 0..5 {
+    v += [Holder { n: i, u: Tree { key: i * 10, left: Tree { key: i } }, m: 0 }];
+  }
+  s = 0;
+  for x in v { s += total(x.u); }
+  // (0 + 10 + 20 + 30 + 40) + (0 + 1 + 2 + 3 + 4)
+  assert(s == 110, "holders in a vector: {s}");
+  v[2].u = null;
+  t = 0;
+  for x in v { t += total(x.u); }
+  assert(t == 88, "an element's child set to null: {t}");
+  println("holder child ok");
+}

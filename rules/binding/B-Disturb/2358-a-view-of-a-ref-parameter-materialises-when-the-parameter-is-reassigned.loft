@@ -14,7 +14,8 @@
 // statement, the same statement, a later turn of a loop), the container's spelling (the `&`
 // parameter, and the local twin that always worked), with growth and removal one frame down
 // beside them.  Controls: the view dead before the reassignment, and a callee that only writes
-// a field (`(B-Disturb)`: overwriting a place is not disturbing it — the write reaches the view).
+// a field (`@FR-B-Copy`: a plain bind holds the value at the bind, so the callee's write does
+// not reach `k`; its `&` twin `c_link` links, and the write reaches it).
 // The "may reassign" cell answers as the LOCAL twin always has: the materialise is static, so
 // the view holds the value at the bind and the callee's field write does not reach it.
 //
@@ -27,7 +28,7 @@
 //   HOLDS: the leak check and the panic channel are clean on BOTH trees, on the
 //   interpreter and the C (measured on main 0e95172cd unarmed, 2026-11-02); only the
 //   exit moves.
-// @catches: LOFT_NO_CALLEE_DISTURB — the switch stops a callee's growth or removal ending a view of a `&` parameter, which the final assertion checks.
+// @catches: LOFT_NO_CALLEE_DISTURB+LOFT_NO_COPY_RULE — the switch stops a callee's growth or removal ending a view of a `&` parameter, which the final assertion checks.  The copy rule copies the same bind on its own (`@FR-B-Copy`), so the defect returns only with both off.
 
 struct In { k: integer }
 struct W { inr: In }
@@ -60,6 +61,7 @@ fn l_maybe() -> integer { s = mk(); k = s.w.inr; r = poke(s); r * 100 + k.k }
 // Controls.
 fn c_dead(s: &S) -> integer { xs = s.nodes[0].xs; a = xs[0] * 10 + xs[1]; r = reset(s); r + a }
 fn c_write(s: S) -> integer { k = s.w.inr; r = set_k(s); r * 100 + k.k }
+fn c_link(s: S) -> integer { k = &s.w.inr; r = set_k(s); r * 100 + k.k }
 
 fn main() {
   s1 = mk(); a = p_field(s1);
@@ -75,10 +77,13 @@ fn main() {
   k = l_maybe();
   s10 = mk(); l = c_dead(s10);
   s11 = mk(); m = c_write(s11);
+  s12 = mk(); n = c_link(s12);
   t = S { nodes: [N { xs: [70, 80] }], w: W { inr: In { k: 1 } } };
-  r = "{a} {b} {c} {d} {e} {f} {g} {h} {i} {j} {k} {l} {m}";
+  r = "{a} {b} {c} {d} {e} {f} {g} {h} {i} {j} {k} {l} {m} {n}";
   // reset leaves 1 node (100); poke writes k = 5 and does not reassign; grow 22 nodes; rm 1.
-  assert(r == "112 112 107 112 202 107 112 2212 112 112 107 112 106", r);
+  // c_write: the copy k holds 7 at the bind, set_k's k = 6 does not reach it: 1*100 + 7 = 107.
+  // c_link: the link k reads the place set_k wrote: 1*100 + 6 = 106.
+  assert(r == "112 112 107 112 202 107 112 2212 112 112 107 112 107 106", r);
   assert("{s1.nodes[0].xs}" == "[9]" && s6.w.inr.k == 5 && "{s7.nodes[0].xs}" == "[9]", "callers");
-  assert(len(t.nodes) == 1 && s11.w.inr.k == 6, "churn");
+  assert(len(t.nodes) == 1 && s11.w.inr.k == 6 && s12.w.inr.k == 6, "churn");
 }

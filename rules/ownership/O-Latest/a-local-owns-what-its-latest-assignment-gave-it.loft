@@ -4,9 +4,13 @@
 // `@FR-O-Latest` crossed with `@FR-O-Oracle`: ownership is a property of a binding's LATEST
 // assignment at the loop depth it was taken, the oracle answering own-or-borrow for each value
 // from the IR — a mint owns, a projection borrows its base.  A local assigned alternately a fresh
-// record and a view of a field, round by round, frees only what it owned when it moves on, reads
-// each round's value, and after the loop is the view its last assignment made: a write through it
-// reaches the field.  Assigned last from a mint instead, it is its own.
+// record and a projection of a field, round by round, frees only what it owned when it moves on,
+// reads each round's value, and after the loop holds what its last assignment made.  A plain
+// bind of the projection COPIES (`@FR-B-Copy`), so a write through the local after the loop
+// stays in it and the field keeps its 6; read only, the projection is kept a view of the field
+// (the optimisation of `(B-View)`), and the store it borrows is freed once, by `hh`.  Assigned
+// last from a mint instead, it is its own.  `&` is not spelled here: `x = &hh.p` would make
+// `x = mk(..)` a whole-value write INTO `hh.p` (`(B-Ref-Write)`), a different program.
 //
 // CHANNEL: the assertions, strict stores and the leak gate.
 // @ARMED: LOFT_STRICT_STORES=1
@@ -18,7 +22,7 @@ struct H { p: P }
 
 fn mk(n: integer) -> P { P { n: n, t: "m{n}", xs: [n] } }
 
-fn test_the_last_assignment_a_view() {
+fn test_the_last_assignment_a_projection() {
   hh = H { p: mk(6) };
   x = hh.p;
   s = "";
@@ -27,7 +31,20 @@ fn test_the_last_assignment_a_view() {
     s += "{x.n}{x.t},";
   }
   x.n = 77;
-  assert(s == "0m0,6m6,20m20,6m6," && hh.p.n == 77, "{s} {hh.p.n}");
+  assert(s == "0m0,6m6,20m20,6m6," && x.n == 77 && hh.p.n == 6, "{s} {x.n} {hh.p.n}");
+}
+
+// The same loop with the local only READ after it: the last projection stays a view of the
+// field, so `hh` frees the store once and `x` frees nothing.  6 + 6 = 12.
+fn test_the_last_assignment_a_view_read_only() {
+  hh = H { p: mk(6) };
+  x = hh.p;
+  s = "";
+  for i in 0..4 {
+    if i % 2 == 0 { x = mk(i * 10); } else { x = hh.p; }
+    s += "{x.n}{x.t},";
+  }
+  assert(s == "0m0,6m6,20m20,6m6," && x.n + hh.p.n == 12 && x.t == "m6", "{s} {x.n} {hh.p.n}");
 }
 
 fn test_the_last_assignment_a_mint() {

@@ -1,0 +1,231 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// loft#2747, `@FR-L-CapOwn`, `@FR-H-Drop`, @C180 — A CLOSURE THAT OUTLIVES THE OWNER OF A FIELD OR
+// ELEMENT IT CAPTURED TAKES THAT STORE OVER.  `mk(o.inner)`, `mkv(o.items)` and `mk(vs[0])` hand
+// the factory a member of a local, which lives in that local's store: the closure shares it
+// (`(L-CapHeap)`) and, kept past the local's end, takes the local's store over as it does a
+// whole argument's.  It answers the member it was built over, a write through the local
+// before its end is still seen inside, and the drop hooks of the member it holds run once,
+// at the closure's release.  Before, the local's release freed the store the closure read
+// (a use after free), and an element of a loop literal was cleared and refilled under the
+// kept closure (it answered the last pass's element, silently).
+//
+// Expected, hand-computed: a closure over `P { x: a, n: b }` answers `a * 100 + b`; over a
+// vector `v`, `v[0] * 100 + len(v)`.  Kept from the pass with `i == 1`: `102`.
+//
+// @catches: LOFT_NO_CAPTURE_TAKEOVER
+// @falsified-at: 6eea1c2b7e (tuxedo-work before the field take-over) — interpret and native, and
+//   on the fix with LOFT_NO_CAPTURE_TAKEOVER=1: the first cell to fail is c1, a use after free
+//   (strict stores); c7 answers `302` for `102`; c9/c10 run pass 1's hooks at pass 1's end,
+//   while the kept closure still holds them.
+// CHANNEL: the value assertions and the hook trace, on both backends.
+
+struct P { x: integer, n: integer }
+struct O { inner: P }
+struct Q { items: vector<integer> }
+struct A { pad: integer, inner: P }
+struct N { pad: integer, a: A }
+
+fn mk(p: const P) -> fn() -> integer {
+  fn() -> integer { p.x * 100 + p.n }
+}
+
+fn mkv(v: const vector<integer>) -> fn() -> integer {
+  fn() -> integer { v[0] * 100 + len(v) }
+}
+
+// 1 — a field of a loop local, kept from the first pass.
+fn c1() -> integer {
+  f = mk(P { x: 0, n: 0 });
+  for i in 1..4 {
+    o = O { inner: P { x: i, n: 2 } };
+    g = mk(o.inner);
+    if i == 1 { f = g; }
+  }
+  f()
+}
+
+// 2 — a vector field of a loop local.
+fn c2() -> integer {
+  f = mkv([0]);
+  for i in 1..4 {
+    q = Q { items: [i, i] };
+    g = mkv(q.items);
+    if i == 1 { f = g; }
+  }
+  f()
+}
+
+// 3 — returned past the local whose field it captured.
+fn outer(i: integer) -> fn() -> integer {
+  o = O { inner: P { x: i, n: 2 } };
+  mk(o.inner)
+}
+
+// 4 — returned past the local whose vector field it captured.
+fn outer_v(i: integer) -> fn() -> integer {
+  q = Q { items: [i, i] };
+  mkv(q.items)
+}
+
+// 5 — out of an inner block whose local ends there.
+fn c5() -> integer {
+  f = mk(P { x: 0, n: 0 });
+  first = f();
+  {
+    o = O { inner: P { x: 1, n: 2 } };
+    f = mk(o.inner);
+  }
+  h = O { inner: P { x: 9, n: 3 } };
+  f() + first * h.inner.n
+}
+
+// 6 — a field two levels down.
+fn c6() -> integer {
+  f = mk(P { x: 0, n: 0 });
+  for i in 1..4 {
+    o = N { pad: 5, a: A { pad: 6, inner: P { x: i, n: 2 } } };
+    g = mk(o.a.inner);
+    if i == 1 { f = g; }
+  }
+  f()
+}
+
+// 7 — an element of a loop literal (a loop buffer, cleared on the next pass).
+fn c7() -> integer {
+  f = mk(P { x: 0, n: 0 });
+  for i in 1..4 {
+    vs = [P { x: i, n: 2 }, P { x: 9, n: 9 }];
+    g = mk(vs[0]);
+    if i == 1 { f = g; }
+  }
+  f()
+}
+
+// 8 — a write through the local after the keep, in the same pass, is seen inside.
+fn c8() -> text {
+  f = mk(P { x: 0, n: 0 });
+  for i in 1..4 {
+    o = O { inner: P { x: i, n: 2 } };
+    g = mk(o.inner);
+    if i == 1 {
+      f = g;
+      o.inner.n = 5;
+    }
+  }
+  h = mkv([0]);
+  for i in 1..4 {
+    q = Q { items: [i, i] };
+    k = mkv(q.items);
+    if i == 1 {
+      h = k;
+      q.items += [5];
+    }
+  }
+  "{f()} {h()}"
+}
+
+// 9, 10 — members with a drop hook: each runs once, the kept pass's at the closure's release.
+fn trace_path() -> text { return "loft_2747_field_trace.tmp"; }
+
+fn note(s: text) {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  if cur != "" { cur += ","; }
+  cur += s;
+  bytes: vector<u8> = [];
+  for c in cur { bytes += [c as u8 ?? 0]; }
+  if !write_bytes(trace_path(), bytes) { println("trace write failed"); }
+}
+
+fn drain() -> text {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  empty: vector<u8> = [];
+  if !write_bytes(trace_path(), empty) { println("trace clear failed"); }
+  return cur;
+}
+
+struct H { id: integer, n: integer }
+fn OpDrop(self: H) { note("d{self.id}"); }
+struct OH { pad: integer, h: H }
+struct OV { pad: integer, items: vector<H> }
+
+fn mkh(p: const H) -> fn() -> integer {
+  fn() -> integer { p.id * 100 + p.n }
+}
+
+fn mkhv(v: const vector<H>) -> fn() -> integer {
+  fn() -> integer { v[0].id * 100 + len(v) }
+}
+
+fn c9() {
+  f = mkh(H { id: 0, n: 0 });
+  for i in 1..4 {
+    note("p{i}");
+    o = OH { pad: 7, h: H { id: i, n: 2 } };
+    g = mkh(o.h);
+    if i == 1 { f = g; }
+    note("e{i}");
+  }
+  note("r{f()}");
+}
+
+fn c10() {
+  f = mkhv([H { id: 0, n: 0 }]);
+  for i in 1..4 {
+    note("p{i}");
+    o = OV { pad: 7, items: [H { id: i, n: 0 }, H { id: i, n: 0 }] };
+    g = mkhv(o.items);
+    if i == 1 { f = g; }
+    note("e{i}");
+  }
+  note("r{f()}");
+}
+
+fn count(trace: text, item: text) -> integer {
+  n = 0;
+  for part in trace.split(',') {
+    if part == item { n += 1; }
+  }
+  n
+}
+
+fn main() {
+  assert(c1() == 102, "c1 field of a loop local: {c1()}");
+  assert(c2() == 102, "c2 vector field: {c2()}");
+  f = outer(1);
+  g = outer(3);
+  later = O { inner: P { x: 7, n: 4 } };
+  assert(f() == 102, "c3 returned: {f()}");
+  assert(g() == 302, "c3 second returned: {g()}");
+  assert(later.inner.n == 4, "c3 later record: {later.inner.n}");
+  fv = outer_v(1);
+  gv = outer_v(3);
+  later_v = Q { items: [7, 7, 7, 7] };
+  assert(fv() == 102, "c4 returned vector field: {fv()}");
+  assert(gv() == 302, "c4 second: {gv()}");
+  assert(len(later_v.items) == 4, "c4 later vector: {len(later_v.items)}");
+  assert(c5() == 102, "c5 inner block (102 + the first closure's 0 * 3): {c5()}");
+  assert(c6() == 102, "c6 nested field: {c6()}");
+  assert(c7() == 102, "c7 loop literal element: {c7()}");
+  assert(c8() == "105 103", "c8 writes after the keep: {c8()}");
+  drain();
+  c9();
+  t = drain();
+  // Pass 1's member is held by `f`: it drops at `f`'s release, after the read.
+  want = "p1,e1,p2,e2,d2,p3,e3,d3,r102";
+  assert(t.starts_with(want), "c9 hook order: {t}, want it to start {want}");
+  for id in ["d0", "d1", "d2", "d3"] {
+    assert(count(t, id) == 1, "c9 {id} ran {count(t, id)} times: {t}");
+  }
+  c10();
+  t = drain();
+  want = "p1,e1,p2,e2,d2,d2,p3,e3,d3,d3,r102";
+  assert(t.starts_with(want), "c10 hook order: {t}, want it to start {want}");
+  for id in ["d0", "d1", "d2", "d3"] {
+    want_n = if id == "d0" { 1 } else { 2 };
+    assert(count(t, id) == want_n, "c10 {id} ran {count(t, id)} times: {t}");
+  }
+  println("ok");
+}

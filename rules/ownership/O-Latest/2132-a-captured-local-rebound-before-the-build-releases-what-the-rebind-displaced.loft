@@ -2,16 +2,19 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 // @catches: LOFT_NO_OWNER_WITNESS — without the witness the record decides ownership from the binding: the interpreter leaks the store each rebind displaced and, rebuilt in a loop, frees the caller's record (the closure reads 11 where 401 is right); `--native` copies the projection, so a write through the local no longer reaches the caller (`write_through` reads 4009 where 909 is right).
 //
-// loft#2132, `@FR-O-Latest` / `@FR-L-CapRebind` / `@FR-B-View` / `@FR-O-NoDiverge` — A CAPTURED
-// LOCAL REBOUND BEFORE THE BUILD RELEASES WHAT THE REBIND DISPLACED.
+// loft#2132, `@FR-O-Latest` / `@FR-L-CapRebind` / `@FR-B-View` / `@FR-B-Copy` /
+// `@FR-O-NoDiverge` — A CAPTURED LOCAL REBOUND BEFORE THE BUILD RELEASES WHAT THE REBIND
+// DISPLACED.
 //
 // `x = mk(1); x = base.inner; fn() { x.v }`: the closure does not exist yet when the rebind
 // runs, so the store the rebind displaces is the frame's, and `(O-Latest)` makes the frame
 // release it there.  What `x` names AT THE BUILD is what the record shares (`(L-CapRebind)`):
 // a view of the caller's record here, which the record must never release, or a store of the
-// frame's own (`x = base.inner; x = mk(7)`), which it must release once.  A projection stays a
-// view however the local is captured (`(B-View)`): a write through `x` after the build reaches
-// the caller.
+// frame's own (`x = base.inner; x = mk(7)`), which it must release once.  A plain bind of a
+// projection COPIES however the local is captured (`(B-Copy)`; the compiler keeps it a view of
+// the caller's record where nothing written observes the difference): a write through `x`
+// after the build reaches the closure, which shares the local's store (`(L-CapHeap)`), and
+// not the caller.
 //
 // Before the fix a captured local was never given the owner witness that answers this per run,
 // so the record read `x`'s empty dep list as "owns": on the interpreter every rebind leaked one
@@ -66,6 +69,8 @@ fn view_then_mint(base: Box) -> fn() -> integer {
   x: In = base.inner; t = x.v; x = mk(7);
   fn() -> integer { x.v * 100 + t }
 }
+// By hand: `x` holds a copy of `base.inner` (40); `x.v = 9` writes the copy the closure
+// shares, so f() is 9 and the caller keeps 40: 40 * 100 + 9 = 4009.
 fn write_through(base: Box) -> integer {
   x = mk(1); t = x.v; x = base.inner;
   f = fn() -> integer { x.v };
@@ -114,7 +119,7 @@ fn test_view_then_mint() {
   check("view then mint: the caller's record", b.inner.v, 40);
 }
 fn test_write_through() {
-  for _i in 0..2 { b = bx(); j = mk(99); check("write through", write_through(b), 909); }
+  for _i in 0..2 { b = bx(); j = mk(99); check("write through", write_through(b), 4009); }
 }
 fn test_nullable() {
   b = bx();

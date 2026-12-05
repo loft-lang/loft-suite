@@ -1,0 +1,92 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @catches: LOFT_NO_BLOCK_TAIL_LIFT — the switch leaves a block argument whose tail is a call inline, so the record the call made is owned by nothing: one store per evaluation, on both backends (84 over the two rounds).
+//
+// A BLOCK READ INLINE AS AN ARGUMENT FREES THE RECORD ITS TAIL MADE (`@FR-H-Free`: every exit
+// releases what the frame owns).  `vif({ mk(k) }, mk(1))` hands `vif` the record `mk` made, the
+// block's value.  Read inline, nothing names it; it is freed as the bound spelling
+// `x = { mk(k) }; vif(x, mk(1))` frees `x`.  A tail that hands back a record someone else owns
+// (an argument, an element) is not freed: its owner still reads it after the call.
+//
+// Values by hand: `sz(NdInt{n})` is n, `sz(NdIf{a, b})` is 100 + sz(a) + sz(b); each case sums
+// over k in 0..6.
+//   tail_call    vif({ mk(k) }, mk(1))                     600 + 15 + 6         = 621
+//   second       vif(mk(1), { mk(k) })                                          = 621
+//   both         vif({ mk(k) }, { mk(1) })                                      = 621
+//   statement    vif({ q = k + 1; mk(q) }, mk(1))          600 + 21 + 6         = 627
+//   nested       vif({ { mk(k) } }, mk(1))                                      = 621
+//   leaving      vif({ if k > 3 { return null; } mk(k) }, mk(1)), k 0..3 only:
+//                                                          400 + 6 + 4          = 410
+//   named        vif({ x = mk(k); x }, mk(1))  (control)                        = 621
+//   branch       vif({ if k > 3 { mk(0) } else { mk(k) } }, mk(1))  (control):
+//                                                          600 + 6 + 6          = 612
+//   borrowed     vif({ pick(h.code) }, mk(k)), h.code = 7  600 + 42 + 15        = 657
+//   element      vif({ first(h) }, mk(k)), h.items[0] = 20 600 + 120 + 15       = 735
+//   and after the loop h reads 7 20 30.
+//
+// Axes this file MOVES: which argument the block is; the block's shape (a bare call tail, a
+// statement first, a nested block, a `return` that leaves before the tail); whether the tail
+// makes the record or hands back one someone else owns.
+// Axes it HOLDS FIXED: one enum record type; the callee copies both arguments into a new record.
+//
+// @ARMED: LOFT_STRICT_STORES=1 LOFT_POISON=1
+// @falsified-at: tuxedo-loft2 with `LOFT_NO_BLOCK_TAIL_LIFT=1` — both backends: every value
+//   right, and the leak gate reads 84 stores unreleased: per round 6 for each of `tail_call`,
+//   `second`, `statement`, `nested` and `leaving`, 12 for `both`; the controls leak none.
+//   The store checker reports it (`store-leak … held by nothing`).
+//   CHANNEL: the leak gate (the values hold either way).
+//   HOLDS: every value and the leak gate on both backends.
+
+enum Node { NdInt { n: integer }, NdIf { a: Node, b: Node } }
+struct Hold { code: Node, items: vector<Node> }
+
+fn mk(k: integer) -> Node { NdInt { n: k } }
+fn vif(a: Node, b: Node) -> Node { NdIf { a: a, b: b } }
+fn sz(n: Node) -> integer { match n { NdInt { n } => n, NdIf { a, b } => 100 + sz(a) + sz(b) } }
+fn pick(p: Node) -> Node { p }
+fn first(h: Hold) -> Node { h.items[0]! }
+
+fn tail_call(k: integer) -> Node? { vif({ mk(k) }, mk(1)) }
+fn second(k: integer) -> Node? { vif(mk(1), { mk(k) }) }
+fn both(k: integer) -> Node? { vif({ mk(k) }, { mk(1) }) }
+fn statement(k: integer) -> Node? { vif({ q = k + 1; mk(q) }, mk(1)) }
+fn nested(k: integer) -> Node? { vif({ { mk(k) } }, mk(1)) }
+fn leaving(k: integer) -> Node? { vif({ if k > 3 { return null; } mk(k) }, mk(1)) }
+fn named(k: integer) -> Node? { vif({ x = mk(k); x }, mk(1)) }
+fn branch(k: integer) -> Node? { vif({ if k > 3 { mk(0) } else { mk(k) } }, mk(1)) }
+
+fn total(c: integer) -> integer {
+  t = 0;
+  for k in 0..6 {
+    r = if c == 0 { tail_call(k) } else if c == 1 { second(k) } else if c == 2 { both(k) } else if c == 3 { statement(k) } else if c == 4 { nested(k) } else if c == 5 { leaving(k) } else if c == 6 { named(k) } else { branch(k) };
+    if r != null { t += sz(r!); }
+  }
+  t
+}
+
+fn held(h: Hold) -> text {
+  b = 0;
+  e = 0;
+  for k in 0..6 {
+    b += sz(vif({ pick(h.code) }, mk(k)));
+    e += sz(vif({ first(h) }, mk(k)));
+  }
+  "{b} {e} {sz(h.code)} {sz(h.items[0]!)} {sz(h.items[1]!)}"
+}
+
+fn main() {
+  h = Hold { code: mk(7), items: [mk(20), mk(30)] };
+  // Two rounds: a store released twice, or released while a record still reads it, shows on
+  // the second round's allocations.
+  for _round in 0..2 {
+    assert(total(0) == 621, "tail_call {total(0)}");
+    assert(total(1) == 621, "second {total(1)}");
+    assert(total(2) == 621, "both {total(2)}");
+    assert(total(3) == 627, "statement {total(3)}");
+    assert(total(4) == 621, "nested {total(4)}");
+    assert(total(5) == 410, "leaving {total(5)}");
+    assert(total(6) == 621, "named {total(6)}");
+    assert(total(7) == 612, "branch {total(7)}");
+    assert(held(h) == "657 735 7 20 30", "held {held(h)}");
+  }
+}

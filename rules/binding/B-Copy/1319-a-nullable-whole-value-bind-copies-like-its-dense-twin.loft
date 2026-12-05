@@ -1,11 +1,12 @@
 // Copyright (c) 2026 Jurjen Stellingwerff
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //
-// `@FR-B-Copy`: a PLAIN bind COPIES the source — a scalar AND a heap WHOLE-VALUE — so the
-// bound variable is INDEPENDENT and mutating the source does not reach it.  The rule has
-// exactly three exceptions and nullability is none of them: `@FR-B-View` is a STRUCT
-// PROJECTION, `@FR-B-View-Base` a projection off a BORROWED base, `@FR-B-View-Depth` an
-// INDEX or NESTED read.  A whole value off an owned local is what is left for `B-Copy`.
+// `@FR-B-Copy`: a PLAIN bind COPIES the source — a scalar, a heap WHOLE-VALUE, and a
+// projection alike — so the bound variable is INDEPENDENT and mutating the source does not
+// reach it.  `&` is the link (`@FR-B-Ref-Alias`).  `@FR-B-View`, `@FR-B-View-Base` and
+// `@FR-B-View-Depth` (a struct projection, one off a borrowed base, an index or nested read)
+// are where the compiler may keep the copy a view because no write can observe it; a
+// written projection copies like the whole value.  Nullability is no exception either.
 //
 // It did not hold when the source was nullable.  `b = a` with `a: vector<integer>?` ALIASED
 // `a`, and so did a nullable struct, while the keyed kinds copied — which is what said the
@@ -46,9 +47,10 @@
 //   * Element COUNT is one or two.  The defect is a lowering chosen per BIND from the
 //     declared type, which no number of elements can vary.
 //
-// The controls are the whole reason this file is not "make every bind copy".  Each names the
-// rule it protects, and a fix that peels the marker everywhere instead of at the four
-// deciding sites turns them red while every cell above stays green.
+// The controls hold the link: each names the rule it protects, the plain projection bind
+// copies (`@FR-B-Copy`) and its `&` twin still writes through, so a fix that peeled the
+// marker everywhere — or turned `&` into a copy — turns one of them red while every cell
+// above stays green.
 //
 // @falsified-at: dad9b359 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0,
 //   native exit 1 -> 0, native 1 assertion failures -> 0
@@ -180,17 +182,27 @@ fn b19_the_view_rules_still_view() {
   b19_a[1] = 99;
   assert(b19_d[1] == 99, "a `&` bind still ALIASES, got {b19_d[1]}");
 
-  // `@FR-B-View` — a STRUCT projection aliases without `&`.
+  // `@FR-B-Copy` / `@FR-B-View` — a plain STRUCT projection bind copies: the write through
+  // it leaves the source at 1.  Its `&` twin links: the write reaches the source (42).
   b19_o = B19Outer { b19_i: B19Inner { b19_iv: 1 }, b19_vs: [7] };
   b19_c = b19_o.b19_i;
   b19_c.b19_iv = 42;
-  assert(b19_o.b19_i.b19_iv == 42, "a struct projection still VIEWS");
+  assert(b19_o.b19_i.b19_iv == 1, "a plain struct projection bind COPIES, got {b19_o.b19_i.b19_iv}");
+  assert(b19_c.b19_iv == 42, "and the write landed in the copy");
+  b19_cl = &b19_o.b19_i;
+  b19_cl.b19_iv = 42;
+  assert(b19_o.b19_i.b19_iv == 42, "a `&` struct projection still LINKS");
 
-  // `@FR-B-View-Depth` — an INDEX read is a view whatever the element type.
+  // `@FR-B-Copy` / `@FR-B-View-Depth` — a plain INDEX read copies whatever the element type:
+  // the source element stays 1.  Its `&` twin links: the write reaches it (55).
   b19_vv: vector<B19Inner> = [B19Inner { b19_iv: 1 }];
   b19_e = b19_vv[0];
   b19_e.b19_iv = 55;
-  assert(b19_vv[0].b19_iv == 55, "an index read still VIEWS");
+  assert(b19_vv[0].b19_iv == 1, "a plain index read bind COPIES, got {b19_vv[0].b19_iv}");
+  assert(b19_e.b19_iv == 55, "and the write landed in the copy");
+  b19_el = &b19_vv[0];
+  b19_el.b19_iv = 55;
+  assert(b19_vv[0].b19_iv == 55, "a `&` index read still LINKS");
 
   // `@FR-B-View-Base`'s other half — a COLLECTION projection off an OWNED base COPIES.
   b19_o3 = B19Outer { b19_i: B19Inner { b19_iv: 1 }, b19_vs: [9, 10] };

@@ -45,20 +45,21 @@
 //
 // ── a-view-read-after-a-loop-is-copied-only-where-a-path-disturbed-it ──
 //
-// `@FR-B-View`, `@FR-B-Disturb` — a view is copied only where it is LIVE ACROSS a disturbance
-// of its container, and `(B-Disturb)` holds per path, through a loop as through an `if`.
-// A loop's next turn reaches the top of its body after the whole body has run, so every use
-// inside the body sees what the body disturbs.  The loop's EXIT does not: it leaves from the
-// head without passing through the body again.  So a view read after the loop is copied only
-// where some path through the body disturbs its container after binding it.
+// `@FR-B-View`, `@FR-B-Disturb`, `@FR-B-Copy` — a disturbance of a container reaches a place
+// inside it only where the place is LIVE ACROSS it, and `(B-Disturb)` holds per path, through a
+// loop as through an `if`.  A loop's next turn reaches the top of its body after the whole body
+// has run, so every use inside the body sees what the body disturbs.  The loop's EXIT does not:
+// it leaves from the head without passing through the body again.  So a `&` link read after the
+// loop is refused only where some path through the body disturbs its container after binding it.
 //
-// v1: the arm that reassigns `x` binds `t` right after it, the other arm leaves both alone —
-// no path reads `t` across a reassignment of `x`, so `t` stays a view and a write through it
-// after the loop reaches `x`.  v2: the same with a `break` out of the binding arm.
+// v1: the arm that reassigns `x` links `t = &x.tp` right after it, the other arm leaves both
+// alone — no path reads `t` across a reassignment of `x`, so the link is not refused and a write
+// through it after the loop reaches `x`.  v2: the same with a `break` out of the binding arm.
 //
-// The copies that must stay: the other arm reassigns `x` without rebinding `t` (c3), the
-// binding arm reassigns `x` after binding `t` (c4), and `t` read at the top of the next turn
-// after an arm that reassigned `x` (c5).
+// The copies that must stay are plain binds `t = x.tp` (`@FR-B-Copy`: `t` holds the value at the
+// bind): the other arm reassigns `x` without rebinding `t` (c3), the binding arm reassigns `x`
+// after binding `t` (c4), and `t` read at the top of the next turn after an arm that reassigned
+// `x` (c5).  As links, those are refused (`x` gets a new value while `t` names a place in it).
 //
 // @falsified-at: f6ee9b1a9 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 1 assertion failures -> 0
 //   HOLDS: every channel the line above does not name is equal on BOTH trees — `falsify`
@@ -131,10 +132,10 @@ fn expr(i: integer) -> Ex { Ex { code: i, tp: In { n: i * 10 } } }
 
 fn v1() -> integer {
   x = expr(0);
-  t = In { n: -1 };
+  t = &x.tp;
   for nd in [Stmt { v: 1 }, Stmt { v: 2 }, Other] {
     match nd {
-      Stmt { v } => { x = expr(v); t = x.tp; },
+      Stmt { v } => { x = expr(v); t = &x.tp; },
       _ => {}
     }
   }
@@ -144,10 +145,10 @@ fn v1() -> integer {
 
 fn v2() -> integer {
   x = expr(0);
-  t = In { n: -1 };
+  t = &x.tp;
   for nd in [Stmt { v: 1 }, Stmt { v: 2 }, Stmt { v: 3 }] {
     match nd {
-      Stmt { v } => { x = expr(v); t = x.tp; if v == 2 { break; } },
+      Stmt { v } => { x = expr(v); t = &x.tp; if v == 2 { break; } },
       _ => {}
     }
   }
@@ -194,8 +195,9 @@ fn c5() -> integer {
 }
 
 fn test_a_view_read_after_a_loop_is_copied_only_where_a_path_disturbed_it() {
-  assert(v1() == 77, "v1: the write after the loop reaches x.tp: {v1()}");
-  assert(v2() == 78002, "v2: after a break, the write reaches x.tp: {v2()}");
+  assert(v1() == 77, "v1: the write through the link after the loop reaches x.tp: {v1()}");
+  // v2: the break leaves x = expr(2): 78 * 1000 + 2
+  assert(v2() == 78002, "v2: after a break, the write through the link reaches x.tp: {v2()}");
   assert(c3() == 200990, "c3: t keeps turn two's value, x the other arm's: {c3()}");
   assert(c4() == 200520, "c4: t keeps the value it was bound to: {c4()}");
   // -1, then 10 twice (turn one's t, read across the other arm's reassignment), then 20.

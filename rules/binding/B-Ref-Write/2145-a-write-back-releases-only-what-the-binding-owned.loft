@@ -12,7 +12,8 @@
 //     the store under it was the buffer's.  The callee freed it, and the next round wrote a
 //     record into the freed store.
 //   - The new value is the binding's from then on (`(O-Latest)`).  A local bound as a VIEW
-//     (`x = b.t`, `x = v[0]`, `(B-View)`) does not own what it views, so the store a callee
+//     (`x = b.t`, `x = v[0]`, `(B-View)` — the form the compiler keeps a plain projection bind
+//     in until a write would observe it) does not own what it views, so the store a callee
 //     installed was never released (a leak), and when the field sat at offset 0 the callee's
 //     release of the "displaced" view freed `b` itself.
 //
@@ -21,8 +22,10 @@
 // callee writes (a call result, a struct literal, nothing on this run), how many write-backs
 // one binding takes (one, two), the kind (a struct, a struct-enum) and the evaluation count (a
 // loop, so a freed buffer or a leaked store shows on the next round and on the leak channel).
-// After each call the caller reads its binding and the place it viewed; where nothing was
-// written the binding still views that place, so a later write to the place reaches it.
+// After each call the caller reads its binding and the place it was bound from.  A plain bind
+// copies (`@FR-B-Copy`): handing it to a `&` parameter is a write through it, so it holds the
+// value it was bound to even where the callee wrote nothing, and a later write to the place
+// does not reach it.  The `&` twin (`x = &b.t`) links: a later write to the place reaches it.
 // Every value is worked out by hand from the rules above.
 //
 // @falsified-at: 7be7a4679 — interpret exit 1 -> 0, interpret 2 assertion failures -> 0, native exit 1 -> 0, native 4
@@ -114,14 +117,22 @@ fn test_a_view_of_a_field() {
 fn test_a_view_left_in_place() {
   for _r in 0..3 {
     b = B { t: mk(2), n: 7, u: mk(3) };
+    // x copies b.t (2); nothing written; b.t.v = 4 does not reach the copy -> 2.
     x = b.t;
     put_if(x, false);
     b.t.v = 4;
-    check("nothing written: still a view", x.v, 4);
+    check("nothing written: still the copy", x.v, 2);
+    // q copies b.u (3); the callee installs mk(7) in q; b.u.v = 8 -> 7 * 10 + 8 = 78.
     q = b.u;
     put_if(q, true);
     b.u.v = 8;
-    check("written: no longer a view", q.v * 10 + b.u.v, 78);
+    check("written: the callee's value", q.v * 10 + b.u.v, 78);
+    // The `&` twin: xl links b2.t; nothing written; b2.t.v = 4 reaches it -> 4.
+    b2 = B { t: mk(2), n: 7, u: mk(3) };
+    xl = &b2.t;
+    put_if(xl, false);
+    b2.t.v = 4;
+    check("nothing written: a link still links", xl.v, 4);
   }
 }
 

@@ -2,29 +2,33 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //
 // A VIEW'S ADDRESS IS THE PLACE'S FOR AS LONG AS THE PLACE LIVES (`@FR-R-RecPtr` crossed with
-// `@FR-B-View`).  R-RecPtr derives a plain-record view's address once — "its DbRef FIXED at the bind
-// (B-View)" — and serves every scalar field read and write of it from that address while nothing
-// grows the store.  B-View says what the view IS: an alias of the element (`e = v[i]?`, a loop
-// variable), so a write through one view of a place is read by another view of the same place;
-// a `?` on an ABSENT element is the type's default record in a buffer of the frame; and where the
-// container is DISTURBED while the view is live, the view materialises — it is a copy taken at the
-// bind, writes through it stop reaching the container.  The cells hold two views of one element
-// (both take addresses), a loop variable, an absent element, and a disturbance (the rewrite must
-// decline it).
+// `@FR-B-View` and `@FR-B-Copy`).  R-RecPtr derives a plain-record view's address once — "its
+// DbRef FIXED at the bind (B-View)" — and serves every scalar field read and write of it from that
+// address while nothing grows the store.  A `&` link (`e = &v[i]`) and a loop variable are views:
+// an alias of the element, so a write through one view of a place is read by another view of the
+// same place.  A plain bind (`e = v[i]?`) holds a copy (`@FR-B-Copy`), which the compiler keeps a
+// view only where no write could tell: written through, its writes reach no element; a `?` on an
+// ABSENT element is the type's default record in a buffer of the frame; and where the container is
+// DISTURBED while a written copy is live, the copy is its own record (a growth beside a live `&`
+// link is refused at compile time).  The cells hold two links of one element (both take
+// addresses), two plain binds of it (copies), a loop variable, an absent element, and a
+// disturbance beside a written copy (the rewrite must decline it).
 //
 // Values hand-computed (mk() = items [E{1,2}, E{3,4}]):
-//   two(bx, 1, 10): e = items[1] → a 13, b 26; f = items[0], f.b += 1000 → 1002;
+//   two(bx, 1, 10): e = &items[1] → a 13, b 26; f = &items[0], f.b += 1000 → 1002;
 //                   13 + 26 + 1002 = 1041; items[0].b 1002, items[1].b 26
 //   two(bx, 0, 10): e and f are items[0]: a 11, b 22, then f.b = 1022 is e.b too:
 //                   11 + 1022 + 1022 = 2055; items[0] = {11, 1022}
+//   two_copies(bx, 0, 10): e and f are copies of items[0]: e {11, 22}; f.b = 2 + 1000 = 1002;
+//                   11 + 22 + 1002 = 1035; items[0] keeps {1, 2}
 //   walk: b += a → {1,3}, {3,7}; Σ b = 10
 //   absent: items[99]? is E{0,0,""}, a += 3 → 3·10 + len 2 = 32; the container keeps 2 items
 //   disturb: e copied at the bind (a = 1), e.a = 5, push, e.a = 9 → 9·1000 + items[0].a 1 = 9001;
 //            3 items
 //
 // Axes it MOVES: how many views name the place (one, two of one element, two of two elements),
-//   the view's kind (`?`-discharged element, loop variable), presence (present, absent), the
-//   container disturbed or not, which view writes and which reads.
+//   the bind's kind (`&` link, plain `?`-discharged copy, loop variable), presence (present,
+//   absent), the container disturbed or not, which name writes and which reads.
 //
 // Cross-backend; `main` runs every cell so the leak gate reads the file.
 //
@@ -46,6 +50,15 @@ fn mk() -> Box {
 }
 
 fn two(bx: Box, i: integer, n: integer) -> integer {
+  e = &bx.items[i];
+  e.a += n;
+  e.b = e.a * 2;
+  f = &bx.items[0];
+  f.b += 1000;
+  e.a + e.b + f.b
+}
+
+fn two_copies(bx: Box, i: integer, n: integer) -> integer {
   e = bx.items[i]?;
   e.a += n;
   e.b = e.a * 2;
@@ -88,6 +101,12 @@ fn test_two_views_of_one_element_see_each_others_writes() {
   assert(len(b.items) == 2 && b.items[1].b == 4, "the other element: {len(b.items)} {b.items[1].b}");
 }
 
+fn test_two_plain_binds_of_one_element_are_two_copies() {
+  b = mk();
+  r = two_copies(b, 0, 10);
+  assert(r == 1035 && b.items[0].a == 1 && b.items[0].b == 2, "two_copies(0): {r} {b.items[0].a} {b.items[0].b}");
+}
+
 fn test_a_loop_variable_writes_its_element() {
   b = mk();
   r = walk(b);
@@ -112,4 +131,5 @@ fn main() {
   test_a_loop_variable_writes_its_element();
   test_an_absent_element_is_a_default_of_the_frame();
   test_a_disturbed_container_materialises_the_view();
+  test_two_plain_binds_of_one_element_are_two_copies();
 }
