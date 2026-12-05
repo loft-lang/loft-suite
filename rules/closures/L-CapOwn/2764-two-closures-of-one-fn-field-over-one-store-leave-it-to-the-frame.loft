@@ -1,0 +1,92 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @catches: LOFT_NO_SHARED_SLOT_FRAME_RELEASE — two closures written into one fn field share its union record type, the one-owner demotion marks the type's slot borrowed, the owner stops releasing too and the store leaks.
+//
+// loft#2764, `@FR-L-CapOwn` — two closures that capture ONE store and are written into the same
+// fn field (a reassignment, a second struct, a rebuilt struct, a third, a loop, a branch) share
+// the field's union closure record, so no one of them can own the store while the others borrow
+// it: the borrow is the record type's.  Every record borrows and the frame keeps its release,
+// so the store is released once.
+//
+// Values hand-computed: v = [10, 20, 30]; v[0] - 1 = 9; v[0] + 1 = 11, v[0] - 1 = 9; v[0] + 3 =
+// 13, v[1] + 2 = 22, v[2] + 3 = 33; s.a - 2 = 38; the loop's last k is 2, v[0] + 2 = 12; the
+// branch takes v[0] + 5 = 15.
+//
+// Axes this file MOVES:  how the second closure reaches the field (a reassignment, a second or
+//                        third struct, a rebuild, a loop pass, a branch); what is captured (a
+//                        vector, a struct).
+// Axes it HOLDS FIXED:   every struct stays in its defining frame (a struct holding a capturing
+//                        closure is not returned, #318).
+//
+// @falsified-at: c8527ba0e — interpret leaked kt=20 main_vector<integer>×2 -> clean, native leaked kt=20 main_vector<integer>×2 -> clean
+// @falsified-by: tests/falsified/2764-two-closures-of-one-fn-field-over-one-store-leave-it-to-the-frame.patch — interpret leaked kt=20 main_vector<integer>×2 -> clean, native leaked kt=20 main_vector<integer>×2 -> clean
+//   CHANNEL: the exit leak check — one `main_vector<integer>` (or `S2`) not freed per test.
+//   ARMED: LOFT_LEAK_CHECK=1 (set by the suite runner); on `--native` LOFT_NATIVE_LEAK_CHECK=1.
+//   HOLDS: two closures over one store held in locals, and two fields of one struct, both
+//     clean on the control.
+
+struct S2 { a: integer }
+struct Ctx { f: fn(integer) -> integer, n: integer }
+
+fn test_a_reassigned_field() {
+  v = [10, 20, 30];
+  c = Ctx { f: fn(i: integer) -> integer { v[i]! + 1 }, n: 4 };
+  c.f = fn(i: integer) -> integer { v[i]! - 1 };
+  assert(c.f(0) == 9, "reassigned: {c.f(0)}");
+}
+
+fn test_two_structs() {
+  v = [10, 20, 30];
+  c = Ctx { f: fn(i: integer) -> integer { v[i]! + 1 }, n: 4 };
+  d = Ctx { f: fn(i: integer) -> integer { v[i]! - 1 }, n: 5 };
+  r = "{c.f(0)} {d.f(0)}";
+  assert(r == "11 9", "two structs: {r}");
+}
+
+fn test_three_structs_and_a_rebuild() {
+  v = [10, 20, 30];
+  a = Ctx { f: fn(i: integer) -> integer { v[i]! + 1 }, n: 1 };
+  b = Ctx { f: fn(i: integer) -> integer { v[i]! + 2 }, n: 2 };
+  a = Ctx { f: fn(i: integer) -> integer { v[i]! + 3 }, n: a.n };
+  c = Ctx { f: fn(i: integer) -> integer { v[i]! + 3 }, n: 3 };
+  r = "{a.f(0)} {b.f(1)} {c.f(2)}";
+  assert(r == "13 22 33", "three structs: {r}");
+}
+
+fn test_a_struct_capture() {
+  s = S2 { a: 40 };
+  c = Ctx { f: fn(i: integer) -> integer { s.a + i }, n: 1 };
+  c.f = fn(i: integer) -> integer { s.a - i };
+  assert(c.f(2) == 38, "struct capture: {c.f(2)}");
+}
+
+fn test_a_loop_and_a_branch() {
+  v = [10, 20, 30];
+  c = Ctx { f: fn(i: integer) -> integer { v[i]! + 1 }, n: 1 };
+  for k in 0..3 {
+    c.f = fn(i: integer) -> integer { v[i]! + k };
+  }
+  d = Ctx { f: fn(i: integer) -> integer { v[i]! + 1 }, n: 1 };
+  if d.n > 0 {
+    d.f = fn(i: integer) -> integer { v[i]! + 5 };
+  }
+  r = "{c.f(0)} {d.f(0)}";
+  assert(r == "12 15", "loop and branch: {r}");
+}
+
+fn test_the_holds() {
+  v = [10, 20, 30];
+  f = fn(i: integer) -> integer { v[i]! + 1 };
+  g = fn(i: integer) -> integer { v[i]! - 1 };
+  r = "{f(0)} {g(0)}";
+  assert(r == "11 9", "locals: {r}");
+}
+
+fn main() {
+  test_a_reassigned_field();
+  test_two_structs();
+  test_three_structs_and_a_rebuild();
+  test_a_struct_capture();
+  test_a_loop_and_a_branch();
+  test_the_holds();
+}
