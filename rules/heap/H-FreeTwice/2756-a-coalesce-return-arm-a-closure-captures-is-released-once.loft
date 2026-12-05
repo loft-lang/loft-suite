@@ -1,0 +1,145 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @falsified-at: c8527ba0e (LOFT_STRICT_STORES=1 LOFT_POISON=1 make falsify) — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0
+// CHANNEL: the run's re-free check (exit 1, the double free reported) and one assertion, both backends.
+// HOLDS: leak, panic and expectations are equal on both trees; every assertion passes after.
+// @catches: LOFT_NO_LIFT_VIEW_CAPTURE — the chain's temp frees the record at the frame's end
+//   although the closure that captured the binding took it over: a second free on every
+//   backend, and a use after free where the closure leaves the function.
+//
+// A `?? RETURN` ARM A CLOSURE CAPTURES IS RELEASED ONCE (`@FR-H-FreeTwice`, `@FR-L-CapOwn`,
+// `@FR-H-Drop`, loft#2756).  `b = if c { f() ?? return } else { g() }` binds the record the
+// chain's temp holds on the first path; the temp releases it at the frame's end and `b` stands
+// down there (loft#2550).  A closure that captures `b` takes `b`'s release over, so its record's
+// cascade frees that store — and the temp must stand down where it holds the store `b` named
+// at the build.  Each test binds such a branch, captures it in a closure and reads it through
+// the closure: both arms taken, the early return, `?? return` on both arms, the closure handed
+// out of the function, two closures over one binding, a pass of a loop, and the binding
+// reassigned after the build.  The run's re-free, use-after-free and leak checks catch a
+// second release or a lost one; the hook trace counts the drops.
+// Axes it MOVES: the arm taken (the chain's, the other, the early return), the other arm (a
+//   call, a second chain), where the closure goes (called here, returned, two of them), the
+//   enclosing block (the function, a loop pass with `?? continue`), a rebind after the build.
+// Values by hand: mk(k) answers Big { v: [1.5, 2.5], n: k }, null below zero; other(k) answers
+//   Big { v: [9.5], n: k }; `at(i)` reads b.v[i], 0 past the end.  In `escape`, f(1) = 2.5,
+//   g(0) = 9.5, h is the early return's closure answering -1.  The loop adds at(0) + n over
+//   i = 1 (other(1): 10.5), 2 (mk(1): 2.5), 3 (other(3): 12.5) and skips i = 0: 25.5.
+//   The hooks: `d<n>` for the `H` with id n, once per record built.
+
+struct Big { v: vector<float>, n: integer }
+fn mk(k: integer) -> Big? {
+  if k < 0 { return null; }
+  Big { v: [1.5, 2.5], n: k }
+}
+fn other(k: integer) -> Big { Big { v: [9.5], n: k } }
+
+fn run(first: boolean, k: integer) -> text {
+  b = if first { mk(k) ?? return "early" } else { other(5) };
+  at = fn(i: integer) -> float { b.v[i] ?? 0.0 };
+  "{b.n} {at(1)} {len(b.v)}"
+}
+
+fn both_chains(first: boolean) -> text {
+  b = if first { mk(4) ?? return "early" } else { mk(6) ?? return "early" };
+  at = fn(i: integer) -> float { b.v[i] ?? 0.0 };
+  "{b.n} {at(1)}"
+}
+
+fn handed_out(first: boolean, k: integer) -> fn(integer) -> float {
+  b = if first { mk(k) ?? return fn(i: integer) -> float { -1.0 } } else { other(5) };
+  fn(i: integer) -> float { b.v[i] ?? 0.0 }
+}
+
+fn two_closures() -> text {
+  first = true;
+  b = if first { mk(4) ?? return "early" } else { other(5) };
+  at = fn(i: integer) -> float { b.v[i] ?? 0.0 };
+  bt = fn(i: integer) -> integer { b.n + i };
+  "{at(1)} {bt(1)}"
+}
+
+fn in_a_loop() -> float {
+  s = 0.0;
+  for i in 0..4 {
+    b = if i % 2 == 0 { mk(i - 1) ?? continue } else { other(i) };
+    at = fn(j: integer) -> float { b.v[j] ?? 0.0 };
+    s += at(0) + b.n as float;
+  }
+  s
+}
+
+fn rebound() -> text {
+  first = true;
+  b = if first { mk(4) ?? return "early" } else { other(5) };
+  at = fn(i: integer) -> float { b.v[i] ?? 0.0 };
+  a = at(1);
+  b = other(7);
+  "{a} {b.n} {at(0)}"
+}
+
+struct H { id: integer }
+fn OpDrop(self: H) { note("d{self.id}"); }
+struct Bg { h: H, n: integer }
+fn mkh(k: integer) -> Bg? { if k < 0 { return null; } Bg { h: H { id: k }, n: k } }
+fn otherh(k: integer) -> Bg { Bg { h: H { id: k }, n: k } }
+fn hooked(first: boolean, k: integer) {
+  b = if first { mkh(k) ?? return } else { otherh(5) };
+  at = fn(i: integer) -> integer { b.n + i };
+  note("v{at(1)}");
+}
+
+fn trace_path() -> text { return "loft_hfreetwice_2756_trace.tmp"; }
+
+fn note(s: text) {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  if cur != "" { cur += ","; }
+  cur += s;
+  bytes: vector<u8> = [];
+  for c in cur { bytes += [c as u8 ?? 0]; }
+  if !write_bytes(trace_path(), bytes) { println("trace write failed"); }
+}
+
+fn drain() -> text {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  empty: vector<u8> = [];
+  if !write_bytes(trace_path(), empty) { println("trace clear failed"); }
+  return cur;
+}
+
+fn test_each_arm_and_the_early_return_release_once() {
+  a = run(true, 4);
+  b = run(false, 4);
+  c = run(true, -1);
+  assert("{a}|{b}|{c}" == "4 2.5 2|5 0 1|early", "run: {a}|{b}|{c}");
+}
+
+fn test_a_chain_on_both_arms_releases_once() {
+  a = both_chains(true);
+  b = both_chains(false);
+  assert("{a}|{b}" == "4 2.5|6 2.5", "both: {a}|{b}");
+}
+
+fn test_a_closure_handed_out_keeps_its_record() {
+  f = handed_out(true, 4);
+  g = handed_out(false, 4);
+  h = handed_out(true, -1);
+  assert("{f(1)} {g(0)} {h(0)}" == "2.5 9.5 -1", "escape: {f(1)} {g(0)} {h(0)}");
+}
+
+fn test_two_closures_a_loop_and_a_rebind_release_once() {
+  a = two_closures();
+  s = in_a_loop();
+  r = rebound();
+  assert("{a}|{s}|{r}" == "2.5 5|25.5|2.5 7 1.5", "rest: {a}|{s}|{r}");
+}
+
+fn test_each_record_runs_its_hook_once() {
+  drain();
+  hooked(true, 4);
+  hooked(false, 4);
+  hooked(true, -1);
+  t = drain();
+  assert(t == "v5,d4,v6,d5", "hooks: {t}");
+}
