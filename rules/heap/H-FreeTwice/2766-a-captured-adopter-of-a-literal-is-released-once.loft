@@ -1,0 +1,108 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @falsified-at: c8527ba0e — interpret exit 1 -> 0, native exit 1 -> 0
+// CHANNEL: the run's re-free check (exit 1: `a store was freed twice`), both backends.
+// WITNESS: the control frees `tail`'s literal store in the closure's cascade and again by its work-ref.
+// HOLDS: leak, panic and expectations are equal on both trees; every assertion passes after.
+// @catches: LOFT_NO_CAPTURED_ADOPTER_PAIR — the literal's work-ref frees at the frame's end the
+//   store the closure record that captured its adopter took over: a second free on every backend.
+//
+// A CAPTURED ADOPTER OF A LITERAL IS RELEASED ONCE (`@FR-H-FreeTwice`, `@FR-L-CapOwn`,
+// loft#2766).  `r = { …; G { … } }` and `r = id(G { … })` bind a store a literal's work-ref minted;
+// `r` adopts it, and the work-ref releases only where `r` holds another store.  A closure that
+// captures `r` takes `r`'s release over (`@FR-L-CapOwn`), so its record's cascade frees that store,
+// and the work-ref must stand down where `r` still names it.  A join's arms
+// (`r = if c { G { … } } else { … }`) were already right (loft#1721); this is the one-arm
+// adoption.  Each test binds such a local, captures it and reads it through the closure: from a
+// block's tail, from a call handing its argument back, two closures over one local, the closure
+// handed out of the function (both sources).  The controls rebuild the capture in a loop,
+// reassign it after the build, capture nothing, and bind from a join.  The run's re-free,
+// use-after-free and leak checks catch a second release or a lost one.
+// Axes it MOVES: where the store comes from (a block's tail, a call handing its argument back, a
+//   join), how many closures capture it, where the closure goes (called here, returned), the
+//   enclosing block (the function, a loop pass), a rebind after the build, no capture at all.
+// Values by hand: tail and through_call answer 8 * 2 = 16; two closures 8 + 8 * 3 = 32; handed
+//   out answers 8 * 2 + len([1, 2]) = 18, twice per source → 36 and 36.  Controls: the loop sums
+//   i over 1..3 = 3; reassigned 16 + 1 = 17; no capture 16; the join 16.
+
+struct G { id: integer, v: vector<integer> }
+fn id_g(g: G) -> G { g }
+
+fn tail() -> integer {
+  r = { x = 8; G { id: x, v: [1] } };
+  f = fn() -> integer { r.id * 2 };
+  f()
+}
+
+fn through_call() -> integer {
+  r = id_g(G { id: 8, v: [1] });
+  f = fn() -> integer { r.id * 2 };
+  f()
+}
+
+fn two_closures() -> integer {
+  r = { x = 8; G { id: x, v: [] } };
+  f = fn() -> integer { r.id };
+  g = fn() -> integer { r.id * 3 };
+  f() + g()
+}
+
+fn handed_tail() -> fn() -> integer {
+  r = { x = 8; G { id: x, v: [1, 2] } };
+  fn() -> integer { r.id * 2 + len(r.v) }
+}
+
+fn handed_call() -> fn() -> integer {
+  r = id_g(G { id: 8, v: [1, 2] });
+  fn() -> integer { r.id * 2 + len(r.v) }
+}
+
+fn in_a_loop() -> integer {
+  s = 0;
+  for i in 1..3 {
+    r = id_g(G { id: i, v: [] });
+    f = fn() -> integer { r.id };
+    s += f();
+  }
+  s
+}
+
+fn reassigned() -> integer {
+  r = id_g(G { id: 8, v: [] });
+  f = fn() -> integer { r.id * 2 };
+  a = f();
+  r = G { id: 1, v: [] };
+  a + r.id
+}
+
+fn no_capture() -> integer {
+  r = id_g(G { id: 8, v: [] });
+  r.id * 2
+}
+
+fn joined(c: boolean) -> integer {
+  r = if c { G { id: 8, v: [8] } } else { G { id: 9, v: [] } };
+  f = fn() -> integer { r.id * 2 };
+  f()
+}
+
+fn test_a_captured_adopter_is_released_once() {
+  a = tail();
+  b = through_call();
+  c = two_closures();
+  assert("{a}|{b}|{c}" == "16|16|32", "capture: {a}|{b}|{c}");
+}
+
+fn test_a_closure_handed_out_keeps_its_record() {
+  f = handed_tail();
+  g = handed_call();
+  assert("{f() + f()}|{g() + g()}" == "36|36", "escape: {f() + f()}|{g() + g()}");
+}
+
+fn test_the_shapes_beside_it_are_unchanged() {
+  s = in_a_loop();
+  r = reassigned();
+  n = no_capture();
+  j = joined(true);
+  assert("{s}|{r}|{n}|{j}" == "3|17|16|16", "controls: {s}|{r}|{n}|{j}");
+}
