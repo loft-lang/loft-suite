@@ -1,0 +1,72 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A `!` DISCHARGE ON THE SHORT-CIRCUIT SIDE FREES ONLY WHAT IT WROTE (loft#2761, `@FR-H-Free`:
+// a free releases the store a reference NAMES).  `f()!` lowers to a value block whose temp
+// (`_ncr_N`) holds the call's record; the scope pass hoists that temp to the enclosing scope,
+// whose end releases it.  Its null-init stood in front of the block, so on the right side of
+// `&&` (or `||`) it ran only when the left side let the right one run, and the release at the
+// scope's end read the slot unwritten on the other path: the frame's leftover — a store a
+// previous call freed (a re-free) or one it still holds (released under its owner).
+// Axes it MOVES: the operator (`&&` with its left false, `||` with its left true), which side
+//   ran (both, alternating), the enclosing scope (the function's top, a loop body), the
+//   discharge's use (a field read, a comparison).  `dirty` runs before each call so the frame
+//   slot holds a freed record's reference.
+// Axes it HOLDS: the discharge written in a nested `if` instead (the workaround) is a control:
+//   the init then stands at the head of the arm's own block.
+//
+// @ARMED: LOFT_STRICT_STORES=1 — under `loft --tests` the allocator hands the freed slot on
+//   before the stale free reaches it, so the free releases a live store and every value still
+//   reads right; never reusing a slot turns it into the re-free it is.
+// @falsified-at: none — the receipt is the cure's switch on this build:
+//   `LOFT_NO_COND_HOIST_ENTRY_INIT=1` (with the armed instrument) fails `main` on the
+//   interpreter with "a store was freed twice" (`dirty`'s record freed again by the `_ncr_N`
+//   of `and_side`); a plain run fails the same way unarmed.  Native passes either way.
+// CHANNEL: exit, interpreter.  HOLDS: every value is unmoved where the run survives.
+
+struct P { v: integer }
+
+fn nullable(p: P) -> P? { if p.v == 1 { return null; } P { v: p.v + 100 } }
+
+fn dirty(k: integer) -> integer {
+  a = P { v: k };
+  b = P { v: k + 1 };
+  c = P { v: k + 2 };
+  a.v + b.v + c.v
+}
+
+fn and_side(c: boolean) -> integer {
+  n = 0;
+  if c && nullable(P { v: 9 })!.v == 109 { n = 1; }
+  n
+}
+
+fn or_side(c: boolean) -> integer {
+  n = 0;
+  if c || nullable(P { v: 7 })!.v == 107 { n = 2; }
+  n
+}
+
+fn in_loop(rounds: integer) -> integer {
+  n = 0;
+  for i in 0..rounds {
+    _ = dirty(i);
+    if i % 2 == 1 && nullable(P { v: i + 10 })!.v > 100 { n += i; }
+  }
+  n
+}
+
+fn nested(c: boolean) -> integer {
+  n = 0;
+  if c { if nullable(P { v: 9 })!.v == 109 { n = 3; } }
+  n
+}
+
+fn main() {
+  got = "";
+  for i in 0..4 { _ = dirty(i); got += "{and_side(i % 2 == 1)}"; }
+  for i in 0..4 { _ = dirty(i); got += "{or_side(i % 2 == 0)}"; }
+  for i in 0..4 { _ = dirty(i); got += "{nested(i % 2 == 1)}"; }
+  got += " {in_loop(4)}";
+  assert(got == "010122220303 4", "got {got}");
+}
