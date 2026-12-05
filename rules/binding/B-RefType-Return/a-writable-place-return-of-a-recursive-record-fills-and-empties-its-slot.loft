@@ -1,0 +1,110 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A WRITABLE PLACE RETURN OF A RECURSIVE RECORD FILLS AND EMPTIES ITS SLOT
+// (`@FR-B-RefType-Return`: `f(a)` IS the place it returns; @C182: the `?` of a writable
+// `-> &τ?` is what the place holds).  For a record `Tree` on a size cycle the place of a
+// `Tree?` is a record whose tag says whether the tree is there: in line in a `vector<Tree?>`,
+// behind a link in a field.  So `pl(h) = Tree { … }` fills an absent slot and `pl(h) = null`
+// empties a present one, as the slot's own spelling does — called by name, through a function
+// value, and through a link to the call.  Each value is computed by hand: a fill reads the
+// key written, an emptied slot reads `null`, and the holder's fields around it keep `1` and
+// `2`.
+//
+// @falsified-at: `LOFT_NO_LINKED_TAG=1`, which links a recursive `τ?` field to `τ` itself:
+//   interpret and native leave every absent slot absent ("element by name: -1 1 2") and every
+//   present one present.
+// CHANNEL: the asserts.
+// HOLDS: the leak gate and the strict store checks on both backends.
+
+struct Tree { key: integer, left: Tree?, right: Tree? }
+struct Holder { n: integer, solid: Tree, vs: vector<Tree?>, m: integer }
+
+fn full() -> Holder {
+  h = Holder { n: 1, solid: Tree { key: 4, right: Tree { key: 6 } }, m: 2 };
+  h.vs += [Tree { key: 6 }, Tree { key: 5 }];
+  h
+}
+fn bare() -> Holder {
+  h = Holder { n: 1, solid: Tree { key: 4 }, m: 2 };
+  h.vs += [null, Tree { key: 5 }];
+  h
+}
+fn child(h: Holder) -> &Tree? { h.solid.right }
+fn elem(h: Holder) -> &Tree? { h.vs[0] }
+
+fn test_an_element_is_filled_and_emptied_by_name() {
+  h = bare();
+  elem(h) = Tree { key: 7 };
+  assert("{h.vs[0].key ?? -1} {h.n} {h.m}" == "7 1 2", "element by name: {h.vs[0].key ?? -1} {h.n} {h.m}");
+  g = full();
+  elem(g) = null;
+  assert("{g.vs[0] == null} {g.vs[1].key ?? -1} {g.n} {g.m}" == "true 5 1 2", "element null by name");
+}
+
+fn test_an_element_is_filled_and_emptied_through_a_function_value() {
+  f = elem;
+  h = bare();
+  f(h) = Tree { key: 7 };
+  assert("{h.vs[0].key ?? -1} {h.n} {h.m}" == "7 1 2", "element by value: {h.vs[0].key ?? -1}");
+  g = full();
+  f(g) = null;
+  assert("{g.vs[0] == null} {g.n} {g.m}" == "true 1 2", "element null by value");
+}
+
+fn test_an_element_is_filled_and_emptied_through_a_link_to_the_call() {
+  h = bare();
+  r = &elem(h);
+  r = Tree { key: 7 };
+  assert("{h.vs[0].key ?? -1} {h.n} {h.m}" == "7 1 2", "element by link: {h.vs[0].key ?? -1}");
+  g = full();
+  s = &elem(g);
+  s = null;
+  assert("{g.vs[0] == null} {g.n} {g.m}" == "true 1 2", "element null by link");
+}
+
+fn test_a_child_is_filled_and_emptied_through_a_function_value() {
+  f = child;
+  h = bare();
+  f(h) = Tree { key: 7 };
+  assert("{h.solid.right.key ?? -1} {h.solid.key} {h.n} {h.m}" == "7 4 1 2", "child by value: {h.solid.right.key ?? -1}");
+  g = full();
+  f(g) = null;
+  assert("{g.solid.right == null} {g.solid.key} {g.n} {g.m}" == "true 4 1 2", "child null by value");
+}
+
+// A value read from the slot's own subtree, from the slot itself, from another holder and from
+// the host around the slot: `@FR-B-Copy` takes the value before the write lands, so each reads
+// as the same write of a fresh record would.
+fn chain() -> Holder { Holder { n: 1, solid: Tree { key: 4, right: Tree { key: 7, right: Tree { key: 8, right: Tree { key: 9 } } } }, m: 2 } }
+fn shape(h: Holder) -> text { "{h.solid.right.key ?? -1} {h.solid.right.right.key ?? -1} {h.solid.right.right.right == null} {h.n} {h.m}" }
+
+fn test_a_value_from_the_slots_own_subtree_moves_up() {
+  a = chain();
+  child(a) = a.solid.right.right;
+  assert(shape(a) == "8 9 true 1 2", "by name: {shape(a)}");
+  f = child;
+  b = chain();
+  f(b) = b.solid.right.right;
+  assert(shape(b) == "8 9 true 1 2", "by value: {shape(b)}");
+  c = chain();
+  f(c) = c.solid.right.right.right;
+  assert(shape(c) == "9 -1 true 1 2", "two down: {shape(c)}");
+  d = chain();
+  child(d) = d.solid.right.right.right.right;
+  assert(shape(d) == "-1 -1 true 1 2", "an absent one empties it: {shape(d)}");
+}
+
+fn test_the_slot_itself_another_holder_and_the_host() {
+  a = chain();
+  child(a) = a.solid.right;
+  assert(shape(a) == "7 8 false 1 2", "itself: {shape(a)}");
+  b = chain();
+  o = chain();
+  child(b) = o.solid.right.right;
+  o.solid.right.right.key = 80;
+  assert("{shape(b)} {o.solid.right.right.key ?? -1}" == "8 9 true 1 2 80", "another holder's, a copy");
+  e = chain();
+  child(e) = e.solid;
+  assert(shape(e) == "4 7 false 1 2", "the host into its own child: {shape(e)}");
+}

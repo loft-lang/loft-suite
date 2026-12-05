@@ -1,0 +1,55 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A VARIANT ON THE LEFT TAKES ITS ENUM'S OPERATOR (`@FR-Op-Left`: `a ⊕ b` calls the method of the
+// left operand's type; `@FR-C-Var`: a variant satisfies its enum).  `a = Num { v: 2 }` types `a`
+// as the variant `Num`, and `a.dbl()` finds `Expr`'s method, but `a + b`, `-a` and `a < b` were
+// refused ("No matching operator '+' on 'Num' and 'Num'") where the left operand was a variant:
+// a local, a literal, a loop's literal.  A variant that declares its own operator keeps it; a
+// variant with an operand its enum's operator does not take is still refused.  Each value is
+// computed by hand.
+//
+// @falsified-at: `LOFT_NO_VARIANT_OPERATOR=1`, which reads the variant alone again: interpret and
+//   native refuse `a + b` ("No matching operator '+' on 'Num' and 'Num'") -> ok.
+// CHANNEL: the program compiles, and the asserts.
+// HOLDS: the leak gate and the strict store checks on both backends.
+
+enum Expr { Num { v: integer }, Add { l: Expr, r: Expr }, Neg { e: Expr } }
+enum Unit { Lit { v: integer }, Pair { a: Unit, b: Unit } }
+
+fn ev(x: Expr) -> integer { match x { Num { v } => v, Add { l, r } => ev(l) + ev(r), Neg { e } => 0 - ev(e) } }
+fn uv(x: Unit) -> integer { match x { Lit { v } => v, Pair { a, b } => uv(a) * 10 + uv(b) } }
+
+operator plus(self: Expr, o: Expr) -> Expr { Add { l: self, r: o } }
+operator negate(self: Expr) -> Expr { Neg { e: self } }
+operator compare(self: Expr, o: Expr) -> Ordering { ev(self) <=> ev(o) }
+
+// `Unit` has an operator of its own variant: chosen before the enum's
+operator plus(self: Unit, o: Unit) -> Unit { Pair { a: self, b: o } }
+operator plus(self: Lit, o: Lit) -> Lit { Lit { v: self.v * 100 + o.v } }
+
+fn main() {
+  a = Num { v: 2 };
+  b = Num { v: 3 };
+  assert(ev(a + b) == 5, "two variant locals: {ev(a + b)}");
+  assert(ev(-a) == -2, "a unary operator: {ev(-a)}");
+  assert(a < b && b >= a && !(b < a), "an order through compare");
+  assert(ev(Num { v: 2 } + Num { v: 3 }) == 5, "two literals");
+  assert(ev(a + b + a) == 7 && ev(-(a + b)) == -5, "a chain and a nested negate");
+  c: Expr = a;
+  c += b;
+  assert(ev(c) == 5, "a compound assignment into an enum local: {ev(c)}");
+  s = 0;
+  for i in 1..4 {
+    s += ev(Num { v: i } + Num { v: 10 });
+  }
+  // 11 + 12 + 13
+  assert(s == 36, "in a loop: {s}");
+  x = Lit { v: 2 };
+  y = Lit { v: 3 };
+  p = Pair { a: x, b: y };
+  // `x + y` is `Lit`'s own (2 * 100 + 3); `p + x` is `Unit`'s, a pair of the pair and 2
+  assert(uv(x + y) == 203, "the variant's own operator: {uv(x + y)}");
+  assert(uv(p + x) == 232, "the enum's on a variant of another kind: {uv(p + x)}");
+  println("variant operator ok");
+}
