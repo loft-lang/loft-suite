@@ -1,0 +1,110 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-F-ParamRef`, `@FR-B-Ref-Write`, `@FR-F-ParamHeap` — A WHOLE WRITE THROUGH A `&` PARAMETER
+// LANDS IN THE PLACE WHEN THE CALLEE MAKES IT (@C185).
+//
+// `p = R { … }` through `p: &R` is written INTO the record the link names, whatever place the
+// argument names: a variable, a record field stored in line, a vector element.  So a second path
+// to the same place — the holder handed beside its field, the same variable handed by value, a
+// closure — reads the new record at once, and nothing is stored back after the call: a write the
+// callee makes through the holder is kept (it was undone), and an index with an effect runs once
+// (it ran again for the store-back and the write landed on the next element).  An in-line place
+// inside the written record is still a place afterwards, and a template's `&T` parameter writes
+// into the place at every instance whose `T` is a record (it swapped the handle, P3-D29).  Every value is computed by hand; none
+// may leak.
+//
+// The index with an effect is one loft cannot prove in range, and the warning that says so names
+// only the cures a `&` parameter takes: it takes a PLACE, so `v[i]!` and `?? <value>`, which are
+// expressions, are refused there (`@FR-N-Store`'s cure at a link position).
+//
+// @falsified-at: 6a6e70c5a6 — interpret exit 1 -> 0, native exit 1 -> 0
+// CHANNEL: the asserts; the warning's text.
+//
+// @EXPECT_WARNING: an index tested against `len(v)`) at
+
+struct In { n: integer, t: text }
+struct Out { a: In, k: integer }
+struct Mid { a: In, k: integer }
+struct Top { m: Mid, z: integer }
+
+fn put_seen(slot: &In, o: Out) -> text { slot.n = 5; slot = In { n: slot.n, t: "five" }; o.a.t }
+fn put_el(slot: &In, v: vector<In>) -> text { slot = In { n: 6, t: "six" }; v[0].t }
+fn lost(x: &In, h: Out) { h.a.t = "new"; x.n = 5; x = In { n: x.n, t: x.t }; }
+fn both(e: &In, a: In) -> text { e = In { n: 20, t: "TWO" }; "{a.t}:{a.n}" }
+fn rep(e: &In) { e = In { n: 20, t: "TWO" }; }
+fn nxt(c: &integer) -> integer { c += 1; c }
+fn zap(o: &Mid, i: &In) { o = Mid { a: In { n: 7, t: "seven" }, k: 3 }; i = In { n: 5, t: i.t }; }
+fn names(v: vector<In>) -> text { r = ""; for e in v { r += "{e.t}:{e.n} "; } r }
+
+fn test_the_holder_reads_the_field_written_whole() {
+  o = Out { a: In { n: 1, t: "one" }, k: 0 };
+  inside = put_seen(o.a, o);
+  assert(inside == "five" && o.a.t == "five" && o.a.n == 5, "{inside} {o.a.t}:{o.a.n}");
+}
+
+fn test_the_vector_reads_the_element_written_whole() {
+  v = [In { n: 1, t: "one" }, In { n: 2, t: "two" }];
+  inside = put_el(v[0], v);
+  assert(inside == "six" && names(v) == "six:6 two:2 ", "{inside} {names(v)}");
+}
+
+fn test_a_write_through_the_holder_is_kept() {
+  o = Out { a: In { n: 1, t: "old" }, k: 0 };
+  lost(o.a, o);
+  assert(o.a.t == "new" && o.a.n == 5, "{o.a.t} {o.a.n}");
+}
+
+fn test_the_same_variable_by_value_reads_the_write() {
+  r = In { n: 2, t: "two" };
+  inside = both(r, r);
+  assert(inside == "TWO:20" && r.t == "TWO", "{inside} {r.t}");
+}
+
+fn test_a_closure_reads_the_write() {
+  r = In { n: 2, t: "two" };
+  see = fn() -> text { "{r.t}:{r.n}" };
+  rep(r);
+  assert(see() == "TWO:20" && r.n == 20, "{see()}");
+}
+
+fn test_the_place_is_evaluated_once() {
+  v = [In { n: 1, t: "one" }, In { n: 2, t: "two" }, In { n: 3, t: "three" }];
+  k = 0;
+  rep(v[nxt(k)]);
+  assert(names(v) == "one:1 TWO:20 three:3 " && k == 1, "{names(v)} k={k}");
+  ws = [Out { k: 1, a: In { n: 1, t: "one" } }, Out { k: 2, a: In { n: 2, t: "two" } }];
+  j = -1;
+  rep(ws[nxt(j)].a);
+  assert(ws[0].a.t == "TWO" && ws[1].a.t == "two" && j == 0, "{ws[0].a.t} {ws[1].a.t} j={j}");
+}
+
+fn test_through_a_function_value() {
+  o = Out { a: In { n: 1, t: "old" }, k: 0 };
+  g = rep;
+  g(o.a);
+  assert(o.a.n == 20 && o.a.t == "TWO", "{o.a.n} {o.a.t}");
+}
+
+fn test_an_in_line_place_inside_stays_a_place() {
+  x = Top { m: Mid { a: In { n: 1, t: "one" }, k: 0 }, z: 0 };
+  zap(x.m, x.m.a);
+  assert(x.m.a.n == 5 && x.m.a.t == "seven" && x.m.k == 3, "{x.m.a.n} {x.m.a.t} {x.m.k}");
+}
+
+fn put<T>(slot: &T, x: T) { slot = x; }
+fn put_seen<T>(slot: &T, other: T, x: T) -> T { slot = x; other }
+
+fn test_a_template_ref_parameter_writes_into_the_place() {
+  o = Out { a: In { n: 1, t: "one" }, k: 0 };
+  put(o.a, In { n: 4, t: "four" });
+  b = In { n: 3, t: "b" };
+  r = In { n: 2, t: "two" };
+  put(r, b);
+  b.n = 30;
+  seen = put_seen(r, r, In { n: 8, t: "new" });
+  i = 1;
+  put(i, 9);
+  assert(o.a.t == "four" && r.n == 8 && seen.t == "new" && b.n == 30 && i == 9,
+    "{o.a.t} {r.n} {seen.t} {b.n} {i}");
+}

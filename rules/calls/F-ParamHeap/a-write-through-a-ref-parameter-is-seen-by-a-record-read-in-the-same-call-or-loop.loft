@@ -1,0 +1,49 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-F-ParamHeap`, `@FR-F-ParamRef`, `@FR-R-ValueLocal`, `@FR-R-Scalar` — A WRITE THROUGH A `&`
+// PARAMETER IS SEEN BY A RECORD READ IN THE SAME CALL OR LOOP.
+//
+// `f(c.n, c)` hands a field to `x: &integer` and its record to a by-value `c`, one place two ways
+// (`(F-ParamHeap)`): `x += 10; c.n` reads the write.  A small record a callee only reads may be
+// carried as its fields (`(R-ValueLocal)`), and a loop may keep a field it reads in a register
+// (`(R-Scalar)`) — both only where nothing writes that field meanwhile.  A whole write through
+// a `&integer` parameter was read as a write of the callee's own frame, so `c.n` answered the
+// value from before the write: 7 for 17 on the interpreter and `--ship`, and in a loop around
+// `inc(c.n)` the C backend read 1 three times (P3-D9).  The write is now mapped to the place the
+// caller handed over.  Every value is computed by hand.
+//
+// @falsified-at: 6a6e70c5a6 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1
+//   -> 0, native 4 assertion failures -> 0
+// CHANNEL: the asserts.
+
+struct C { n: integer, m: integer }
+struct V { x: float, y: float }
+
+fn inc(x: &integer) { x += 1; }
+fn rd(c: C) -> integer { c.n }
+fn both(x: &integer, c: C) -> integer { x += 10; c.n }
+fn apart(x: &integer, v: V) -> float { x += 1; v.x + v.y }
+
+fn test_a_record_parameter_reads_the_write() {
+  c = C { n: 7, m: 2 };
+  assert(both(c.n, c) == 17 && c.n == 17, "{c.n}");
+}
+
+fn test_a_loop_reads_the_field_after_each_call() {
+  c = C { n: 1, m: 2 };
+  s = 0;
+  for _ in 0..3 { inc(c.n); s += c.n; }
+  assert(s == 9, "{s}");
+  t = 0;
+  for _ in 0..3 { inc(c.n); t += rd(c); }
+  assert(t == 18 && c.n == 7, "{t} {c.n}");
+}
+
+fn test_a_record_of_another_kind_is_unaffected() {
+  k = 0;
+  v = V { x: 1.5, y: 2.0 };
+  s = 0.0;
+  for _ in 0..4 { s += apart(k, v); }
+  assert(s == 14.0 && k == 4, "{s} {k}");
+}
