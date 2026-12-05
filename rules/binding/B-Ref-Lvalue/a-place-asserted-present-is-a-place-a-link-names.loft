@@ -1,0 +1,83 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-B-Ref-Lvalue` — the linked source is an lvalue, and an lvalue asserted present (`v[i]!`,
+// `@FR-N-Present`) is one: `x = &v[i]!` links the element and halts where it is absent, as the
+// `!` does, and the rest of the block reads `x` present — a field of it is no `τ?`, so a vector
+// field iterates.  It is the spelling a bind needs since a plain bind copies (@C181): a record
+// written through `x = v[i]!` must be linked, and the link of `v[i]` alone reads every field
+// nullable.  The `!` was refused (`&` requires an addressable operand): `E!` is `E ?? halt`, a
+// value, not the place.
+//
+// Crossed: a record element (written, its vector field iterated and grown), a hash lookup, a
+// scalar element, a `!` INSIDE the operand (`&v[i!]`, which discharges as before — the control),
+// and an absent element, past the end of a parameter's vector and of a local one whose index loft
+// bounds.
+//
+// @falsified-at: 30ad06189d — interpret exit 1 -> 0, native exit 1 -> 0 (the control refuses
+//   `r = &p.rooms[p.room]!`: "`&` requires an addressable operand").
+// HOLDS: leak, panic and asserts are clean on both trees and both backends.
+
+struct Room { n: integer, xs: vector<integer> }
+struct Place { rooms: vector<Room>, room: integer }
+struct Cell { key: integer, terrain: text, more: vector<text> }
+struct Grid { cells: hash<Cell[key]> }
+
+fn place() -> Place {
+  Place { rooms: [Room { n: 1, xs: [2, 3] }, Room { n: 4, xs: [10, 20] }], room: 1 }
+}
+
+fn sum_into(p: Place) -> integer {
+  r = &p.rooms[p.room]!;
+  t = 0;
+  for x in r.xs { t += x; }
+  r.n = t;
+  r.xs += [t];
+  t
+}
+
+fn test_a_record_element_is_written_through() {
+  p = place();
+  assert(sum_into(p) == 30, "the sum");
+  assert(p.rooms[1]!.n == 30 && p.rooms[1]!.xs == [10, 20, 30], "written through: {p.rooms[1]!.n} {p.rooms[1]!.xs}");
+  assert(p.rooms[0]!.n == 1 && p.rooms[0]!.xs == [2, 3], "the other room: {p.rooms[0]!.n}");
+}
+
+fn test_a_hash_lookup_is_written_through() {
+  g = Grid { cells: [] };
+  g.cells += [Cell { key: 3, terrain: "rock", more: ["a", "b"] }];
+  c = &g.cells[3]!;
+  for m in c.more { c.terrain += m; }
+  c.more += ["c"];
+  assert(g.cells[3]!.terrain == "rockab" && len(g.cells[3]!.more) == 3, "{g.cells[3]!.terrain}");
+}
+
+fn test_a_scalar_element_is_written_through() {
+  xs = [1, 2, 3];
+  i = 2;
+  k = &xs[i]!;
+  k += 40;
+  assert(xs == [1, 2, 43], "{xs}");
+}
+
+fn test_a_present_index_inside_the_operand_discharges() {
+  v = [Room { n: 1, xs: [] }, Room { n: 2, xs: [] }];
+  i: integer? = 1;
+  a = &v[i!];
+  a.n = 20;
+  assert(v[1]!.n == 20, "{v[1]!.n}");
+}
+
+// @EXPECT_FAIL: p.rooms[p.room] is null
+fn test_an_absent_element_halts() {
+  p = place();
+  p.room = 7;
+  _ = sum_into(p);
+}
+
+// @EXPECT_FAIL: v[3] is null
+fn test_an_index_past_a_bounded_end_halts() {
+  v = [Room { n: 1, xs: [] }];
+  r = &v[3]!;
+  r.n = 9;
+}
