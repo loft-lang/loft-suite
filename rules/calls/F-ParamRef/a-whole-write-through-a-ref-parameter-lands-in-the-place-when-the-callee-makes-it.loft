@@ -11,7 +11,10 @@
 // callee makes through the holder is kept (it was undone), and an index with an effect runs once
 // (it ran again for the store-back and the write landed on the next element).  An in-line place
 // inside the written record is still a place afterwards, and a template's `&T` parameter writes
-// into the place at every instance whose `T` is a record (it swapped the handle, P3-D29).  Every value is computed by hand; none
+// into the place at every instance whose `T` is a record (it swapped the handle, P3-D29).  A
+// nullable record and a struct-enum are written into alike — an empty nullable place is given
+// a record first — and the record itself, handed by value beside its link, reads the write
+// (`@FR-B-Disturb`: the overwritten place does not end).  Every value is computed by hand; none
 // may leak.
 //
 // The index with an effect is one loft cannot prove in range, and the warning that says so names
@@ -19,6 +22,8 @@
 // expressions, are refused there (`@FR-N-Store`'s cure at a link position).
 //
 // @falsified-at: 6a6e70c5a6 — interpret exit 1 -> 0, native exit 1 -> 0
+// @falsified-at: e7aef89f90 — interpret exit 1 -> 0, native exit 1 -> 0 (the nullable, struct-enum,
+//   record-beside-its-link and template-nullable tests)
 // CHANNEL: the asserts; the warning's text.
 //
 // @EXPECT_WARNING: an index tested against `len(v)`) at
@@ -107,4 +112,54 @@ fn test_a_template_ref_parameter_writes_into_the_place() {
   put(i, 9);
   assert(o.a.t == "four" && r.n == 8 && seen.t == "new" && b.n == 30 && i == 9,
     "{o.a.t} {r.n} {seen.t} {b.n} {i}");
+}
+
+struct Q { v: integer, t: text }
+struct T { k: integer, next: T? }
+enum E { A { s: text, n: integer }, B { w: integer, u: text } }
+
+fn sq(q: Q?) -> text { if q == null { return "."; } "{q.v}{q.t}" }
+fn st(t: T?) -> text { if t == null { return "."; } "{t.k},{st(t.next)}" }
+fn se(e: E) -> text { match e { A { s, n } => "a{n}{s}", B { w, u } => "b{w}{u}" } }
+fn put_q(slot: &Q?, other: Q?) -> text { slot = Q { v: 9, t: "n" }; sq(other) }
+fn put_e(slot: &E, other: E) -> text { slot = B { w: 9, u: "uu" }; se(other) }
+fn put_eq(slot: &E?) { slot = A { s: "", n: 7 }; }
+fn put_t(slot: &T, other: T) -> text { slot = T { k: 9 }; st(other) }
+fn put_any<X>(slot: &X, x: X) { slot = x; }
+
+fn test_a_nullable_place_is_written_into_or_given_a_record() {
+  x: Q? = Q { v: 1, t: "o" };
+  inside = put_q(x, x);
+  e: Q? = null;
+  put_q(e, null);
+  assert(inside == "9n" && sq(x) == "9n" && sq(e) == "9n", "{inside} {sq(x)} {sq(e)}");
+}
+
+fn test_a_struct_enum_is_written_into() {
+  x: E = A { s: "ss", n: 1 };
+  inside = put_e(x, x);
+  y: E? = B { w: 2, u: "q" };
+  put_eq(y);
+  assert(inside == "b9uu" && se(x) == "b9uu" && se(y!) == "a7", "{inside} {se(x)} {se(y!)}");
+}
+
+fn test_the_record_itself_handed_by_value_beside_its_link_reads_the_write() {
+  y = T { k: 1, next: T { k: 2 } };
+  inside = put_t(y, y);
+  assert(inside == "9,." && st(y) == "9,.", "{inside} {st(y)}");
+}
+
+fn test_a_template_writes_into_a_nullable_place() {
+  a: Q? = Q { v: 1, t: "o" };
+  b: Q? = null;
+  put_any(a, Q { v: 9, t: "n" });
+  put_any(b, Q { v: 7, t: "s" });
+  assert(sq(a) == "9n" && sq(b) == "7s", "{sq(a)} {sq(b)}");
+}
+
+fn test_a_closure_built_after_the_call_reads_the_new_record() {
+  x: Q? = null;
+  put_q(x, null);
+  see = fn() -> text { sq(x) };
+  assert(see() == "9n", "{see()}");
 }
