@@ -1,0 +1,70 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A plain bind of an out-of-line child (`k = m.left`) holds the value it was bound to when a
+// CALLEE writes that child through its parameter.
+//
+// `k = m.left` copies (@FR-B-Copy); the compiler keeps it a view (@FR-B-View) only where the
+// copy cannot be observed, and a callee that writes the place the bind names observes it — the
+// event the view walk takes from the callee's written-parameter summary.  That summary missed
+// two ways a callee writes its parameter's child:
+//
+//   - through a rewrite that claims, resets or moves the child (`t.left = Tree {…}` built in
+//     the child itself, `h.next = Node { v, next: h.next }` demoting the old child) — the ops
+//     the rewrites emit were not counted as writes of the field they name;
+//   - through a LINK local (`cur = &t.left; cur = Tree {…}`) — a write rooted at the link was
+//     not carried back to the parameter the link was bound from.
+//
+// Either way `k` stayed a view and read the callee's new child: `(- 2 -)` where the bind took
+// `(- 3 -)`, on both backends, with nothing said.  The rows below write the child every way a
+// callee can — built in place, through a link, demoted, moved up, written back from a call, a
+// copy and a null — and a recursive callee whose deepest call writes through a link.
+//
+// @falsified-at: cfe2f92ee4 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 1 assertion failures -> 0
+// @falsified-by: tests/falsified/a-bind-of-a-child-is-copied-where-a-callee-writes-that-child.patch — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 1 assertion failures -> 0
+
+struct Tree { k: integer, left: Tree?, right: Tree? }
+struct Node { v: integer, next: Node? }
+
+fn ts(t: Tree?) -> text { if t == null { return "-"; } "({ts(t.left)} {t.k} {ts(t.right)})" }
+fn ns(h: Node?) -> text { if h == null { return "-"; } "{h.v}.{ns(h.next)}" }
+
+fn lit(t: Tree) { t.left = Tree { k: 2 }; }
+fn slot(t: Tree) { cur = &t.left; cur = Tree { k: 2 }; }
+fn demote(h: Node) { h.next = Node { v: 2, next: h.next }; }
+fn mv(t: Tree) { t.left = t.left.left; }
+fn ins(t: Tree?, k: integer) -> Tree? {
+  if t == null { return Tree { k: k }; }
+  if k < t.k { t.left = ins(t.left, k); } else { t.right = ins(t.right, k); }
+  t
+}
+fn wb(t: Tree) { t.left = ins(t.left, 1); }
+fn cp(t: Tree, g: Tree) { t.left = g; }
+fn nul(t: Tree) { t.left = null; }
+fn rec(t: Tree, n: integer) -> text {
+  if n == 0 { cur = &t.left; cur = Tree { k: 0 }; return ""; }
+  k = t.left;
+  rec(t, n - 1);
+  ts(k)
+}
+
+fn main() {
+  a = Tree { k: 5, left: Tree { k: 3 } }; ka = a.left; lit(a);
+  assert(ts(ka) == "(- 3 -)" && ts(a) == "((- 2 -) 5 -)", "built in place: {ts(ka)} {ts(a)}");
+  b = Tree { k: 5, left: Tree { k: 3 } }; kb = b.left; slot(b);
+  assert(ts(kb) == "(- 3 -)" && ts(b) == "((- 2 -) 5 -)", "through a link: {ts(kb)} {ts(b)}");
+  c = Node { v: 1, next: Node { v: 3 } }; kc = c.next; demote(c);
+  assert(ns(kc) == "3.-" && ns(c) == "1.2.3.-", "demoted: {ns(kc)} {ns(c)}");
+  d = Tree { k: 5, left: Tree { k: 3, left: Tree { k: 1 } } }; kd = d.left; mv(d);
+  assert(ts(kd) == "((- 1 -) 3 -)" && ts(d) == "((- 1 -) 5 -)", "moved up: {ts(kd)} {ts(d)}");
+  e = Tree { k: 5, left: Tree { k: 3 } }; ke = e.left; wb(e);
+  assert(ts(ke) == "(- 3 -)" && ts(e) == "(((- 1 -) 3 -) 5 -)", "written back: {ts(ke)} {ts(e)}");
+  f = Tree { k: 5, left: Tree { k: 3 } }; kf = f.left; cp(f, Tree { k: 7 });
+  assert(ts(kf) == "(- 3 -)" && ts(f) == "((- 7 -) 5 -)", "a copy: {ts(kf)} {ts(f)}");
+  g = Tree { k: 5, left: Tree { k: 3 } }; kg = g.left; nul(g);
+  assert(ts(kg) == "(- 3 -)" && ts(g) == "(- 5 -)", "a null: {ts(kg)} {ts(g)}");
+  m = Tree { k: 5, left: Tree { k: 3 } }; km = m.left;
+  inner = rec(m, 1);
+  assert(inner == "(- 3 -)" && ts(km) == "(- 3 -)" && ts(m) == "((- 0 -) 5 -)",
+    "recursive: {inner} {ts(km)} {ts(m)}");
+}
