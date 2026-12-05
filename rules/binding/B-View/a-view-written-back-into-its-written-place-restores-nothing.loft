@@ -1,18 +1,21 @@
 // Copyright (c) 2026 Jurjen Stellingwerff
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //
-// A VIEW WRITTEN BACK INTO ITS WRITTEN PLACE RESTORES NOTHING (`@FR-B-View` crossed with
-// `@FR-B-Disturb`'s overwrite).  `keep = st.lib` is a view of the place `st.lib`; a write into
-// that place does not end it — an overwritten place stays — so the view reads what the place
-// holds now, and `st.lib = keep` copies the place onto itself.  The save-and-restore spelling
-// therefore leaves the new value in place, on every backend, and the compiler says so at the
-// write-back (`warning[view-written-back]`); `keep = Lib { ..st.lib }` is the backup that
-// restores.
+// A VIEW WRITTEN BACK INTO ITS WRITTEN PLACE RESTORES NOTHING (`@FR-B-Ref-Alias` /
+// `@FR-B-View` crossed with `@FR-B-Disturb`'s overwrite).  A plain bind copies and `&` links
+// (`@FR-B-Copy`): `keep = st.lib` holds the place's value AT THE BIND, so the save-and-restore
+// spelling restores it.  `keep = &st.lib` is a link to the place `st.lib`; a write into that
+// place does not end it — an overwritten place stays — so the link reads what the place holds
+// now, and `st.lib = keep` copies the place onto itself.  The linked save-and-restore therefore
+// leaves the new value in place, on every backend, and the compiler says so at the write-back
+// (`warning[view-written-back]`); the plain bind, or `keep = Lib { ..st.lib }`, is the backup
+// that restores.
 //
-// Axes it MOVES: what wrote the place (a whole record, a field inside it, an enclosing
-// record), the place (a struct field, a vector element, a nullable field), the path (straight,
-// an `if` arm, a loop).  Values hand-computed: each restore answers the value written last;
-// the copy restores "core".
+// Axes it MOVES: the bind (plain, `&`); what wrote the place (a whole record, a field inside
+// it, an enclosing record), the place (a struct field, a vector element, a nullable field), the
+// path (straight, an `if` arm, a loop).  Values hand-computed: each plain restore answers the
+// value the place held at the bind ("core", the element "a", the inner "ai"); each linked
+// restore answers the value written last; the copy restores "core".
 //
 // @EXPECT_WARNING: 'k_field' is a view of the place it is written back into
 // @EXPECT_WARNING: 'k_inner' is a view of the place it is written back into
@@ -38,39 +41,79 @@ fn mk() -> State {
   State { lib: Lib { name: "core" }, a: A { lib: Lib { name: "ai" }, k: 0 }, depth: 0 }
 }
 
-fn c_field() -> text { st = mk(); k_field = st.lib; st.lib = Lib { name: "g1" }; st.lib = k_field; st.lib.name }
-fn c_inner() -> text { st = mk(); k_inner = st.lib; st.lib.name = "g2"; st.lib = k_inner; st.lib.name }
+// The plain bind copies: the write-back restores the value at the bind.
+fn c_field() -> text { st = mk(); p_field = st.lib; st.lib = Lib { name: "g1" }; st.lib = p_field; st.lib.name }
+fn c_inner() -> text { st = mk(); p_inner = st.lib; st.lib.name = "g2"; st.lib = p_inner; st.lib.name }
 fn c_arm() -> text {
   st = mk();
-  k_arm = st.lib;
+  p_arm = st.lib;
   if st.depth == 0 { st.lib = Lib { name: "g3" }; }
-  st.lib = k_arm;
+  st.lib = p_arm;
   st.lib.name
 }
 fn c_elem() -> text {
   v = [Lib { name: "a" }, Lib { name: "b" }];
-  k_elem = v[0];
+  p_elem = v[0];
   v[0] = Lib { name: "g4" };
-  v[0] = k_elem;
+  v[0] = p_elem;
   v[0].name
 }
 fn c_loop() -> text {
   st = mk();
-  k_loop = st.lib;
+  p_loop = st.lib;
   for i in 0..3 { st.lib = Lib { name: "g5{i}" }; }
-  st.lib = k_loop;
+  st.lib = p_loop;
   st.lib.name
 }
 fn c_outer() -> text {
   st = mk();
-  k_outer = st.a.lib;
+  p_outer = st.a.lib;
   st.a = A { lib: Lib { name: "g6" }, k: 1 };
-  st.a.lib = k_outer;
+  st.a.lib = p_outer;
   st.a.lib.name
 }
 fn c_slot() -> text {
   n = N { lib: Lib { name: "core" } };
-  k_slot = n.lib;
+  p_slot = n.lib;
+  n.lib = Lib { name: "g7" };
+  n.lib = p_slot;
+  n.lib!.name
+}
+// The `&` twins: a link reads the place as written, so the write-back restores nothing and
+// draws `view-written-back`.
+fn l_field() -> text { st = mk(); k_field = &st.lib; st.lib = Lib { name: "g1" }; st.lib = k_field; st.lib.name }
+fn l_inner() -> text { st = mk(); k_inner = &st.lib; st.lib.name = "g2"; st.lib = k_inner; st.lib.name }
+fn l_arm() -> text {
+  st = mk();
+  k_arm = &st.lib;
+  if st.depth == 0 { st.lib = Lib { name: "g3" }; }
+  st.lib = k_arm;
+  st.lib.name
+}
+fn l_elem() -> text {
+  v = [Lib { name: "a" }, Lib { name: "b" }];
+  k_elem = &v[0];
+  v[0] = Lib { name: "g4" };
+  v[0] = k_elem;
+  v[0].name
+}
+fn l_loop() -> text {
+  st = mk();
+  k_loop = &st.lib;
+  for i in 0..3 { st.lib = Lib { name: "g5{i}" }; }
+  st.lib = k_loop;
+  st.lib.name
+}
+fn l_outer() -> text {
+  st = mk();
+  k_outer = &st.a.lib;
+  st.a = A { lib: Lib { name: "g6" }, k: 1 };
+  st.a.lib = k_outer;
+  st.a.lib.name
+}
+fn l_slot() -> text {
+  n = N { lib: Lib { name: "core" } };
+  k_slot = &n.lib;
   n.lib = Lib { name: "g7" };
   n.lib = k_slot;
   n.lib!.name
@@ -79,12 +122,19 @@ fn c_slot() -> text {
 fn c_copy() -> text { st = mk(); keep = Lib { ..st.lib }; st.lib = Lib { name: "g8" }; st.lib = keep; st.lib.name }
 
 fn main() {
-  assert(c_field() == "g1", "c_field {c_field()}");
-  assert(c_inner() == "g2", "c_inner {c_inner()}");
-  assert(c_arm() == "g3", "c_arm {c_arm()}");
-  assert(c_elem() == "g4", "c_elem {c_elem()}");
-  assert(c_loop() == "g52", "c_loop {c_loop()}");
-  assert(c_outer() == "g6", "c_outer {c_outer()}");
-  assert(c_slot() == "g7", "c_slot {c_slot()}");
+  assert(c_field() == "core", "c_field {c_field()}");
+  assert(c_inner() == "core", "c_inner {c_inner()}");
+  assert(c_arm() == "core", "c_arm {c_arm()}");
+  assert(c_elem() == "a", "c_elem {c_elem()}");
+  assert(c_loop() == "core", "c_loop {c_loop()}");
+  assert(c_outer() == "ai", "c_outer {c_outer()}");
+  assert(c_slot() == "core", "c_slot {c_slot()}");
+  assert(l_field() == "g1", "l_field {l_field()}");
+  assert(l_inner() == "g2", "l_inner {l_inner()}");
+  assert(l_arm() == "g3", "l_arm {l_arm()}");
+  assert(l_elem() == "g4", "l_elem {l_elem()}");
+  assert(l_loop() == "g52", "l_loop {l_loop()}");
+  assert(l_outer() == "g6", "l_outer {l_outer()}");
+  assert(l_slot() == "g7", "l_slot {l_slot()}");
   assert(c_copy() == "core", "c_copy {c_copy()}");
 }

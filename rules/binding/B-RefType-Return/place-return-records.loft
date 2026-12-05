@@ -3,7 +3,7 @@
 //
 // @FR-B-RefType-Return — a call of a `-> &T` function stands for the returned place in every
 // position a place can stand: writing argument, field write, whole-record write, method chain,
-// plain bind (view for records, materialised on disturbance), `&` link, single-parameter
+// plain bind (a copy of the place's value at the bind, `@FR-B-Copy`), `&` link, single-parameter
 // branches, nullable element access, out-of-line field slots, struct-enums, and `&(…)` tuples.
 //
 // @falsified-at: d63f9a324 — refused at parse (`a return type ... holds a value and cannot be a link`).
@@ -11,6 +11,7 @@
 // ARMED: no instrument needed (default `--mode both-c` assertion + store-leak check).
 // WITNESS: `enemy_at` / `first` refused at parse before `@PLN232`; with `@PLN232` every assertion passes.
 // HOLDS: every assertion passes and zero stores leak on both backends.
+// @EXPECT_WARNING: an index loft cannot prove in range may be past the end
 
 struct Enemy { hp: integer }
 struct State {
@@ -50,7 +51,9 @@ fn target_enemy(s: State, boss_mode: boolean) -> &Enemy {
   s.enemies[0]
 }
 
-fn at_enemy(s: State, i: integer) -> &Enemy? { s.enemies[i] }
+// A place that may be missing is `-> &Enemy`, never `&Enemy?`: the `?` of a writable place
+// return is what the place holds (@C182).
+fn at_enemy(s: State, i: integer) -> &Enemy { s.enemies[i] }
 
 fn left_slot(t: Tree) -> &Tree? { t.left }
 
@@ -77,17 +80,22 @@ fn main() {
   replace_enemy(first(s), 44);
   assert_eq(s.enemies[0].hp, 44, "replace_enemy(&Enemy) through accessor");
 
-  // 3: plain bind is a view (B-View); reassigned plain bind copies (O-Proxy)
+  // 3: plain bind copies (B-Copy): the write lands in the copy, 44 - 4 = 40, the element keeps 44;
+  // its `&` twin writes through, 44 - 4 = 40; reassigned plain bind copies (O-Proxy)
   v = first(s);
   v.hp -= 4;
-  assert_eq(s.enemies[0].hp, 40, "plain bind of record accessor views");
+  assert_eq(s.enemies[0].hp, 44, "plain bind of record accessor copies");
+  assert_eq(v.hp, 40, "the copy takes the write");
+  vl = &first(s);
+  vl.hp -= 4;
+  assert_eq(s.enemies[0].hp, 40, "& link to record accessor writes through");
   r = first(s);
   assert_eq(r.hp, 40, "reassigned local initially reads element");
   r = Enemy { hp: 999 };
   assert_eq(s.enemies[0].hp, 40, "reassigned local does not overwrite element");
   assert_eq(r.hp, 999, "reassigned local holds new record");
 
-  // 4: plain bind + container growth materialises the view (B-Disturb)
+  // 4: plain bind across container growth keeps its own copy (B-Copy, B-Disturb)
   mv = first(s);
   s.enemies += [Enemy { hp: 10 }];
   mv.hp = 1;
@@ -113,11 +121,11 @@ fn main() {
   assert_eq(s.enemies[0].hp, 77, "branch false arm writes enemies[0]");
   assert_eq(s.boss.hp, 180, "branch true arm writes boss");
 
-  // 8: nullable dynamic-index accessor (in-bounds lands, OOB is H-WriteNull no-op)
+  // 8: a dynamic-index accessor (in-bounds lands, OOB names no place: H-WriteNull no-op)
   at_enemy(s, 1).hp = 66;
-  assert_eq(s.enemies[1].hp, 66, "nullable accessor in-bounds write lands");
+  assert_eq(s.enemies[1].hp, 66, "index accessor in-bounds write lands");
   at_enemy(s, 99).hp = 123;
-  assert_eq(len(s.enemies), 4, "nullable accessor OOB write is a safe no-op");
+  assert_eq(len(s.enemies), 4, "index accessor OOB write is a safe no-op");
 
   // 9: out-of-line field accessor populates a null child slot (B-OutOfLine)
   t = Tree { key: 1, left: null };

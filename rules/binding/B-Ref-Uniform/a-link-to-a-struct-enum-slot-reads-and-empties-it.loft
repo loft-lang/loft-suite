@@ -1,0 +1,76 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A LINK TO A STRUCT-ENUM SLOT READS AND EMPTIES IT (`@FR-B-Ref-Uniform`: a link is read and
+// written as its source is, a nullable slot included).  A `Sh?` field or `vector<Sh?>` element of
+// a struct-enum `Sh` keeps its absence in its own tag word (`@FR-L-Null`), so `r = &h.su` and a
+// `&Sh?` parameter hold the slot's record, which is never itself null.  Read through the link, an
+// absent slot answered as a record of zeroes (`r.key ?? -1` gave 0), and `r = null` copied
+// nothing and left the slot present.  A field and an element; a read, a `null`, a fill, a source
+// that may be absent (both states); a `&` parameter; a link to a plain local as the control.
+// Each value is computed by hand.
+//
+// @falsified-at: `LOFT_NO_LINK_ENUM_SLOT=1`, which reads the link as a handle and copies the null:
+//   interpret and native answer "absent through a link: 0" -> ok.
+// CHANNEL: the asserts, on both backends.
+// HOLDS: the leak gate and the strict store checks on both backends.
+//
+// @catches: LOFT_NO_MAYBE_SOURCE_OWNS — a call's record written through a source that may be
+//   absent (`rb = maybe(9)`, `h.e = maybe(9)`) is named as a borrow, so nothing frees it: one store
+//   per write, both backends.
+
+enum Sh { Sq { key: integer }, Ci { key: integer, r: integer } }
+struct H { n: integer, su: Sh?, svs: vector<Sh?>, m: integer }
+
+fn full() -> H {
+  h = H { n: 1, su: Ci { key: 6, r: 3 }, m: 2 };
+  h.svs += [Ci { key: 6, r: 3 }, Sq { key: 5 }];
+  h
+}
+fn bare() -> H {
+  h = H { n: 1, m: 2 };
+  h.svs += [null, Sq { key: 5 }];
+  h
+}
+// The write on a key no row uses makes the `&` a writer, so the parameter holds the slot.
+fn key_of(r: &Sh?) -> integer { k = r.key ?? -1; if k == 12345 { r.key = 0; } k }
+fn maybe(k: integer) -> Sh? { if k > 0 { Sq { key: k } } else { null } }
+
+fn main() {
+  a = bare();
+  r = &a.su;
+  assert((r.key ?? -1) == -1 && r == null, "absent through a link: {r.key ?? -1}");
+  e = &a.svs[0];
+  assert((e.key ?? -1) == -1 && e == null, "an absent element through a link: {e.key ?? -1}");
+  assert(key_of(a.su) == -1 && key_of(a.svs[0]) == -1, "absent through a & parameter");
+
+  b = full();
+  rb = &b.su;
+  assert((rb.key ?? -1) == 6, "present through a link: {rb.key ?? -1}");
+  rb = null;
+  assert(b.su == null && (b.su.key ?? -1) == -1 && b.n + b.m == 3, "a null through a link");
+  eb = &b.svs[0];
+  eb = null;
+  assert(b.svs[0] == null && (b.svs[1].key ?? -1) == 5, "a null into an element through a link");
+
+  rb = Sq { key: 7 };
+  assert((b.su.key ?? -1) == 7, "a fill after the null: {b.su.key ?? -1}");
+  rb = maybe(0);
+  assert(b.su == null, "a source that is absent empties the slot");
+  rb = maybe(9);
+  assert((b.su.key ?? -1) == 9, "a source that is present fills it: {b.su.key ?? -1}");
+
+  x: Sh? = Ci { key: 4, r: 1 };
+  lx = &x;
+  lx = null;
+  assert(x == null, "the control: a link to a plain local");
+
+  for i in 0..3 {
+    c = full();
+    rc = &c.su;
+    rc = null;
+    rc = maybe(i);
+    assert((c.su.key ?? -1) == if i > 0 { i } else { -1 }, "round {i}: {c.su.key ?? -1}");
+  }
+  println("ok");
+}

@@ -1,0 +1,84 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A CALL INSIDE AN ANSWERED LITERAL IS BUILT IN THE LITERAL'S STORE (`@FR-R-HostStore`, the
+// RESULT clause).  `dbl` rebuilds every node, each `match` arm a literal whose children are calls
+// to itself (`Add { l: dbl(l), r: dbl(r) }`), with no result bound before the literal.  Each such
+// call is handed a buffer naming the literal's own store, so its answer is adopted by number;
+// handed the caller's buffer, a buffer that names no store, each child claimed a store of its
+// own, the field copied it and the let-go left that store with no owner.  Each value is computed
+// by hand (`ev` is linear, so `ev(dbl(x)) == 2 * ev(x)`); the leak gate holds every store.
+//
+// @falsified-at: `LOFT_NO_HOST_NODE_STORE=1`, which hands the calls the caller's buffer again:
+//   interpret and native fail the leak gate (one store per child call), the store records
+//   report it (own_sweep CAUGHT) -> ok.
+// CHANNEL: the asserts, the leak gate and the strict store checks.
+// @ARMED: LOFT_STRICT_STORES=1
+// HOLDS: every assertion and the leak gate on all three backends, with the clause and without
+//   it (`LOFT_NO_HOST_RESULT=1`).
+
+enum Expr { Num { v: integer }, Add { l: Expr, r: Expr }, Neg { e: Expr }, Tri { a: Expr, b: Expr, c: Expr } }
+struct H { e: Expr }
+
+fn ev(x: Expr) -> integer {
+  match x {
+    Num { v } => v,
+    Add { l, r } => ev(l) + ev(r),
+    Neg { e } => 0 - ev(e),
+    Tri { a, b, c } => ev(a) + 10 * ev(b) + 100 * ev(c)
+  }
+}
+
+fn size(x: Expr) -> integer {
+  match x {
+    Num { v } => 1,
+    Add { l, r } => 1 + size(l) + size(r),
+    Neg { e } => 1 + size(e),
+    Tri { a, b, c } => 1 + size(a) + size(b) + size(c)
+  }
+}
+
+// every arm builds a variant; no catch-all, no result bound before a literal
+fn dbl(x: Expr) -> Expr {
+  match x {
+    Num { v } => Num { v: v * 2 },
+    Add { l, r } => Add { l: dbl(l), r: dbl(r) },
+    Neg { e } => Neg { e: dbl(e) },
+    Tri { a, b, c } => Tri { a: dbl(a), b: dbl(b), c: dbl(c) }
+  }
+}
+
+// t(0) = 1, t(d) = Tri(t(d-1), 1, -t(d-1)): ev = 10 - 99 * ev(t(d-1)), size = 2 * size + 3
+fn tower(d: integer) -> Expr {
+  if d == 0 { return Num { v: 1 }; }
+  Tri { a: tower(d - 1), b: Num { v: 1 }, c: Neg { e: tower(d - 1) } }
+}
+
+fn main() {
+  x = Add { l: Num { v: 2 }, r: Neg { e: Num { v: 3 } } };
+  y = dbl(x);
+  assert(ev(y) == -2 && size(y) == 4 && ev(x) == -1, "bound: {ev(y)} {size(y)} {ev(x)}");
+  assert(ev(dbl(x)) == -2, "read in place: {ev(dbl(x))}");
+  assert(ev(dbl(dbl(x))) == -4, "an answer handed on: {ev(dbl(dbl(x)))}");
+  t = Tri { a: Num { v: 1 }, b: Num { v: 2 }, c: Num { v: 3 } };
+  assert(ev(dbl(t)) == 642, "three children: {ev(dbl(t))}");
+  z = Add { l: dbl(x), r: Num { v: 5 } };
+  assert(ev(z) == 3, "inside a caller's literal: {ev(z)}");
+  h = H { e: Num { v: 0 } };
+  h.e = dbl(x);
+  assert(ev(h.e) == -2, "into a field: {ev(h.e)}");
+  v: vector<Expr> = [];
+  v += [dbl(t)];
+  assert(ev(v[0]) == 642, "an element: {ev(v[0])}");
+  k = 0;
+  for _ in 0..300 {
+    w = dbl(x);
+    k += ev(w);
+  }
+  assert(k == -600, "rebuilt in a loop: {k}");
+  big = tower(8);
+  assert(size(big) == 1021 && ev(big) == 8304702249851281, "a tower: {size(big)} {ev(big)}");
+  d = dbl(big);
+  assert(size(d) == 1021 && ev(d) == 16609404499702562, "a tower rebuilt: {size(d)} {ev(d)}");
+  println("node store ok");
+}

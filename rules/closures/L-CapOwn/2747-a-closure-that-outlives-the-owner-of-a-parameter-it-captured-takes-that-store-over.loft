@@ -1,0 +1,174 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// loft#2747, `@FR-L-CapOwn`, @C180 — A CLOSURE THAT OUTLIVES THE OWNER OF A PARAMETER IT
+// CAPTURED TAKES THAT STORE OVER (`@FR-H-Drop`: a taken record's hook runs once, at the
+// closure's release).  `mk` returns a closure that shares its record parameter
+// (`(L-CapHeap)`).  Kept past the argument's owner — in a local of an outer scope, or returned —
+// the closure takes the store over on that run: it answers the record it was built over, and a
+// write through the owner before the owner's end is still seen inside.  Before, the owner's
+// release freed the store the closure read (`null`), or a loop reused the literal's store and
+// the closure answered the last pass's record.
+//
+// Expected, hand-computed: `mk(P { x: a, y: b })()` is `a * 100 + b`; a closure kept from the
+// pass with `i == k` answers `k * 100 + k`.
+//
+// @catches: LOFT_NO_CAPTURE_TAKEOVER
+// @falsified-at: fcb6401043 (tuxedo-work before the take-over) — interpret and native: the first
+//   cell to fail is c2, a loop literal kept from the first pass, `303` for `101`; c3 answers
+//   null (a use after free), c5 `303 303`.  c8 (a record with a drop hook): on 6eea1c2b7e the
+//   hook ran at the owner's end and again at the closure's release, "a value was released twice".
+// CHANNEL: the value assertions, on both backends.
+// HOLDS: every other `(L-CapOwn)` cell, on both backends, with the take-over and without it
+//   (`LOFT_NO_CAPTURE_TAKEOVER=1`).
+
+struct P { x: integer, y: integer }
+
+fn mk(p: const P) -> fn() -> integer {
+  fn() -> integer { p.x * 100 + p.y }
+}
+
+// The drop-hook trace c8 reads.
+fn trace_path() -> text { return "loft_2747_struct_trace.tmp"; }
+
+fn note(s: text) {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  if cur != "" { cur += ","; }
+  cur += s;
+  bytes: vector<u8> = [];
+  for c in cur { bytes += [c as u8 ?? 0]; }
+  if !write_bytes(trace_path(), bytes) { println("trace write failed"); }
+}
+
+fn drain() -> text {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  empty: vector<u8> = [];
+  if !write_bytes(trace_path(), empty) { println("trace clear failed"); }
+  return cur;
+}
+
+fn count(trace: text, item: text) -> integer {
+  n = 0;
+  for part in trace.split(',') {
+    if part == item { n += 1; }
+  }
+  n
+}
+
+// 1 — sharing: a write through the owner after the build is seen inside.
+fn c1() -> integer {
+  q = P { x: 1, y: 1 };
+  f = mk(q);
+  q.x = 5;
+  f()
+}
+
+// 2 — a literal argument in a loop, the closure kept from the first pass.
+fn c2() -> integer {
+  f = mk(P { x: 0, y: 0 });
+  for i in 1..4 {
+    g = mk(P { x: i, y: i });
+    if i == 1 { f = g; }
+  }
+  f()
+}
+
+// 3 — a named loop local, kept from the first pass.
+fn c3() -> integer {
+  f = mk(P { x: 0, y: 0 });
+  for i in 1..4 {
+    q = P { x: i, y: i };
+    g = mk(q);
+    if i == 1 { f = g; }
+  }
+  f()
+}
+
+// 4 — returned past the local it captured.
+fn outer(i: integer) -> fn() -> integer {
+  q = P { x: i, y: i };
+  mk(q)
+}
+
+// 5 — two holders, kept on different passes.
+fn c5() -> text {
+  a = mk(P { x: 0, y: 0 });
+  b = mk(P { x: 0, y: 0 });
+  for i in 1..4 {
+    g = mk(P { x: i, y: i });
+    if i == 1 { a = g; }
+    if i == 2 { b = g; }
+  }
+  "{a()} {b()}"
+}
+
+// 6 — a write after the keep, in the same pass, is seen inside.
+fn c6() -> integer {
+  f = mk(P { x: 0, y: 0 });
+  for i in 1..4 {
+    q = P { x: i, y: i };
+    g = mk(q);
+    if i == 1 {
+      f = g;
+      q.x = 7;
+    }
+  }
+  f()
+}
+
+// 7 — `continue` right after the keep, then `break`.
+fn c7() -> integer {
+  f = mk(P { x: 0, y: 0 });
+  for i in 1..5 {
+    g = mk(P { x: i, y: i });
+    if i == 1 {
+      f = g;
+      continue;
+    }
+    if i == 3 { break; }
+  }
+  f()
+}
+
+// 8 — a record with a drop hook: it runs once, the kept pass's at the closure's release.
+struct HP { x: integer, y: integer }
+fn OpDrop(self: HP) { note("d{self.x}"); }
+
+fn mkh(p: const HP) -> fn() -> integer {
+  fn() -> integer { p.x * 100 + p.y }
+}
+
+fn c8() {
+  f = mkh(HP { x: 0, y: 0 });
+  for i in 1..4 {
+    note("p{i}");
+    q = HP { x: i, y: i };
+    g = mkh(q);
+    if i == 1 { f = g; }
+    note("e{i}");
+  }
+  note("r{f()}");
+}
+
+fn main() {
+  assert(c1() == 501, "c1 sharing: {c1()}");
+  assert(c2() == 101, "c2 loop literal: {c2()}");
+  assert(c3() == 101, "c3 loop local: {c3()}");
+  f = outer(2);
+  z = P { x: 9, y: 9 };
+  assert(f() == 202, "c4 returned: {f()}");
+  assert(z.x == 9, "c4 later record: {z.x}");
+  assert(c5() == "101 202", "c5 two holders: {c5()}");
+  assert(c6() == 701, "c6 write after keep: {c6()}");
+  assert(c7() == 101, "c7 continue: {c7()}");
+  drain();
+  c8();
+  t = drain();
+  want = "p1,e1,p2,e2,d2,p3,e3,d3,r101";
+  assert(t.starts_with(want), "c8 hook order: {t}, want it to start {want}");
+  for id in ["d0", "d1", "d2", "d3"] {
+    assert(count(t, id) == 1, "c8 {id} ran {count(t, id)} times: {t}");
+  }
+  println("ok");
+}

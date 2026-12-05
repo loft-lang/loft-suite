@@ -1,25 +1,27 @@
 // Copyright (c) 2026 Jurjen Stellingwerff
 // SPDX-License-Identifier: LGPL-3.0-or-later
 // @falsified-by: tests/falsified/201-bind-copies-projection-views.patch — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 1 assertion failures -> 0
-// @C77 @C86 — whole-value binds copy, projections view, `&` binds a live reference.
+// @C77 @C86 — a plain bind copies (a whole value AND a projection), `&` binds a live reference.
 //
 // @PLN130 — the copy/view boundary, pinned end to end.
 //
-// Three rules decide what a binding means (doc/claude/formal/binding.md, C86):
+// Two rules decide what a binding means (doc/claude/formal/binding.md, C86):
 //
-//   B-Copy       a PLAIN bind of a WHOLE VALUE copies — a struct var, a vector var, and a
-//                VECTOR-typed field read (`av = bx.v`, the #415 shape). The bound name is
-//                independent; writing it never reaches the source.
-//   B-View       a STRUCT-typed PROJECTION (`w = o.inner`, `c = v[i]` where the element IS a
-//                struct) is a VIEW. It aliases WITHOUT `&`, because a struct projection names
-//                an interior place rather than taking a fresh whole value.
-//   B-Ref-Alias  `&` makes ANY binding a live link, scalar or heap.
+//   B-Copy       a PLAIN bind COPIES — a struct var, a vector var, a VECTOR-typed field read
+//                (`av = bx.v`, the #415 shape), AND a STRUCT-typed PROJECTION (`w = o.inner`,
+//                `c = v[i]` where the element IS a struct, `c = h[k]`). The bound name holds
+//                the source's value AT THE BIND; writing it never reaches the source.
+//   B-Ref-Alias  `&` makes ANY binding a live link, scalar or heap, projection included.
 //
-// Why this file exists. The two halves LOOK like one spelling, so the split reads as an
-// inconsistency (loft#774) and @PLN130 F7 proposed deleting B-View outright. Measuring the
-// whole boundary is what settled it: every cell below already conforms, on both backends, so
-// the split is the decision working rather than a defect — and it was resting on nothing, with
-// no test that would notice if a future change quietly moved a cell across.
+//   B-View is no longer a meaning: it is the optimisation that keeps a projection bind a view
+//   where no write can observe the difference (the read-only cell at the bottom).
+//
+// Why this file exists. The two spellings LOOK alike, and under the old view rule a struct
+// projection aliased without `&` while a whole value copied — the split read as an
+// inconsistency (loft#774) and @PLN130 F7 proposed deleting B-View.  The owner's ruling
+// (@PLN236 P2-R1) made every plain bind a copy and `&` the one link; each projection cell
+// below now asserts the copy and carries an `&` twin that asserts the link, so a change that
+// quietly moved a cell back across the boundary is noticed.
 //
 // Rules pinned: `@FR-B-Copy`, `@FR-B-View`, `@FR-B-Ref-Alias` (binding.md), and their heap
 // twins `@FR-H-Copy`, `@FR-H-View`, `@FR-H-Ref` (heap.md, whose Conformance row's programs —
@@ -37,16 +39,24 @@ struct Keyed { id: integer, n: integer }
 
 fn bump(b: Box) { b.n = 42; }
 
-fn param_elem_view(a: vector<Box>) {
+// A plain bind off a parameter copies like one off a local: the element stays 1, the copy
+// reads 42.  The `&` twin links: the element reads 42.
+fn param_elem_copies(a: vector<Box>) {
   c = a[0];
   c.n = 42;
-  assert(a[0].n == 42 && c.n == 42, "201 param vector[i] must view: {a[0].n}/{c.n}");
+  assert(a[0].n == 1 && c.n == 42, "201 param vector[i] must copy: {a[0].n}/{c.n}");
+  cl = &a[1];
+  cl.n = 42;
+  assert(a[1].n == 42 && cl.n == 42, "201 param & vector[i] must link: {a[1].n}/{cl.n}");
 }
 
-fn param_keyed_view(h: hash<Keyed[id]>) {
+fn param_keyed_copies(h: hash<Keyed[id]>) {
   c = h[1];
   c.n = 42;
-  assert(h[1].n == 42 && c.n == 42, "201 param hash[k] must view: {h[1].n}/{c.n}");
+  assert(h[1].n == 1 && c.n == 42, "201 param hash[k] must copy: {h[1].n}/{c.n}");
+  cl = &h[2];
+  cl.n = 42;
+  assert(h[2].n == 42 && cl.n == 42, "201 param & hash[k] must link: {h[2].n}/{cl.n}");
 }
 
 fn param_whole_vector_copies(a: vector<Box>) {
@@ -81,9 +91,9 @@ fn b_copy_cells() {
   x2.v[0].n = 42;
   assert(x1.v[0].n == 1 && x2.v[0].n == 42, "201 nested vector deep copy: {x1.v[0].n}");
 
-  // A VECTOR-typed field read is a whole value, not an interior place — it copies (#415).
-  // This is the one projection that does NOT view, and the reason is safety: aliasing the
-  // field's store without owning it dangled the binding when the struct was freed.
+  // A VECTOR-typed field read copies (#415) — it did so even under the old view rule, for
+  // safety: aliasing the field's store without owning it dangled the binding when the struct
+  // was freed.
   bx = WithVec { v: [Box { n: 1 }], m: 7 };
   av = bx.v;
   av[0].n = 42;
@@ -97,51 +107,73 @@ fn b_copy_cells() {
   param_whole_vector_copies([Box { n: 1 }]);
 }
 
-fn b_view_cells() {
-  // ---- B-View: a struct-typed projection aliases without `&` ----
+fn b_projection_cells() {
+  // ---- B-Copy: a struct-typed projection copies too; its `&` twin links ----
+  // Every source starts at 1 and every binding is written 42: the plain bind leaves the
+  // source at 1 (copy), the `&` twin leaves it at 42 (link).
 
   a = [Box { n: 1 }, Box { n: 2 }];
   c = a[0];
   c.n = 42;
-  assert(a[0].n == 42 && c.n == 42, "201 vector[i] must view: {a[0].n}/{c.n}");
+  assert(a[0].n == 1 && c.n == 42, "201 vector[i] must copy: {a[0].n}/{c.n}");
+  cl = &a[0];
+  cl.n = 42;
+  assert(a[0].n == 42 && cl.n == 42, "201 & vector[i] must link: {a[0].n}/{cl.n}");
 
-  // The container KIND does not change the answer — keyed collections view too.
+  // The container KIND does not change the answer — keyed collections copy too.
   h: hash<Keyed[id]> = [Keyed { id: 1, n: 1 }];
   hc = h[1];
   hc.n = 42;
-  assert(h[1].n == 42 && hc.n == 42, "201 hash[k] must view: {h[1].n}/{hc.n}");
+  assert(h[1].n == 1 && hc.n == 42, "201 hash[k] must copy: {h[1].n}/{hc.n}");
+  hl = &h[1];
+  hl.n = 42;
+  assert(h[1].n == 42 && hl.n == 42, "201 & hash[k] must link: {h[1].n}/{hl.n}");
 
   srt: sorted<Keyed[id]> = [Keyed { id: 1, n: 1 }];
   sc = srt[1];
   sc.n = 42;
-  assert(srt[1].n == 42 && sc.n == 42, "201 sorted[k] must view: {srt[1].n}/{sc.n}");
+  assert(srt[1].n == 1 && sc.n == 42, "201 sorted[k] must copy: {srt[1].n}/{sc.n}");
+  sl = &srt[1];
+  sl.n = 42;
+  assert(srt[1].n == 42 && sl.n == 42, "201 & sorted[k] must link: {srt[1].n}/{sl.n}");
 
   idx: index<Keyed[id]> = [Keyed { id: 1, n: 1 }];
   ic = idx[1];
   ic.n = 42;
-  assert(idx[1].n == 42 && ic.n == 42, "201 index[k] must view: {idx[1].n}/{ic.n}");
+  assert(idx[1].n == 1 && ic.n == 42, "201 index[k] must copy: {idx[1].n}/{ic.n}");
+  il = &idx[1];
+  il.n = 42;
+  assert(idx[1].n == 42 && il.n == 42, "201 & index[k] must link: {idx[1].n}/{il.n}");
 
-  // A struct-typed FIELD is an interior place, so it views — unlike the vector field above.
-  // These two lines are the whole B-Copy/B-View split, side by side.
+  // A struct-typed FIELD copies like the vector field above; `&` is the link.
   o = Outer { inner: Box { n: 1 }, m: 7 };
   w = o.inner;
   w.n = 42;
-  assert(o.inner.n == 42 && w.n == 42, "201 struct field must view: {o.inner.n}/{w.n}");
+  assert(o.inner.n == 1 && w.n == 42, "201 struct field must copy: {o.inner.n}/{w.n}");
+  wl = &o.inner;
+  wl.n = 42;
+  assert(o.inner.n == 42 && wl.n == 42, "201 & struct field must link: {o.inner.n}/{wl.n}");
 
-  // A chain stays a view however deep, in either order.
+  // A chain copies however deep, in either order; `&` links it.
   ov = [Outer { inner: Box { n: 1 }, m: 7 }];
   ow = ov[0].inner;
   ow.n = 42;
-  assert(ov[0].inner.n == 42 && ow.n == 42, "201 [i].field must view: {ov[0].inner.n}");
+  assert(ov[0].inner.n == 1 && ow.n == 42, "201 [i].field must copy: {ov[0].inner.n}");
+  owl = &ov[0].inner;
+  owl.n = 42;
+  assert(ov[0].inner.n == 42 && owl.n == 42, "201 & [i].field must link: {ov[0].inner.n}");
 
   fx = WithVec { v: [Box { n: 1 }], m: 7 };
   fc = fx.v[0];
   fc.n = 42;
-  assert(fx.v[0].n == 42 && fc.n == 42, "201 .field[i] must view: {fx.v[0].n}/{fc.n}");
+  assert(fx.v[0].n == 1 && fc.n == 42, "201 .field[i] must copy: {fx.v[0].n}/{fc.n}");
+  fcl = &fx.v[0];
+  fcl.n = 42;
+  assert(fx.v[0].n == 42 && fcl.n == 42, "201 & .field[i] must link: {fx.v[0].n}/{fcl.n}");
 
-  param_elem_view([Box { n: 1 }]);
-  ph: hash<Keyed[id]> = [Keyed { id: 1, n: 1 }];
-  param_keyed_view(ph);
+  param_elem_copies([Box { n: 1 }, Box { n: 1 }]);
+  ph: hash<Keyed[id]> = [Keyed { id: 1, n: 1 }, Keyed { id: 2, n: 1 }];
+  param_keyed_copies(ph);
 }
 
 fn b_ref_cells() {
@@ -179,7 +211,8 @@ fn in_place_cells() {
   for e in la { e.n = 9; }
   assert(la[0].n == 9 && la[1].n == 9, "201 loop var writes through: {la[0].n}/{la[1].n}");
 
-  // A view does not disturb what it names: reading one leaves value AND length alone.
+  // A read-only projection bind (kept a view by `@FR-B-View`, unobservable as one) does not
+  // disturb what it names: reading it leaves value AND length alone.
   ka = [Box { n: 11 }, Box { n: 22 }, Box { n: 33 }];
   kc = ka[1];
   assert(kc.n == 22 && len(ka) == 3, "201 read-only view: {kc.n}/{len(ka)}");
@@ -187,7 +220,7 @@ fn in_place_cells() {
 
 fn main() {
   b_copy_cells();
-  b_view_cells();
+  b_projection_cells();
   b_ref_cells();
   in_place_cells();
   println("201 PASSED");

@@ -3,11 +3,12 @@
 //
 // loft#1377 — a COLLECTION-typed element view materialises like its record twin.
 //
-// `(B-View-Depth)` in `formal/binding.md` makes a vector INDEX read a VIEW *"whatever the
-// element type"*, and `(B-Disturb)`'s fourth event (loft#1373) makes a growth a place-ending
-// one.  So `b = w[0]` on a `vector<vector<integer>>` whose container then grows must take its
-// own copy, exactly as `d = v[0]` on a `vector<S>` does.  It read `len(b) == 0` — silent on
-// both backends.
+// A plain bind copies (`@FR-B-Copy`), a vector INDEX read included *"whatever the element
+// type"*: `b = w[0]` on a `vector<vector<integer>>` holds the element's value at the bind,
+// exactly as `d = v[0]` on a `vector<S>` does, and `&` is the link.  The compiler keeps the
+// view where nothing can tell, and a growth of the container (`(B-Disturb)`'s fourth event,
+// loft#1373) is one of the writes that make it take the copy.  Under the view rule the copy
+// was missed: `b` read `len(b) == 0` — silent on both backends.
 //
 // The two halves of the machinery differ, which is why the record fix did not carry:
 // stripping the container dep is enough for a RECORD, because the record bind reads the deps
@@ -52,22 +53,32 @@ fn a_materialise_inside_a_loop_is_one_buffer() {
 }
 
 // CONTROL — the shape `85-store-lifetime-reference-default-views.loft` cell A measures: the
-// INNER vector grows, the view names the OUTER element SLOT and reads the repointed handle,
-// so it must still SEE the growth.
+// INNER vector grows.  @FR-B-Copy — the plain bind holds the three elements it named at the
+// bind; the `&` link names the OUTER element SLOT and reads the repointed handle, so it must
+// still SEE the growth.
 fn the_inner_realloc_control_is_unchanged() {
   vv: vector<vector<integer>> = [[1, 2, 3]];
   a = vv[0];
   vv[0] += [9];
-  assert(len(a) == 4, "control: a view of the outer slot sees the inner vector's growth");
+  assert(len(a) == 3, "control: a plain bind of the outer slot holds its value at the bind");
+  ww: vector<vector<integer>> = [[1, 2, 3]];
+  l = &ww[0];
+  ww[0] += [9];
+  assert(len(l) == 4, "control: a link to the outer slot sees the inner vector's growth");
 }
 
-// CONTROL — nothing disturbs the container, so the view stays a view and writes through.
-// This is the boundary a fix that copied every collection projection would cross.
-fn a_view_with_no_disturbance_still_writes_through() {
+// CONTROL — nothing disturbs the container.  @FR-B-Copy — a write through the plain bind
+// lands in its copy (3 + 1 = 4) and the container keeps its 3; through a `&` link it reaches
+// the container (both 4).
+fn with_no_disturbance_a_bind_copies_and_a_link_writes_through() {
   u: vector<vector<integer>> = [[1, 2, 3]];
   c = u[0];
   c += [9];
-  assert(len(c) == 4 && len(u[0]) == 4, "control: with nothing disturbing it the view aliases");
+  assert(len(c) == 4 && len(u[0]) == 3, "control: a write through a plain bind lands in its copy");
+  x: vector<vector<integer>> = [[1, 2, 3]];
+  l = &x[0];
+  l += [9];
+  assert(len(l) == 4 && len(x[0]) == 4, "control: a write through a link reaches the container");
 }
 
 // CONTROL — a sibling FIELD's growth is not this container's (loft#1373's own regression).
@@ -85,7 +96,7 @@ fn main() {
   the_copy_takes_the_write_and_the_container_keeps_its_own();
   a_materialise_inside_a_loop_is_one_buffer();
   the_inner_realloc_control_is_unchanged();
-  a_view_with_no_disturbance_still_writes_through();
+  with_no_disturbance_a_bind_copies_and_a_link_writes_through();
   a_sibling_fields_growth_does_not_disturb_this_view();
   println("ok");
 }

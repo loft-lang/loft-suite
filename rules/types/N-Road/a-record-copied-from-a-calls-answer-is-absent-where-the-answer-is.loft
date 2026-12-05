@@ -1,0 +1,122 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A RECORD COPIED FROM A CALL'S ANSWER IS ABSENT WHERE THE ANSWER IS (`@FR-N-Road`: a whole-record
+// copy tests its source, whatever the source is).  A `-> S?` whose value is a call's answer — a
+// tail call, a call in an `if` arm, a `??` of two calls — copies that answer into its return
+// buffer.  Copied untested, a miss became a record of defaults: `find(l, 9) == null` was false and
+// `.key` read 0, and for an enum with fields the record's tag was 0, which a bound `== null` read
+// as null and the call in place (`find(l, 9) == null`) did not.  A struct, a recursive record and
+// an enum with fields; a hit through the argument's own record and through a fresh one; the answer
+// bound and read in place.  Each value is computed by hand.
+//
+// @falsified-at: `LOFT_NO_RET_CALL_TEST=1`, which copies a call's answer untested again:
+//   interpret and native fail the first assert ("a tail call's miss": `false 0`) -> ok.
+// CHANNEL: the asserts.
+// HOLDS: the leak gate and the strict store checks on both backends, with the test and without it.
+
+struct Tree { key: integer, left: Tree?, right: Tree? }
+struct Pt { x: integer, y: integer }
+struct Cell { key: integer, pt: Pt, shape: Shape, next: Cell? }
+enum Shape { Dot { r: integer }, Box { w: integer, h: integer } }
+
+fn mk() -> Tree {
+  Tree { key: 4, left: Tree { key: 2, left: Tree { key: 1 }, right: Tree { key: 3 } },
+         right: Tree { key: 6, left: Tree { key: 5 }, right: Tree { key: 7 } } }
+}
+
+// the value is a tail call
+fn rightmost(t: Tree?, k: integer) -> Tree? {
+  if t == null { return null; }
+  if t.key == k { return t; }
+  rightmost(t.right, k)
+}
+
+// the call in an `if` arm
+fn walk(t: Tree?, k: integer) -> Tree? {
+  if t == null { null } else if t.key == k { t } else if k < t.key { walk(t.left, k) } else { walk(t.right, k) }
+}
+
+fn hit(c: Cell?, k: integer) -> Pt? {
+  if c == null { return null; }
+  if c.key == k { return c.pt; }
+  null
+}
+
+// a `??` of two calls, recursive
+fn pt_of(c: Cell?, k: integer) -> Pt? {
+  if c == null { return null; }
+  hit(c, k) ?? pt_of(c.next, k)
+}
+
+fn shape_hit(c: Cell?, k: integer) -> Shape? {
+  if c == null { return null; }
+  if c.key == k { return c.shape; }
+  null
+}
+
+fn shape_if(c: Cell?, k: integer) -> Shape? {
+  if c == null { null } else if c.key == k { c.shape } else { shape_if(c.next, k) }
+}
+
+fn shape_or(c: Cell?, k: integer) -> Shape? {
+  if c == null { return null; }
+  shape_hit(c, k) ?? shape_or(c.next, k)
+}
+
+fn shape_tail(c: Cell?, k: integer) -> Shape? {
+  if c == null { return null; }
+  if c.key == k { return c.shape; }
+  shape_tail(c.next, k)
+}
+
+// a fresh record on a hit, through a tail call
+fn fresh(n: integer) -> Pt? {
+  if n < 0 { return null; }
+  if n == 0 { return Pt { x: 7, y: 8 }; }
+  fresh(n - 2)
+}
+
+fn area(s: Shape?) -> integer {
+  if s == null { return -1; }
+  match s { Dot { r } => r * 10, Box { w, h } => w * h }
+}
+
+fn main() {
+  t = mk();
+  m = rightmost(t, 9);
+  assert(m == null && (m.key ?? -1) == -1, "a tail call's miss: {m == null} {m.key ?? -1}");
+  h = rightmost(t, 7);
+  assert(h != null && (h.key ?? -1) == 7, "a tail call's hit: {h.key ?? -1}");
+  assert(rightmost(t, 5) == null, "a key off the right spine is a miss");
+  assert(walk(t, 9) == null && walk(t, 0) == null, "an if arm's miss, in place");
+  assert((walk(t, 3).key ?? -1) == 3 && (walk(t, 5).key ?? -1) == 5, "an if arm's hits");
+
+  l = Cell { key: 3, pt: Pt { x: 1, y: 2 }, shape: Box { w: 3, h: 2 },
+             next: Cell { key: 5, pt: Pt { x: 4, y: 5 }, shape: Dot { r: 4 } } };
+  p = pt_of(l, 9);
+  assert(p == null && pt_of(l, 9) == null, "a coalesce of calls, its miss: {p == null}");
+  assert((pt_of(l, 5).y ?? -1) == 5 && (pt_of(l, 3).x ?? -1) == 1, "a coalesce of calls, its hits");
+
+  a = shape_if(l, 9);
+  b = shape_or(l, 9);
+  c = shape_tail(l, 9);
+  assert(a == null && b == null && c == null, "an enum's miss, bound: {a == null} {b == null} {c == null}");
+  assert(shape_if(l, 9) == null && shape_or(l, 9) == null && shape_tail(l, 9) == null,
+         "an enum's miss, in place");
+  assert(area(shape_if(l, 9)) == -1 && area(shape_or(l, 9)) == -1, "a miss handed on");
+  assert(area(shape_if(l, 3)) == 6 && area(shape_or(l, 5)) == 40 && area(shape_tail(l, 5)) == 40,
+         "an enum's hits: {area(shape_if(l, 3))} {area(shape_or(l, 5))} {area(shape_tail(l, 5))}");
+
+  f = fresh(5);
+  g = fresh(4);
+  assert(f == null && g != null && (g.x ?? -1) == 7 && fresh(3) == null && (fresh(2).y ?? -1) == 8,
+         "a fresh record through a tail call: {f == null} {g.x ?? -1}");
+  k = 0;
+  for i in 0..200 {
+    if rightmost(t, i % 9) == null { k += 1; }
+  }
+  // keys 4, 6, 7 on the right spine hit; of 0..8, six miss, 200 = 22 * 9 + 2 (0 and 1 miss)
+  assert(k == 22 * 6 + 2, "misses in a loop: {k}");
+  println("call answer tested ok");
+}
