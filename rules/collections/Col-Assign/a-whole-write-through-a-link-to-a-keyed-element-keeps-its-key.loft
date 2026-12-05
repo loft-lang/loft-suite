@@ -1,0 +1,81 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-Col-Assign`, `@FR-B-Ref-Uniform` — A WHOLE WRITE THROUGH A LINK TO A KEYED ELEMENT KEEPS
+// THE KEY IT SITS UNDER.
+//
+// `e = &c[k]; e = v` is `c[k] = v` written through the link: the record lands in the element
+// the link names, and its key fields stay `k` whatever `v`'s own key says — the fields a write
+// through the link may not change (`e.t = …` is refused), which a key is.  The record is the
+// same one, so the link still reads it afterwards.  Before, the copy wrote `v`'s key into the
+// element: the collection held a record no lookup found, under either key, and iteration still
+// gave it.
+//
+// Axes: kind (hash, sorted, index with two keys) × key type (text, integer) × the value's source
+// (a literal, a local, another element of the same collection) × a loop of writes × the
+// collection's root (a local, a struct field).  Controls: the value's own record after the
+// write; a callee that writes a field only, which runs.
+//
+// @falsified-at: 94fcf8d149 — interpret exit 1 -> 0, interpret 5 assertion failures -> 0, native exit 1 -> 0,
+//   native 10 assertion failures -> 0
+// HOLDS: every assertion, on both backends.
+
+struct Rec { n: integer, t: text }
+struct Num { k: integer, s: text }
+struct Two { a: integer, b: text, v: integer }
+struct Book { by: hash<Rec[t]>, m: integer }
+
+fn hn(h: hash<Rec[t]>) -> text { r = ""; for e in h { if r != "" { r += " "; } r += "{e.t}:{e.n}"; } r }
+fn sn(s: sorted<Num[k]>) -> text { r = ""; for e in s { if r != "" { r += " "; } r += "{e.k}:{e.s}"; } r }
+fn bump(slot: &Rec?) { slot.n += 18; }
+
+fn test_a_hash_element_keeps_its_text_key() {
+  b = Book { by: [], m: 0 };
+  b.by += [Rec { n: 1, t: "one" }, Rec { n: 2, t: "two" }];
+  e = &b.by["two"];
+  e = Rec { n: 20, t: "zzz" };
+  assert(e.t == "two" && e.n == 20, "link {e.t}:{e.n}");
+  assert((b.by["two"].n ?? -1) == 20 && b.by["zzz"] == null, "lookup {hn(b.by)}");
+  assert(hn(b.by) == "one:1 two:20", "walk {hn(b.by)}");
+}
+
+fn test_a_sorted_element_keeps_its_integer_key_from_a_local() {
+  s: sorted<Num[k]> = [Num { k: 10, s: "a" }, Num { k: 20, s: "b" }, Num { k: 30, s: "c" }];
+  src = Num { k: 5, s: "x" };
+  e = &s[20];
+  e = src;
+  assert(src.k == 5 && src.s == "x", "source {src.k}:{src.s}");
+  assert(sn(s) == "10:a 20:x 30:c" && (s[20].s ?? "-") == "x" && s[5] == null, "sorted {sn(s)}");
+}
+
+fn test_an_element_written_from_another_element_of_the_same_collection() {
+  b = Book { by: [], m: 0 };
+  b.by += [Rec { n: 1, t: "one" }, Rec { n: 2, t: "two" }];
+  e = &b.by["one"];
+  e = b.by["two"]!;
+  assert(hn(b.by) == "one:2 two:2", "same {hn(b.by)}");
+  assert((b.by["one"].n ?? -1) == 2 && (b.by["two"].n ?? -1) == 2, "lookups");
+}
+
+fn test_an_index_with_two_keys_keeps_both() {
+  ix: index<Two[a, b]> = [Two { a: 1, b: "x", v: 0 }, Two { a: 2, b: "y", v: 0 }];
+  e = &ix[2, "y"];
+  e = Two { a: 9, b: "q", v: 7 };
+  assert((ix[2, "y"].v ?? -1) == 7 && ix[9, "q"] == null, "index {ix[2, "y"].v ?? -1}");
+}
+
+fn test_a_loop_of_writes_keeps_the_key() {
+  b = Book { by: [], m: 0 };
+  b.by += [Rec { n: 2, t: "two" }];
+  e = &b.by["two"];
+  for i in 0..3 { e = Rec { n: e.n + 6, t: "q{i}" }; }
+  assert(hn(b.by) == "two:20" && (b.by["two"].n ?? -1) == 20, "loop {hn(b.by)}");
+}
+
+fn test_a_callee_writing_a_field_runs() {
+  b = Book { by: [], m: 0 };
+  b.by += [Rec { n: 2, t: "two" }];
+  e = &b.by["two"];
+  bump(e);
+  assert(hn(b.by) == "two:20", "field {hn(b.by)}");
+}
