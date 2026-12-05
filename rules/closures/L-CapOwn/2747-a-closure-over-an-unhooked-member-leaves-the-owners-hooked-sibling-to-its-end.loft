@@ -1,0 +1,55 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// loft#2747, `@FR-L-CapOwn`, `@FR-H-Drop` — A CLOSURE OVER AN UNHOOKED MEMBER LEAVES THE OWNER'S
+// HOOKED SIBLING TO THE OWNER'S END.  `mk(o.inner)` hands the factory a member that owns nothing
+// droppable, of a local whose other member `k` has a drop hook.  Kept past the local's end, the
+// closure holds the local's store, but the hook of `k` is the local's to run: once per pass, at
+// that pass's end, the kept pass included.  A compiler that hands the store to the closure by
+// letting the local go skips that hook for the kept pass — silently, every value still right.
+//
+// Expected, hand-computed: the closure kept from pass 1 answers 1 * 100 + 2 = 102; `k`'s hook
+// notes `d<70 + i>` at the end of pass i, so the trace is `d71,d72,d73,r102`, each hook once.
+//
+// @falsified-at: 90aa4ff06f (tuxedo-work, the escape move's candidate filter admitting an
+//   `Hooks::Owner` owner whose type owns a droppable) — interpret and native: `d71` is missing.
+// CHANNEL: the hook trace and the answered value, on both backends.
+fn trace_path() -> text { return "loft_2747_sibling_trace.tmp"; }
+fn note(s: text) {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  if cur != "" { cur += ","; }
+  cur += s;
+  bytes: vector<u8> = [];
+  for c in cur { bytes += [c as u8 ?? 0]; }
+  if !write_bytes(trace_path(), bytes) { println("trace write failed"); }
+}
+fn drain() -> text {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  empty: vector<u8> = [];
+  if !write_bytes(trace_path(), empty) { println("trace clear failed"); }
+  return cur;
+}
+struct P { x: integer, n: integer }
+struct H { id: integer }
+fn OpDrop(self: H) { note("d{self.id}"); }
+struct O { inner: P, k: H }
+fn mk(p: const P) -> fn() -> integer {
+  fn() -> integer { p.x * 100 + p.n }
+}
+fn kept() {
+  f = mk(P { x: 0, n: 0 });
+  for i in 1..4 {
+    o = O { inner: P { x: i, n: 2 }, k: H { id: 70 + i } };
+    g = mk(o.inner);
+    if i == 1 { f = g; }
+  }
+  note("r{f()}");
+}
+fn main() {
+  drain();
+  kept();
+  t = drain();
+  assert(t == "d71,d72,d73,r102", "the owner's hooked sibling runs at every pass's end: {t}");
+  println("ok");
+}
