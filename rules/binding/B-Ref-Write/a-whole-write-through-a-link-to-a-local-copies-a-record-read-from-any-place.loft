@@ -1,0 +1,71 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-B-Ref-Write`, `@FR-B-Copy` — A WHOLE WRITE THROUGH A LINK TO A LOCAL COPIES A RECORD READ
+// FROM ANY PLACE.
+//
+// `p = &l; p = <a record read from another place>` writes a COPY into `l`: `l` keeps a record of
+// its own, and a later write through `p` changes `l` only.  A field read and a local were copied;
+// a vector element (`v[0]`, a record element), an in-line optional field (`x.o!`), a keyed element
+// (`h[k]!`, `s[k]!`, `ix[k]!`) and a `??` over one were installed instead: `l` NAMED the element,
+// the write through `p` changed the collection, and `l`'s end released the element under its
+// owner (a freed record read at the owner's next use, on both backends).
+//
+// Axes: the source's place (a local, a field, an in-line optional field, a vector element, a
+// hash, a sorted and an index element, a `??` over a hash element) × the link's place (a local,
+// a struct field).  Controls: a construction and a call's result, which are stores of their own.
+//
+// @falsified-at: 94fcf8d149 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0,
+//   native 2 assertion failures -> 0
+// HOLDS: every assertion, on both backends.
+
+struct S { n: integer, t: text }
+struct O { a: S, o: S?, v: vector<S> }
+struct H { h: hash<S[t]> }
+struct So { s: sorted<S[t]> }
+struct Ix { i: index<S[t]> }
+
+fn mk() -> O { O { a: S { n: 1, t: "a" }, o: S { n: 2, t: "o" }, v: [S { n: 3, t: "v" }] } }
+fn mh() -> H { x = H { h: [] }; x.h += [S { n: 4, t: "h" }]; x }
+fn ms() -> So { x = So { s: [] }; x.s += [S { n: 5, t: "s" }]; x }
+fn mi() -> Ix { x = Ix { i: [] }; x.i += [S { n: 6, t: "i" }]; x }
+
+fn test_a_link_to_a_local_copies_from_every_place() {
+  x = mk(); h = mh(); s = ms(); i = mi();
+  m = S { n: 8, t: "m" };
+  l1 = S { n: 7, t: "l" }; p1 = &l1; p1 = x.a; p1.n = 91;
+  l2 = S { n: 7, t: "l" }; p2 = &l2; p2 = x.o!; p2.n = 92;
+  l3 = S { n: 7, t: "l" }; p3 = &l3; p3 = x.v[0]; p3.n = 93;
+  l4 = S { n: 7, t: "l" }; p4 = &l4; p4 = h.h["h"]!; p4.n = 94;
+  l5 = S { n: 7, t: "l" }; p5 = &l5; p5 = s.s["s"]!; p5.n = 95;
+  l6 = S { n: 7, t: "l" }; p6 = &l6; p6 = i.i["i"]!; p6.n = 96;
+  l7 = S { n: 7, t: "l" }; p7 = &l7; p7 = h.h["h"] ?? m; p7.n = 97;
+  l8 = S { n: 7, t: "l" }; p8 = &l8; p8 = m; p8.n = 98;
+  assert("{l1.t}{l1.n} {l2.t}{l2.n} {l3.t}{l3.n} {l4.t}{l4.n}" == "a91 o92 v93 h94", "links 1-4");
+  assert("{l5.t}{l5.n} {l6.t}{l6.n} {l7.t}{l7.n} {l8.t}{l8.n}" == "s95 i96 h97 m98", "links 5-8");
+  assert("{x.a.n} {x.o.n ?? -1} {x.v[0].n} {m.n}" == "1 2 3 8", "sources {x.a.n} {x.o.n ?? -1} {x.v[0].n}");
+  assert("{h.h["h"].n ?? -1} {s.s["s"].n ?? -1} {i.i["i"].n ?? -1}" == "4 5 6", "keyed sources");
+}
+
+fn test_a_link_to_a_field_copies_from_every_place() {
+  x = mk(); h = mh();
+  p = &x.a;
+  p = x.v[0];
+  p.n = 31;
+  q = &x.v[0];
+  q = h.h["h"]!;
+  q.n = 41;
+  assert("{x.a.t}{x.a.n} {x.v[0].t}{x.v[0].n} {h.h["h"].n ?? -1}" == "v31 h41 4", "fields");
+}
+
+fn test_a_fresh_record_is_installed_as_it_is() {
+  l = S { n: 7, t: "l" };
+  p = &l;
+  p = S { n: 9, t: "c" };
+  p.n += 1;
+  r = S { n: 7, t: "l" };
+  q = &r;
+  q = mk().a;
+  q.n += 1;
+  assert("{l.t}{l.n} {r.t}{r.n}" == "c10 a2", "fresh {l.t}{l.n} {r.t}{r.n}");
+}
