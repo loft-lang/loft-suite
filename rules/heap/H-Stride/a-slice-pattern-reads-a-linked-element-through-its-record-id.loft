@@ -1,0 +1,51 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-H-Stride`, `@C145` — a vector of a LINKED type holds a four-byte record id per slot (a
+// stored `reference<Pt>` and `reference<N>` link both types, and through `Pt` the tagged
+// `__nullable<Pt>` of a `vector<Pt?>`).  A slice pattern reads each element through that id,
+// as `v[i]` and a `for` walk do.  Each cell matches a vector built for it; the expected text is
+// the arm the elements select:
+//
+// - head, second and fallback arms over `vector<Pt>`: `s 7`, `t 4`, `no`;
+// - a tail pattern `[.., Pt { x, y: 0 }]`: `z9`; a middle element: `mid 5`;
+// - a bound element `[p, ..]` reads its fields: `bind 7/2`; a rest binding counts: `rest 2`;
+// - a struct-enum element `[L { v }, ..]`: `L3`;
+// - `vector<Pt?>`: `s 7`, `t 4`, a lone null `no`, a null head `no`; its tail `z9`.
+//
+// @falsified-at: 30cdc4b693 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 1 assertion failures -> 0
+//   On that build `plain` reads `no` in all three arms, `tail no`, `mid 51539607561`, `bind 34359738373/4294967299`,
+//   `enum no`; the `vector<Pt?>` cells read right there (that element was laid out in line).
+//   With the layout fix alone the `vector<Pt?>` head read `s 4294967300`.
+//   CHANNEL: the asserts, on both backends.
+//   WITNESS: the record id's bytes taken for the record's fields.
+
+struct Pt { x: integer, y: integer }
+enum N { L { v: integer }, C { op: integer } }
+struct Link { to: reference<Pt>, e: reference<N> }
+
+fn sl(v: vector<Pt>) -> text { match v { [Pt { x, y: 2 }, ..] => "s {x}", [_, Pt { x: 9, y }] => "t {y}", _ => "no" } }
+fn tl(v: vector<Pt>) -> text { match v { [.., Pt { x, y: 0 }] => "z{x}", _ => "no" } }
+fn md(v: vector<Pt>) -> text { match v { [_, Pt { x, y: _ }, _] => "mid {x}", _ => "no" } }
+fn bd(v: vector<Pt>) -> text { match v { [p, ..] => "bind {p.x}/{p.y}", _ => "no" } }
+fn rs(v: vector<Pt>) -> text { match v { [_, ..rest] => "rest {len(rest)}", _ => "no" } }
+fn en(v: vector<N>) -> text { match v { [L { v }, ..] => "L{v}", [C { op }, ..] => "C{op}", _ => "no" } }
+fn sn(v: vector<Pt?>) -> text { match v { [Pt { x, y: 2 }, ..] => "s {x}", [_, Pt { x: 9, y }] => "t {y}", _ => "no" } }
+fn nt(v: vector<Pt?>) -> text { match v { [.., Pt { x, y: 0 }] => "z{x}", _ => "no" } }
+
+fn main() {
+  assert_eq(sl([Pt { x: 7, y: 2 }]), "s 7", "head");
+  assert_eq(sl([Pt { x: 1, y: 1 }, Pt { x: 9, y: 4 }]), "t 4", "second");
+  assert_eq(sl([Pt { x: 1, y: 1 }]), "no", "fallback");
+  assert_eq(tl([Pt { x: 1, y: 1 }, Pt { x: 9, y: 0 }]), "z9", "tail");
+  assert_eq(md([Pt { x: 1, y: 1 }, Pt { x: 5, y: 3 }, Pt { x: 6, y: 6 }]), "mid 5", "middle");
+  assert_eq(bd([Pt { x: 7, y: 2 }, Pt { x: 8, y: 3 }]), "bind 7/2", "bound element");
+  assert_eq(rs([Pt { x: 7, y: 2 }, Pt { x: 8, y: 3 }, Pt { x: 9, y: 4 }]), "rest 2", "rest");
+  assert_eq(en([L { v: 3 }, C { op: 4 }]), "L3", "struct-enum");
+  assert_eq(sn([Pt { x: 7, y: 2 }]), "s 7", "nullable head");
+  assert_eq(sn([null, Pt { x: 9, y: 4 }]), "t 4", "nullable second");
+  assert_eq(sn([null]), "no", "a lone null");
+  assert_eq(sn([null, Pt { x: 7, y: 2 }]), "no", "a null head");
+  assert_eq(nt([null, Pt { x: 9, y: 0 }]), "z9", "nullable tail");
+  println("ok");
+}
