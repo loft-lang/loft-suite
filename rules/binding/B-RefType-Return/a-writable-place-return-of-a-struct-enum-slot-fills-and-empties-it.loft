@@ -1,0 +1,64 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A WRITABLE PLACE RETURN OF A STRUCT-ENUM SLOT FILLS AND EMPTIES IT (`@FR-B-RefType-Return`:
+// `f(a)` IS the place it returns; @C182: the `?` of a writable `-> &E?` is what the place
+// holds).  A struct-enum `Sh` keeps the absence of a `Sh?` field or `vector<Sh?>` element in its
+// own tag word (`(L-Null)`), so `pl(h)` hands back the slot's record and the caller asks that
+// word: `pl(h) = Sq { … }` fills an absent slot, `pl(h) = null` clears it, `pl(h) == null` and
+// `pl(h).key ?? d` read it, as `h.su` does.  Before, every such exit was refused as "a field that
+// is never null".  By name, through a chained place return, a function value and a `&Sh?`
+// parameter's exit; a branch over a field and an element; a `null` exit, which names no place; a
+// source that may be absent (both states); a value bind, which is the pointer; a loop.  Each
+// value is computed by hand.
+//
+// @falsified-at: `LOFT_NO_ENUM_SLOT_RETURN=1`, which reads the slot through its tag in the
+//   callee: interpret and native refuse the exits again ("'pn' returns a field as a writable
+//   `&Sh?` — … this field holds a value that is never null").
+// CHANNEL: the asserts, on both backends.
+// HOLDS: the leak gate and the strict store checks on both backends.
+
+enum Sh { Sq { key: integer }, Ci { key: integer, r: integer } }
+struct H { n: integer, su: Sh?, svs: vector<Sh?>, m: integer }
+
+fn pl(h: H) -> &Sh? { h.su }
+fn pe(h: H, i: integer) -> &Sh? { h.svs[i] }
+fn p2(h: H) -> &Sh? { pl(h) }
+// The write on a key no row uses makes the `&` a writer, so the parameter holds the slot.
+fn pp(r: &Sh?) -> &Sh? { if (r.key ?? 0) == 12345 { r.key = 1; } r }
+fn pick(h: H, k: integer) -> &Sh? { if k == 0 { h.su } else { h.svs[1] } }
+fn pn(h: H, k: integer) -> &Sh? { if k > 0 { h.su } else { null } }
+fn maybe(k: integer) -> Sh? { if k > 0 { Sq { key: k } } else { null } }
+
+fn main() {
+  h = H { n: 1, m: 2 };
+  h.svs += [null, Sq { key: 5 }];
+  assert(pl(h) == null && (pl(h).key ?? -1) == -1, "absent by name");
+  pl(h) = Ci { key: 6, r: 3 };
+  assert((h.su.key ?? -1) == 6 && pl(h) != null && h.n + h.m == 3, "a fill by name: {h.su.key ?? -1}");
+  p2(h) = null;
+  assert(h.su == null && (p2(h).key ?? -1) == -1, "a null through a chained place return");
+  pe(h, 0) = maybe(4);
+  assert((h.svs[0].key ?? -1) == 4, "a present source into an element: {h.svs[0].key ?? -1}");
+  pe(h, 0) = maybe(0);
+  assert(h.svs[0] == null && (h.svs[1].key ?? -1) == 5, "an absent source into an element");
+  pick(h, 1) = null;
+  assert(h.svs[1] == null, "a null into the element arm");
+  pick(h, 0) = Sq { key: 8 };
+  assert((h.su.key ?? -1) == 8, "a fill of the field arm: {h.su.key ?? -1}");
+  assert(pn(h, 0) == null && (pn(h, 0).key ?? -1) == -1 && (pn(h, 1).key ?? -1) == 8, "a null exit");
+  g = pe;
+  g(h, 1) = Sq { key: 9 };
+  assert((h.svs[1].key ?? -1) == 9 && g(h, 0) == null, "a function value");
+  pp(h.su) = null;
+  assert(h.su == null, "through a & parameter's exit");
+  x = pl(h);
+  assert(x == null, "a value bind is the pointer");
+  t = 0;
+  for i in 0..1000 {
+    pl(h) = maybe(i % 3);
+    t += pl(h).key ?? 0;
+  }
+  assert(t == 999, "a loop: {t}");
+  println("ok");
+}

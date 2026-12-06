@@ -1,0 +1,61 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A plain bind walked by a loop and written through the loop variable holds its own copy: the
+// write does not reach the place it was bound from.
+//
+// `f = v.fs[0]!` copies (@FR-B-Copy), and the loop variable of `for b in f.bs` is a view of an
+// element of `f` (@FR-I-Item), so `b.ixs += [9]` writes through `f` — the event that makes the
+// bind take its copy (@FR-B-View).  The rows write through the loop variable of a vector walk
+// and of a hash walk, hand it to a callee that writes it, call a callee that writes through its
+// own loop variable, and write through the inner variable of two nested walks.  The last row
+// only reads, and stays a view: its answer is the place's.
+//
+// @falsified-at: 069666603e — BY HAND (the binary built there, both backends): rows 1, 3, 4
+//   and 5 fail there — every write reached `v`, `[3,1]` for `[2,0]` — and row 2 passed only
+//   because a hash walk counted as a write of what it walks.
+//   CHANNEL: exit and the assertion, on both backends.
+//   WITNESS: "vector walk" — the source read [3,1].
+//   HOLDS: every row passes on the fixed tree, on both backends.
+
+struct In { n: integer }
+struct Bk { ck: integer, ixs: vector<integer>, ins: vector<In> }
+struct Bh { ck: integer, ixs: vector<integer> }
+struct F { bs: vector<Bk>, hs: hash<Bh[ck]> }
+struct V { fs: vector<F> }
+
+fn put(b: Bk, x: integer) { b.ixs += [x]; }
+fn bump_all(f: F) { for b in f.bs { b.ixs += [7]; } }
+
+fn vector_walk(v: V) { f = v.fs[0]!; for b in f.bs { b.ixs += [9]; } }
+fn hash_walk(v: V) { f = v.fs[0]!; for b in f.hs { b.ixs += [9]; } }
+fn handed_on(v: V) { f = v.fs[0]!; for b in f.bs { put(b, 9); } }
+fn callee_walks(v: V) { f = v.fs[0]!; bump_all(f); }
+fn nested(v: V) { f = v.fs[0]!; for b in f.bs { for i in b.ins { i.n += 1; } } }
+fn read_only(v: V) -> integer { f = v.fs[0]!; t = 0; for b in f.bs { t += len(b.ixs); } t }
+
+fn mk() -> V {
+  V { fs: [F { bs: [Bk { ck: 3, ixs: [0, 1], ins: [In { n: 4 }] }, Bk { ck: 4, ixs: [], ins: [] }],
+               hs: [Bh { ck: 3, ixs: [0, 1] }, Bh { ck: 4, ixs: [] }, Bh { ck: 5, ixs: [] }] }] }
+}
+fn lens(v: const V) -> vector<integer> { [for b in v.fs[0]!.bs { len(b.ixs) }] }
+
+fn main() {
+  v = mk();
+  vector_walk(v);
+  assert(lens(v) == [2, 0], "vector walk: {lens(v)}");
+  v = mk();
+  hash_walk(v);
+  hl = [for b in v.fs[0]!.hs { len(b.ixs) }];
+  assert(hl == [2, 0, 0], "hash walk: {hl}");
+  v = mk();
+  handed_on(v);
+  assert(lens(v) == [2, 0], "handed to a callee: {lens(v)}");
+  v = mk();
+  callee_walks(v);
+  assert(lens(v) == [2, 0], "a callee's own walk: {lens(v)}");
+  v = mk();
+  nested(v);
+  assert(v.fs[0]!.bs[0]!.ins[0]!.n == 4, "nested walks: {v.fs[0]!.bs[0]!.ins[0]!.n}");
+  assert(read_only(mk()) == 2, "read only: {read_only(mk())}");
+}

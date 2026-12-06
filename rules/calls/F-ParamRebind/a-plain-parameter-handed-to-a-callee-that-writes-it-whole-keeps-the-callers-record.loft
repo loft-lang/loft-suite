@@ -1,0 +1,163 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @catches: LOFT_NO_PARAM_HANDOFF_COPY — the callee's whole write lands in the caller's record
+//
+// `@FR-F-ParamRebind`, `@FR-F-ParamRef`, `@FR-O-Complete` — a plain heap parameter handed to a
+// `&` parameter the callee writes whole is rebound in the FORWARDER only (@C188): the caller two
+// frames up keeps its record, and the forwarder reads the callee's record for the rest of its
+// body.  @C185 writes a whole write into the record a link names, which for a plain parameter
+// is the caller's, so the forwarder copies the parameter into a local of its own at the
+// statement that holds its first hand-off, and releases it as any local.  A path that skipped
+// the hand-off may still read the parameter, where nothing could have changed the caller's
+// record since the copy.
+//
+// CHANNEL: the asserts (hand-computed), the leak gate and the strict store checks.
+// Axes this file MOVES:  how often the callee writes (once, twice, in a loop, twice by one call
+//                        nested in another), what the forwarder does after (reads, writes a
+//                        field, returns the parameter), a struct-enum, a field-only callee,
+//                        a local copy handed on, the same record handed twice, a `&` forwarder,
+//                        the call in a loop, a read on a path that skipped the hand-off (after
+//                        a read-only call, a print, a scalar call), a field written through a
+//                        plain callee after the hand-off.
+// Axes it HOLDS FIXED:   a struct with a vector field; the callee's whole write first on every
+//                        path, and no write on a path that skipped the hand-off (both refused:
+//                        the sibling cells).
+//
+// @ARMED: LOFT_STRICT_STORES=1
+// @falsified-at: b299e4be0c — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 1 assertion failures -> 0
+// @falsified-by: tests/falsified/a-plain-parameter-handed-to-a-callee-that-writes-it-whole-keeps-the-callers-record.patch — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 1 assertion failures -> 0
+// HOLDS: leak, panic and free-refusal are equal on both trees; only the exit moves, on the
+//   asserts — every cell, on every backend.
+
+struct C { n: integer, items: vector<integer> }
+enum Sh { Sq { s: integer }, Ci { r: integer } }
+
+fn reset(c: &C) { c = C { n: 42, items: [4, 2] }; }
+fn bump(c: &C, v: integer) { c = C { n: c.n + v, items: [] }; }
+fn mid(c: &C) { reset(c); }
+fn sh_set(s: &Sh) { s = Ci { r: 77 }; }
+fn only_field(c: &C) { c.n = 3; }
+fn field_then_whole(c: &C) { c.n = 5; c = C { n: 9, items: [] }; }
+
+fn once(x: C) -> integer { reset(x); x.n + len(x.items) }
+fn twice(x: C) -> integer { bump(x, 10); bump(x, 20); x.n }
+fn looped(x: C, k: integer) -> integer { for i in 0..k { bump(x, 1); } x.n }
+fn rd(c: C) -> integer { c.n }
+fn pw(c: C) { c.n = 5; }
+fn noise(k: integer) -> integer { k * 2 }
+fn read_on_a_skipped_path(x: C, f: boolean) -> integer {
+  if f { reset(x); }
+  println("between");
+  k = noise(3);
+  rd(x) * 100 + x.n + k
+}
+fn written_after(x: C) -> integer { reset(x); pw(x); x.n }
+fn nested(x: C) -> integer { mid(x); x.n }
+fn returned(x: C) -> C { reset(x); x }
+fn variant(x: Sh) -> integer { sh_set(x); match x { Ci { r } => r, Sq { s } => s } }
+fn field_only(x: C) -> integer { only_field(x); x.n }
+fn local_copy(x: C) -> integer { c = x; field_then_whole(c); c.n * 10 + x.n }
+fn same_twice(x: C, y: C) -> integer { reset(x); x.n + y.n }
+fn reset_twice(x: C) -> integer { reset(x); reset(x); x.n }
+fn by_ref(x: &C) -> integer { reset(x); x.n }
+
+fn test_written_once() {
+  a = C { n: 1, items: [1] };
+  r = once(a);
+  assert(r == 44 && a.n == 1 && len(a.items) == 1, "once: {r} {a.n} {len(a.items)}");
+}
+
+fn test_written_twice() {
+  a = C { n: 1, items: [] };
+  r = twice(a);
+  assert(r == 31 && a.n == 1, "twice: {r} {a.n}");
+}
+
+fn test_written_in_a_loop() {
+  a = C { n: 1, items: [] };
+  r = looped(a, 5);
+  assert(r == 6 && a.n == 1, "loop: {r} {a.n}");
+}
+
+fn test_read_on_a_path_that_skipped_the_hand_off() {
+  a = C { n: 1, items: [] };
+  b = C { n: 1, items: [] };
+  r = read_on_a_skipped_path(a, false);
+  s = read_on_a_skipped_path(b, true);
+  assert(r == 107 && s == 4248 && a.n == 1 && b.n == 1, "skipped: {r} {s} {a.n} {b.n}");
+}
+
+fn test_a_field_written_after() {
+  a = C { n: 1, items: [] };
+  r = written_after(a);
+  assert(r == 5 && a.n == 1, "after: {r} {a.n}");
+}
+
+fn test_written_by_a_nested_call() {
+  a = C { n: 1, items: [] };
+  r = nested(a);
+  assert(r == 42 && a.n == 1, "nested: {r} {a.n}");
+}
+
+fn test_the_parameter_returned() {
+  a = C { n: 1, items: [] };
+  r = returned(a);
+  assert(r.n == 42 && a.n == 1, "returned: {r.n} {a.n}");
+}
+
+fn test_a_struct_enum() {
+  a = Sq { s: 3 };
+  r = variant(a);
+  m = match a { Ci { r } => r, Sq { s } => s };
+  assert(r == 77 && m == 3, "variant: {r} {m}");
+}
+
+fn test_a_field_write_reaches_the_caller() {
+  a = C { n: 1, items: [] };
+  r = field_only(a);
+  assert(r == 3 && a.n == 3, "field: {r} {a.n}");
+}
+
+fn test_a_local_copy_handed_on() {
+  a = C { n: 1, items: [] };
+  r = local_copy(a);
+  assert(r == 91 && a.n == 1, "copy: {r} {a.n}");
+}
+
+fn test_the_same_record_twice() {
+  a = C { n: 1, items: [] };
+  r = same_twice(a, a);
+  assert(r == 43 && a.n == 1, "same: {r} {a.n}");
+}
+
+fn test_in_a_loop_of_calls() {
+  out = "";
+  for i in 0..3 {
+    a = C { n: i, items: [i] };
+    r = reset_twice(a);
+    out += "{r} {a.n} ";
+  }
+  assert(out == "42 0 42 1 42 2 ", out);
+}
+
+fn test_a_ref_forwarder_writes_through() {
+  a = C { n: 1, items: [] };
+  r = by_ref(a);
+  assert(r == 42 && a.n == 42, "ref: {r} {a.n}");
+}
+
+fn main() {
+  test_written_once();
+  test_written_twice();
+  test_written_in_a_loop();
+  test_read_on_a_path_that_skipped_the_hand_off();
+  test_a_field_written_after();
+  test_written_by_a_nested_call();
+  test_the_parameter_returned();
+  test_a_struct_enum();
+  test_a_field_write_reaches_the_caller();
+  test_a_local_copy_handed_on();
+  test_the_same_record_twice();
+  test_in_a_loop_of_calls();
+  test_a_ref_forwarder_writes_through();
+}

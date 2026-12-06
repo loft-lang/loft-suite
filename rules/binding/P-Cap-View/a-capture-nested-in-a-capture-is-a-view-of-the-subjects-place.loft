@@ -1,0 +1,107 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-P-Cap-View`, `@FR-B-Disturb` — A CAPTURE NESTED IN A CAPTURE IS A VIEW OF THE SUBJECT'S
+// PLACE.  A capture taken out of another capture (`match e { Neg { e: inner } }` inside an arm
+// that captured `e`), and one a nested sub-pattern binds (`Neg { e: Neg { e: inner } }`), name a
+// place two child records inside the subject.  A whole write of the subject from such a capture
+// releases what the subject owned, the capture's record among it, so the capture is copied before
+// the write, as a capture one level down already was.  The walk dropped both: the first because
+// its base is a capture (a compiler-named variable), the second because the sub-pattern binds it
+// inside the arm's guard.  The write then copied a released record and the subject read `null`
+// — in a frame on every build, and through a `&` parameter once its whole write landed in the
+// place (@C185).  Found by the @PLN236 probe `p3-field-links/c04`.
+//
+// Axes: the spelling (a capture of a capture, a nested sub-pattern, a field path), the place
+// written (a field in the frame, a `&` parameter given a field, a `&` parameter given a local),
+// the variant read (`Neg` in `Neg`, `Add` in `Neg`), and whether the outer capture is still read
+// after the write.  The child capture and the outer capture read after the write are the
+// controls that ran before.
+//
+// @falsified-by: tests/falsified/a-capture-nested-in-a-capture-is-a-view-of-the-subjects-place.patch — interpret exit 1 -> 0, interpret 6 assertion failures -> 0, native exit 1 -> 0, native 12 assertion failures -> 0
+// CHANNEL: assertions + store leak check on both backends (`--interpret` and `--native`).
+// ARMED: no instrument needed (default `--mode both-c` assertion + store-leak check).
+// HOLDS: every test function passes on both backends with zero leaks.
+
+enum Expr { Num { v: integer }, Add { l: Expr, r: Expr }, Neg { e: Expr } }
+struct Box { e: Expr, n: integer }
+
+fn shape(x: Expr) -> text {
+  match x { Num { v } => "{v}", Add { l, r } => "({shape(l)}+{shape(r)})", Neg { e } => "-{shape(e)}" }
+}
+
+fn neg3() -> Expr { Neg { e: Neg { e: Neg { e: Num { v: 5 } } } } }
+
+fn strip_nested(slot: &Expr) {
+  match slot { Neg { e } => match e { Neg { e: inner } => { slot = inner; }, _ => {} }, _ => {} }
+}
+
+fn strip_subpattern(slot: &Expr) {
+  match slot { Neg { e: Neg { e: inner } } => { slot = inner; }, _ => {} }
+}
+
+fn pick_right(slot: &Expr) {
+  match slot { Neg { e } => match e { Add { l, r } => { slot = r; }, _ => {} }, _ => {} }
+}
+
+fn strip_child(slot: &Expr) {
+  match slot { Neg { e } => { slot = e; }, _ => {} }
+}
+
+fn strip_keeping_outer(slot: &Expr) -> text {
+  r = "";
+  match slot { Neg { e } => match e { Neg { e: inner } => { slot = inner; r = shape(e); }, _ => {} }, _ => {} }
+  r
+}
+
+fn test_a_capture_of_a_capture_written_through_a_ref_parameter() {
+  b = Box { n: 7, e: neg3() };
+  strip_nested(b.e);
+  assert_eq(shape(b.e), "-5", "the grandchild is the field's new value");
+  assert_eq(b.n, 7, "the holder's other field stays");
+}
+
+fn test_a_nested_sub_pattern_written_through_a_ref_parameter() {
+  b = Box { n: 7, e: neg3() };
+  strip_subpattern(b.e);
+  assert_eq(shape(b.e), "-5", "the sub-pattern's capture is the field's new value");
+}
+
+fn test_another_variant_of_a_capture_of_a_capture() {
+  b = Box { n: 7, e: Neg { e: Add { l: Num { v: 9 }, r: Add { l: Num { v: 1 }, r: Num { v: 2 } } } } };
+  pick_right(b.e);
+  assert_eq(shape(b.e), "(1+2)", "the right branch is the field's new value");
+}
+
+fn test_a_ref_parameter_given_a_local() {
+  x = Box { n: 1, e: neg3() };
+  y = x.e;
+  strip_nested(y);
+  assert_eq(shape(y), "-5", "the local holds the grandchild");
+  assert_eq(shape(x.e), "---5", "the bind copied: the holder is unchanged");
+}
+
+fn test_a_capture_of_a_capture_written_in_the_frame() {
+  b = Box { n: 7, e: neg3() };
+  match b.e { Neg { e } => match e { Neg { e: inner } => { b.e = inner; }, _ => {} }, _ => {} }
+  assert_eq(shape(b.e), "-5", "the field written from a capture two records down");
+}
+
+fn test_a_nested_sub_pattern_written_in_the_frame() {
+  b = Box { n: 7, e: neg3() };
+  match b.e { Neg { e: Neg { e: inner } } => { b.e = inner; }, _ => {} }
+  assert_eq(shape(b.e), "-5", "the field written from the sub-pattern's capture");
+}
+
+fn test_the_child_capture_control() {
+  b = Box { n: 7, e: neg3() };
+  strip_child(b.e);
+  assert_eq(shape(b.e), "--5", "a capture one record down was copied before the write");
+}
+
+fn test_the_outer_capture_read_after_the_write_control() {
+  b = Box { n: 7, e: neg3() };
+  s = strip_keeping_outer(b.e);
+  assert_eq(shape(b.e), "-5", "the write lands");
+  assert_eq(s, "--5", "the outer capture read after the write keeps the value it had");
+}

@@ -1,0 +1,74 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A LOCAL BOUND IN EVERY ARM OF AN `else if` IS RELEASED ONCE, WHICHEVER ARM RAN (loft#2759,
+// `@FR-H-Drop`'s scope-end clause with `@FR-B-Scope`).  A local's scope is the block that binds
+// it, and its release runs at that scope's end.  An `else if` opens no block of its own: a
+// local the inner `if` binds in both of its arms is the OUTER `if`'s, so its null-init must
+// run on every path that reaches its release.  The scope pass confined such a local to the
+// outer `else` arm — arm-scoped as though that arm were a block — and the inner `if` then
+// pre-initialised it inside the `else`, at the function's scope, while the release sat at the
+// function's end.  When the first arm ran, the exit freed a slot nothing wrote: a file-read
+// vector freed the frame's leftover (`BUG (#306)` on the interpreter), and a text tuple freed
+// a stale text (SIGABRT).  `--native` was right.
+// Axes it MOVES: the value bound (a file-read vector, a text tuple), the chain's depth (two and
+//   three `else if`s), where the chain sits (the function's top, a loop body), which arm ran
+//   (every one, the scopeless one first so the slot is unwritten).  `dirty` runs ahead of each
+//   cell so the frame slot holds a previous call's bytes, not a zero the free would skip.
+// Axes it HOLDS: a braced `else { if … }` (a block, arm-scoped as before) and a local only one
+//   inner arm binds (arm-scoped in that arm, unmoved) are `1600-…` cells `a3`/`a4`.
+//
+// @falsified-at: none — the receipt is the cure's switch on this build:
+//   `LOFT_NO_ARM_SCOPE_NEEDS_A_SCOPE=1` fails `main` on the interpreter with "a store was freed
+//   twice" (the stale slot's store, freed by the unwritten local and again by its owner); alone
+//   the issue's repro reads `BUG (#306)`, and `pair` alone aborts in `OpFreeText`.  Native passes.
+// CHANNEL: exit and panic, interpreter.  HOLDS: every value is unmoved where the run survives.
+
+fn path() -> text { "{temp_dir() ?? "."}/loft_2759_else_if_arms.bin" }
+
+fn dirty(k: integer) -> integer {
+  t = ("left in the frame {k}", k);
+  w = [k, k + 1, k + 2];
+  t.1 + len(w)
+}
+
+fn read_two(c: integer) -> integer {
+  f = file(path());
+  n = 0;
+  if c == 0 { n = 4; } else if c == 1 { o = f#read(3) as vector<u8>; n = o.len(); } else { o = f#read(5) as vector<u8>; n = o.len(); }
+  n
+}
+
+fn read_three(c: integer) -> integer {
+  f = file(path());
+  n = 0;
+  if c == 0 { n = 4; } else if c == 1 { o = f#read(3) as vector<u8>; n = o.len(); } else if c == 2 { o = f#read(5) as vector<u8>; n = o.len(); } else { o = f#read(7) as vector<u8>; n = o.len(); }
+  n
+}
+
+fn pair(c: integer) -> integer {
+  n = 0;
+  if c == 0 { n = 4; } else if c == 1 { t = ("abc", 3); n = t.1 + len(t.0); } else { t = ("abcde", 5); n = t.1 + len(t.0); }
+  n
+}
+
+fn looped(rounds: integer) -> integer {
+  n = 0;
+  for i in 0..rounds {
+    f = file(path());
+    if i == 0 { n += 100; } else if i == 1 { o = f#read(3) as vector<u8>; n += o.len(); } else { o = f#read(5) as vector<u8>; n += o.len() * 10; }
+  }
+  n
+}
+
+fn main() {
+  { tf = file(path()); tf.write("abcdefghijklmnop"); }
+  got = "";
+  for c in 0..3 { _ = dirty(c); got += "{read_two(c)} "; }
+  for c in 0..4 { _ = dirty(c); got += "{read_three(c)} "; }
+  for c in 0..3 { _ = dirty(c); got += "{pair(c)} "; }
+  _ = dirty(9);
+  got += "{looped(3)}";
+  _ = delete(path());
+  assert(got == "4 3 5 4 3 5 7 4 6 10 153", "got {got}");
+}

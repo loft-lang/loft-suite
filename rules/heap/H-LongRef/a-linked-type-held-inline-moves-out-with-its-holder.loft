@@ -1,0 +1,93 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@C145`, `@FR-H-LongRef` — a linked type held INLINE in another record lives at that record's
+// home, so the holder is laid out by reference too.  A stored `reference<P>` links `P`; each cell
+// takes a reference to a `P` that sits inside a vector's element, moves the vector (an
+// interleaved second vector forces growth to relocate it), and reads through the reference the
+// value written to the record.  `Hold` is declared above the types it names, so every cell also
+// crosses declaration order (`@FR-F-Order`).
+//
+// - a `vector<P?>` element (a `__nullable<P>` holds `P` at offset 8): write 11 through the
+//   reference after 1000 appends — the element reads 11;
+// - an embedded field, `vector<W>` with `W { p: P }`: the same, 12;
+// - a struct-enum variant's field, `vector<E>` with `A { p: P }`: the same, 13;
+// - two levels deep, `o.bags[0].items[0]!`: written 44 through the vector, the reference reads 44;
+// - a removal in front of a `vector<P?>` element: written 33 through the vector after
+//   `remove(0)`, the reference reads 33;
+// - a recursive `Tree`'s `vector<Tree?>`: 15, and its child still reads 3;
+// - a clear of the `vector<P?>` releases the record the reference named: it reads null
+//   (`@FR-H-Removed`).
+//
+// @falsified-at: 30cdc4b693 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 1 assertion failures -> 0
+//   (and under `LOFT_NO_INLINE_HOLDER_LINK=1`).  On that build the first cell reads 2 and the
+//   reference null; the embedded, variant, nested and tree cells fail the same way.
+//   CHANNEL: the asserts — the first failing cell ends the run, on both backends.
+//   WITNESS: `h.r` read null after growth: the reference named the place the element had
+//   before the vector moved, the element being laid out in line (stride 24).
+//   HOLDS: the removal cell can read right by luck on the old tree (the vacated bytes still
+//   held the record); the write after the removal is what tells.
+
+struct Hold { r: reference<P> }
+struct P { k: integer, v: integer }
+struct W { n: integer, p: P }
+enum E { A { p: P }, B { y: integer } }
+struct Bag { items: vector<P?>, other: vector<integer> }
+struct WBag { ws: vector<W>, other: vector<integer> }
+struct EBag { es: vector<E>, other: vector<integer> }
+struct Outer { bags: vector<Bag>, other: vector<integer> }
+struct Tree { v: integer, left: Tree? }
+struct TBag { items: vector<Tree?>, other: vector<integer> }
+struct THold { r: reference<Tree> }
+
+fn main() {
+  b = Bag { items: [P { k: 1, v: 1 }, P { k: 2, v: 2 }, null], other: [1] };
+  h = Hold { r: b.items[1]! };
+  for i in 0..1000 { b.other += [i]; b.items += [P { k: 3, v: 100 + i }]; }
+  h.r.v = 11;
+  assert(b.items[1]!.v == 11 && h.r.v == 11 && b.items[2] == null && len(b.items) == 1003, "vector<P?> {b.items[1]!.v}");
+
+  w = WBag { ws: [W { n: 1, p: P { k: 1, v: 1 } }, W { n: 2, p: P { k: 2, v: 2 } }], other: [1] };
+  hw = Hold { r: w.ws[1].p };
+  for i in 0..1000 { w.other += [i]; w.ws += [W { n: i, p: P { k: 3, v: 100 + i } }]; }
+  hw.r.v = 12;
+  assert(w.ws[1].p.v == 12 && w.ws[1].n == 2, "embedded {w.ws[1].p.v}");
+
+  e = EBag { es: [A { p: P { k: 1, v: 1 } }, A { p: P { k: 2, v: 2 } }], other: [1] };
+  got = 0;
+  match e.es[1] {
+    A { p } => {
+      he = Hold { r: p };
+      for i in 0..1000 { e.other += [i]; e.es += [B { y: i }]; }
+      he.r.v = 13;
+      match e.es[1] { A { p: q } => { got = q.v; }, _ => {} }
+    },
+    _ => {}
+  }
+  assert(got == 13, "variant {got}");
+
+  o = Outer { bags: [Bag { items: [P { k: 1, v: 41 }], other: [] }], other: [] };
+  ho = Hold { r: o.bags[0].items[0]! };
+  for i in 0..300 { o.other += [i]; o.bags[0].items += [P { k: i, v: i }]; }
+  o.bags[0].items[0]!.v = 44;
+  assert(ho.r.v == 44, "nested {ho.r.v}");
+
+  r = Bag { items: [P { k: 1, v: 1 }, null, P { k: 3, v: 3 }], other: [] };
+  hr = Hold { r: r.items[2]! };
+  r.items.remove(0);
+  r.items[1]!.v = 33;
+  assert(hr.r.v == 33 && r.items[0] == null && len(r.items) == 2, "remove in front {hr.r.v}");
+
+  t = TBag { items: [Tree { v: 1 }, Tree { v: 2, left: Tree { v: 3 } }], other: [] };
+  ht = THold { r: t.items[1]! };
+  for i in 0..1000 { t.other += [i]; t.items += [Tree { v: 100 + i }]; }
+  ht.r.v = 15;
+  assert(t.items[1]!.v == 15 && ht.r.left!.v == 3, "tree {t.items[1]!.v}");
+
+  c = Bag { items: [P { k: 1, v: 1 }, P { k: 2, v: 2 }], other: [] };
+  hc = Hold { r: c.items[1]! };
+  c.items.clear();
+  c.items += [P { k: 9, v: 9 }, P { k: 8, v: 8 }];
+  assert(hc.r == null && c.items[1]!.v == 8, "clear");
+  println("ok");
+}

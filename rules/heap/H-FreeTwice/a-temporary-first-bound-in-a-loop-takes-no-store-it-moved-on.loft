@@ -1,0 +1,96 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-H-FreeTwice`, `@FR-O-Witness` — a compiler temporary first bound in a loop whose value
+// then moves on to a named local (`again = join_opt(…)!`: the `!` binds `_ncr_N`, `again`
+// takes it, and `again` is freed at the pass's end) still names the released store on the next
+// pass.  The C writer's first bind of it exchanged (`loft_swap_rebind`) or copied the next
+// answer INTO whatever store the allocator had handed that number to — another live value —
+// and that store was freed twice (`--native`: store freed twice / SIGSEGV).  The interpreter's
+// first bind mints a fresh store whatever the slot holds, and so does the C writer now: a
+// first bind resets its slot (`LOFT_C_FIRST_KEEPS_SLOT=1` keeps it, the falsifier).
+//
+// @falsified-at: 0526fcd0e2 — native: a store was freed twice: store #16; interpret passes
+// CHANNEL: the double-free refusal on native; the asserts.
+// ARMED: no instrument (the refusal ends the run).
+// WITNESS: the refusal names the store.
+// HOLDS: both backends answer the joined exits.
+
+struct S { xs: vector<integer> }
+struct Out { st: S }
+struct F { has_b: boolean, b: S, has_c: boolean, c: S }
+struct R { loops: vector<F> }
+
+fn clone_s(s: S) -> S {
+  S { xs: [for x in s.xs { x }] }
+}
+
+fn join_s(a: S, b: S) -> S {
+  S { xs: a.xs + b.xs }
+}
+
+fn join_opt(a: S?, b: S?) -> S? {
+  if a == null { return b; }
+  if b == null { return a; }
+  join_s(a!, b!)
+}
+
+fn seq_body(r: R, st: S, brk: boolean) -> Out? {
+  if brk {
+    idx = len(r.loops) - 1;
+    lf = r.loops[idx]!;
+    prev: S? = if lf.has_b { lf.b } else { null };
+    joined = join_opt(prev, clone_s(st))!;
+    r.loops[idx] = F { has_b: true, b: joined, has_c: lf.has_c, c: lf.c };
+    return null;
+  }
+  Out { st: clone_s(st) }
+}
+
+fn run_lp(r: R, st: S) -> Out? {
+  exits: S? = null;
+  from = st;
+  head: S? = null;
+  dummy = clone_s(st);
+  for i in 0..3 {
+    r.loops += [F { has_b: false, b: dummy, has_c: false, c: dummy }];
+    out = seq_body(r, from, i == 99);
+    lf = r.loops[len(r.loops) - 1]!;
+    r.loops = r.loops[0..len(r.loops) - 1];
+    brk_st: S? = if lf.has_b { lf.b } else { null };
+    cont_st: S? = if lf.has_c { lf.c } else { null };
+    out_st: S? = if out != null { out!.st } else { null };
+    exits = join_opt(exits, brk_st);
+    head = join_opt(out_st, cont_st);
+    if head == null {
+      break;
+    }
+    from = clone_s(head!);
+  }
+  if head == null {
+    if exits == null { return null; }
+    return Out { st: exits! };
+  }
+  hd = head!;
+  for pass in 0..3 {
+    r.loops += [F { has_b: false, b: dummy, has_c: false, c: dummy }];
+    out = seq_body(r, clone_s(hd), pass == 0);
+    lf = r.loops[len(r.loops) - 1]!;
+    r.loops = r.loops[0..len(r.loops) - 1];
+    brk_st: S? = if lf.has_b { lf.b } else { null };
+    cont_st: S? = if lf.has_c { lf.c } else { null };
+    out_st: S? = if out != null { out!.st } else { null };
+    exits = join_opt(exits, brk_st);
+    again = join_opt(join_opt(clone_s(hd), out_st), cont_st)!;
+    hd = again;
+  }
+  if exits == null { return null; }
+  Out { st: exits! }
+}
+
+fn test_a_moved_on_temporary_takes_no_recycled_store() {
+  r = R { loops: [] };
+  o1 = run_lp(r, S { xs: [1] });
+  assert(o1 != null, "o1");
+  assert("{o1!.st.xs}" == "[1]", "exits: only pass 0 breaks, joining [1]: {o1!.st.xs}");
+}

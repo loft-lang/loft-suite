@@ -1,0 +1,113 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @falsified-at: c8527ba0e — interpret exit 1 -> 0, interpret 4 assertion failures -> 0, native exit 1 -> 0, native 8 assertion failures -> 0
+// CHANNEL: the hook trace's assertions, both backends — each `d<n>` appears once per record built.
+// HOLDS: leak, panic and the refusals are equal on both trees; every assertion passes after.
+//
+// A MEMBER OF A STRUCT-LITERAL TEMP HANDED ON IS RELEASED ONCE (`@FR-H-Drop`, `@FR-H-Lease`,
+// loft#2751).  `use_h(O { h: H { … } }.h)` passes a member of a structure nobody named.  Passing
+// binds without copying (calls.md `(F-ParamHeap)`), so the program holds ONE `H`: the literal's,
+// released by the literal's cascade when the temp dies.  The member is read where it lives, as a
+// member of a call result (`use_h(mk().h)`) and of a bound local (`o = O { … }; use_h(o.h)`)
+// already were; the compiler used to copy it out, a second structure the author never wrote,
+// whose release ran beside the cascade's.
+// Axes it MOVES: the argument a const or a mutated parameter, a chain read through the member
+//   (`O { … }.h.id`), the literal in a loop body, two literal temps as two arguments, the call
+//   inside a vector literal, and the controls (a call result, also in a loop, and a bound local).
+// Values by hand: `d<n>` the hook of the `H` with id n; the cascade of `O { h, k }` runs `k`'s
+//   hook before `h`'s, as `mk_o(1)` shows; a mutated member's hook reads the mutated id.
+// @catches: LOFT_NO_LITERAL_MEMBER_VIEW — the member is copied out again, and the copy's hook
+//   runs beside the cascade's (`d1,d2,d1`)
+
+struct H { id: integer }
+fn OpDrop(self: H) { note("d{self.id}"); }
+struct O { h: H, k: H }
+fn use_h(p: const H) -> integer { p.id }
+fn use_m(p: H) -> integer { p.id = p.id + 100; p.id }
+fn two(a: const H, b: const H) -> integer { a.id * 10 + b.id }
+fn mk_o(a: integer) -> O { O { h: H { id: a }, k: H { id: a + 1 } } }
+
+fn trace_path() -> text { return "loft_hdrop_2751_trace.tmp"; }
+
+fn note(s: text) {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  if cur != "" { cur += ","; }
+  cur += s;
+  bytes: vector<u8> = [];
+  for c in cur { bytes += [c as u8 ?? 0]; }
+  if !write_bytes(trace_path(), bytes) { println("trace write failed"); }
+}
+
+fn drain() -> text {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  empty: vector<u8> = [];
+  if !write_bytes(trace_path(), empty) { println("trace clear failed"); }
+  return cur;
+}
+
+fn arg_const() { x = use_h(O { h: H { id: 1 }, k: H { id: 2 } }.h); note("x{x}"); }
+fn arg_mut() { x = use_m(O { h: H { id: 1 }, k: H { id: 2 } }.h); note("x{x}"); }
+fn chain() { x = O { h: H { id: 1 }, k: H { id: 2 } }.h.id; note("x{x}"); }
+fn in_loop() {
+  s = 0;
+  for i in 1..3 { s += use_h(O { h: H { id: i }, k: H { id: 10 * i } }.h); }
+  note("s{s}");
+}
+fn in_loop_control() { s = 0; for i in 1..3 { s += use_h(mk_o(i).h); } note("s{s}"); }
+fn two_temps() {
+  x = two(O { h: H { id: 1 }, k: H { id: 2 } }.h, O { h: H { id: 3 }, k: H { id: 4 } }.k);
+  note("x{x}");
+}
+fn in_vector() { v = [use_h(O { h: H { id: 1 }, k: H { id: 2 } }.k)]; note("v{v}"); }
+fn call_control() { x = use_h(mk_o(1).h); note("x{x}"); }
+fn local_control() { o = O { h: H { id: 1 }, k: H { id: 2 } }; x = use_h(o.h); note("x{x}"); }
+
+fn test_a_member_handed_as_an_argument_is_released_once() {
+  drain();
+  arg_const();
+  a = drain();
+  arg_mut();
+  b = drain();
+  assert(a == "x1,d2,d1", "const: {a}");
+  assert(b == "x101,d2,d101", "mutated: {b}");
+}
+
+fn test_a_read_through_the_member_is_released_once() {
+  drain();
+  chain();
+  a = drain();
+  assert(a == "x1,d2,d1", "chain: {a}");
+}
+
+fn test_each_pass_releases_its_own_temp_once() {
+  drain();
+  in_loop();
+  a = drain();
+  in_loop_control();
+  b = drain();
+  // A pass's temp is released when the next pass rebuilds it, the last one at the function's
+  // end — the timing of a call result's temp in the same loop (`b`); each exactly once.
+  assert(a == "d10,d1,s3,d20,d2", "loop: {a}");
+  assert(b == "d2,d1,s3,d3,d2", "loop control: {b}");
+}
+
+fn test_two_temps_and_a_vector_literal_release_once_each() {
+  drain();
+  two_temps();
+  a = drain();
+  in_vector();
+  b = drain();
+  assert(a == "x14,d2,d1,d4,d3", "two: {a}");
+  assert(b == "v[2],d2,d1", "vector: {b}");
+}
+
+fn test_the_controls_release_once() {
+  drain();
+  call_control();
+  a = drain();
+  local_control();
+  b = drain();
+  assert("{a} {b}" == "x1,d2,d1 x1,d2,d1", "controls: {a} {b}");
+}

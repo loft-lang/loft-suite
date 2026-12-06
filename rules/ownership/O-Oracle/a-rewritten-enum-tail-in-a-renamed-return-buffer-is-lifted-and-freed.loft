@@ -1,0 +1,57 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-O-Oracle`, `@FR-O-Proxy` — a call into a function whose return buffer was renamed onto a
+// local (`RetPromotion::Rename`: the hidden buffer attribute takes the local's name) still has
+// a return buffer, and the call's result written into a field (`b.defs[0].code = [rewrite(…)]`)
+// is lifted and freed like any other.  The inline-return pass asked for the buffer by its
+// reserved NAME, `__retbuf`, which the rename had replaced: it skipped the lift, and one
+// `NdBlock` store was left at program exit on both backends (the self-hosted elaborator's node
+// rewrite).  The buffer is asked by position now (`hidden_return_buffer_attr`).
+//
+// @falsified-at: 0526fcd0e2 — interpret and native: 1 store not freed at program exit (NdBlock×1)
+// CHANNEL: the suite's leak check (LOFT_LEAK_CHECK=1).
+// ARMED: LOFT_LEAK_CHECK=1, every suite run.
+// WITNESS: the leak line names the NdBlock store.
+// HOLDS: the rewritten node is read back; nothing is left at exit.
+
+enum Node {
+  NdNull,
+  NdVar { n: integer },
+  NdBlock { block: vector<Block> },
+}
+struct Block { name: text, operators: vector<Node> }
+struct Ops { srcs: vector<Node> }
+struct Def { code: vector<Node> }
+struct Bundle { defs: vector<Def> }
+
+fn make_leaf() -> Node { NdNull }
+
+fn rewrite(n: Node, x: Ops) -> Node {
+  match n {
+    NdVar { n: v } => if v == 1 { return x.srcs[0]!; } else { return n; },
+    NdBlock { block } => {
+      bl = block[0]!;
+      return NdBlock { block: [Block { name: bl.name, operators: [for s in bl.operators { rewrite(s, x) }] }] };
+    },
+    _ => {}
+  }
+  make_leaf()
+}
+
+fn run(b: Bundle) {
+  d = b.defs[0]!;
+  x = Ops { srcs: [NdVar { n: 2 }] };
+  b.defs[0].code = [rewrite(d.code[0]!, x)];
+}
+
+fn test_the_rewritten_tail_is_lifted_and_freed() {
+  b = Bundle { defs: [Def { code: [NdBlock { block: [Block { name: "b", operators: [NdVar { n: 1 }] }] }] }] };
+  run(b);
+  assert(len(b.defs[0].code) == 1, "one node");
+  got = match b.defs[0].code[0]! {
+    NdBlock { block } => "{block[0]!.name} {len(block[0]!.operators)}",
+    _ => "other"
+  };
+  assert(got == "b 1", "the rewritten block: {got}");
+}

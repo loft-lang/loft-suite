@@ -1,0 +1,150 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-I-Remove`, `@FR-I-Snapshot` — `x#remove` IN A HASH, TRIE OR SPATIAL WALK REMOVES THE RECORD
+// FROM THE COLLECTION (loft#2752, D-iter-25).
+//
+// These kinds are walked through a snapshot of their records, and `x#remove` removes the record
+// the walk gave from the collection the program wrote — a local, a field, a parameter, one member
+// of a linked group, or the collection a range or prefix slice reads — never from the snapshot.
+// The walk goes on with the next snapshot record, so every record is given once.  A walk over a
+// call's answer has no collection to remove from and is refused.  Values by hand in each test.
+//
+// @falsified-at: 0526fcd0e2 — every `x#remove` here was refused at compile time ("#remove is
+//   not supported when iterating a `hash`"), interpret and native-c.
+// CHANNEL: the asserts and the leak gate; expect — the refused call-answer walk.
+// ARMED: the suite's own LOFT_LEAK_CHECK=1.
+// WITNESS: `#remove`.
+// HOLDS: `remove-in-a-slice-walk-and-on-a-cursor` beside it (vectors, slices, cursors).
+
+struct S16 { k: integer, v: integer }
+struct Big { k: integer, tags: vector<integer>, name: text, a: integer }
+struct Box { name: text, h: hash<S16[k]> }
+struct T { k: integer, n: text }
+struct Level { tiles: vector<T>, by_key: hash<T[k]> }
+struct P { x: integer, y: integer }
+struct W { name: text, v: integer }
+
+fn total(h: hash<S16[k]>) -> integer {
+  s = 0;
+  for e in h { s += e.v; }
+  s
+}
+
+fn prune(h: hash<S16[k]>, below: integer) {
+  for e in h { if e.k < below { e#remove; } }
+}
+
+// 0…999 (v = k), k ≡ 0 mod 3 removed (334, Σ 166833): 666 left, Σ 332667, all 1000 given.
+fn test_a_local_hash() {
+  h: hash<S16[k]> = [];
+  for i in 0..1000 { h += [S16 { k: i, v: i }]; }
+  n = 0;
+  for e in h { n += 1; if e.k % 3 == 0 { e#remove; } }
+  assert(n == 1000, "given {n}");
+  assert(len(h) == 666, "left {len(h)}");
+  assert(total(h) == 332667, "sum {total(h)}");
+  assert(h[3] == null, "k 3 removed");
+}
+
+// Every record removed by the walk that gives it; the table is then reused: 10…14, Σ 60.
+fn test_every_record_then_reuse() {
+  h: hash<S16[k]> = [];
+  for i in 0..50 { h += [S16 { k: i, v: i }]; }
+  n = 0;
+  for e in h { n += 1; e#remove; }
+  assert(n == 50 && len(h) == 0, "{n} given, {len(h)} left");
+  for i in 10..15 { h += [S16 { k: i, v: i }]; }
+  assert(len(h) == 5 && total(h) == 60, "{len(h)} {total(h)}");
+}
+
+// A field (odd keys of 0…19 removed: Σ 90) and a parameter (keys below 15 removed: 15…19, Σ 85).
+fn test_a_field_and_a_parameter() {
+  b = Box { name: "b" };
+  for i in 0..20 { b.h += [S16 { k: i, v: i }]; }
+  for e in b.h { if e.k % 2 == 1 { e#remove; } }
+  assert(len(b.h) == 10 && total(b.h) == 90, "field {len(b.h)} {total(b.h)}");
+  h: hash<S16[k]> = [];
+  for i in 0..20 { h += [S16 { k: i, v: i }]; }
+  prune(h, 15);
+  assert(len(h) == 5 && total(h) == 85, "param {len(h)} {total(h)}");
+}
+
+// A record holding a vector and a text: 0…299, k ≡ 0 mod 4 removed (75, Σk 11100): 225 left,
+// Σ tags (k + 1) = 33750 + 225 = 33975; Σ len("n{k}") = 7·2 + 68·3 + 150·4 = 818.
+fn test_a_record_with_owned_fields() {
+  h: hash<Big[k]> = [];
+  for i in 0..300 { h += [Big { k: i, tags: [i + 1], name: "n{i}", a: 0 }]; }
+  for e in h { if e.k % 4 == 0 { e#remove; } }
+  t = 0;
+  l = 0;
+  for e in h { t += e.tags[0]; l += len(e.name); }
+  assert(len(h) == 225 && t == 33975 && l == 818, "{len(h)} {t} {l}");
+}
+
+// One member of a linked group: removing through the hash walk removes from the vector too —
+// 0…9 appended through the vector, even keys removed: both hold 5, Σk 25.
+fn test_a_linked_group_member() {
+  lvl = Level { };
+  for i in 0..10 { lvl.tiles += [T { k: i, n: "t{i}" }]; }
+  for e in lvl.by_key { if e.k % 2 == 0 { e#remove; } }
+  s = 0;
+  for t in lvl.tiles { s += t.k; }
+  assert(len(lvl.by_key) == 5 && len(lvl.tiles) == 5 && s == 25, "{len(lvl.by_key)} {len(lvl.tiles)} {s}");
+}
+
+// A spatial walk (x ≡ 0 mod 5 removed from (i, i mod 7), 0…49: 40 left, Σx 1000) and a trie walk
+// ("w0"…"w29", v ≡ 0 mod 3 removed: 20 left, Σv 300).
+fn test_a_spatial_and_a_trie() {
+  sp: spatial<P[x, y]> = [];
+  for i in 0..50 { sp += [P { x: i, y: i % 7 }]; }
+  for p in sp { if p.x % 5 == 0 { p#remove; } }
+  sx = 0;
+  for p in sp { sx += p.x; }
+  assert(len(sp) == 40 && sx == 1000, "spatial {len(sp)} {sx}");
+  t: trie<W[name]> = [];
+  for i in 0..30 { t += [W { name: "w{i}", v: i }]; }
+  for e in t { if e.v % 3 == 0 { e#remove; } }
+  sv = 0;
+  for e in t { sv += e.v; }
+  assert(len(t) == 20 && sv == 300, "trie {len(t)} {sv}");
+}
+
+// A slice removes from the collection it slices: points (i, 0), 0…19, the closed box
+// (10, 0)..(20, 1) holds x 10…19 (there is no x 20) and loses the even ones: 15 left, Σx 120; words a0…a9, b0…b9, the prefix "b"
+// loses v ≥ 5: 15 left, Σv 45 + 10 = 55.
+fn test_a_range_and_a_prefix_slice() {
+  xs: spatial<P[x, y]> = [];
+  for i in 0..20 { xs += [P { x: i, y: 0 }]; }
+  for p in xs[(10, 0)..(20, 1)] { if p.x % 2 == 0 { p#remove; } }
+  sx = 0;
+  for p in xs { sx += p.x; }
+  assert(len(xs) == 15 && sx == 120, "box {len(xs)} {sx}");
+  t: trie<W[name]> = [];
+  for i in 0..10 { t += [W { name: "a{i}", v: i }]; t += [W { name: "b{i}", v: i }]; }
+  for w in t["b"..] { if w.v >= 5 { w#remove; } }
+  sv = 0;
+  for w in t { sv += w.v; }
+  assert(len(t) == 15 && sv == 55, "prefix {len(t)} {sv}");
+}
+
+// Over `unordered(h)` (k 3 and 6), and a removal followed by `break` (the first key, 0):
+// 7 left, Σ 45 − 9 − 0 = 36.
+fn test_unordered_and_break() {
+  h: hash<S16[k]> = [];
+  for i in 0..10 { h += [S16 { k: i, v: i }]; }
+  for e in unordered(h) { if e.k == 3 || e.k == 6 { e#remove; } }
+  for e in h { e#remove; break; }
+  assert(len(h) == 7 && total(h) == 36, "{len(h)} {total(h)}");
+}
+
+fn make() -> hash<S16[k]> {
+  h: hash<S16[k]> = [];
+  for i in 0..3 { h += [S16 { k: i, v: i }]; }
+  h
+}
+
+// @EXPECT_ERROR: has no collection to remove from
+fn test_a_call_answer_is_refused() {
+  for e in make() { e#remove; }
+}

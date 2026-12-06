@@ -1,0 +1,122 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @catches: LOFT_NO_COPY_RULE — every plain bind is the view it was before `(B-Copy)`, the
+//   answer an elision that spared a copy it must keep gives: `w02` reads 1860060630.
+//
+// A BIND WRITTEN BACK INTO ITS PLACE ANSWERS AS ITS COPY (`@FR-B-Copy`, `@FR-R-WriteBack`).  The
+// copy, change, write-back spelling — `e = v[i]?; e.en += 10; v[i] = e` — means a copy, and
+// the compiler keeps the view in its place only where no read can tell: the binding's own reads
+// see its writes either way, and the write-back leaves the place holding the binding's value
+// either way.  Each case below answers what the copy answers, whether its copy is spared
+// (`w01`, `w08`, `w10`, `w13`, `w15`, `w16`) or kept: a read of a written field by another
+// route (`w02`, `w09`), a write of the place by another route (`w03`, `w17`, `w18`), an exit
+// before the write-back (`w04`, `w14`), another place (`w05`, `w06`), a write after the
+// write-back (`w07`), a write-back that does not run (`w11`), two binds of one element (`w12`).
+//
+// Values by hand: `cs(v)` sums q * 1000 + en; `mk()` holds {1,10,100} {2,20,200} {3,30,300},
+// cs 60600.  Each function's comment carries its arithmetic.
+//
+// Axes this file MOVES: what happens between the bind and the write-back (nothing of the
+// container, its length, an unwritten field, a written field, a write, a growth, a callee given
+// the binding or the container, an exit); the place's spelling (`?`, `!`, a field); the index.
+// Axes it HOLDS FIXED: one record type of scalars; the container a parameter.
+//
+// @ARMED: LOFT_STRICT_STORES=1 LOFT_POISON=1
+// @falsified-at: tuxedo-loft2 with `LOFT_NO_COPY_RULE=1` — both backends: `w02` reads
+//   1860060630 for 1830060630, the first assertion; the run stops there.
+//   CHANNEL: the assertions.
+//   HOLDS: every value and the leak gate on both backends, with and without
+//   `LOFT_NO_WRITE_BACK_VIEW=1`.
+
+struct Ent { id: integer, q: integer, en: integer }
+struct In { a: integer }
+struct O { inner: In, b: integer }
+fn mk() -> vector<Ent> { [Ent { id: 1, q: 10, en: 100 }, Ent { id: 2, q: 20, en: 200 }, Ent { id: 3, q: 30, en: 300 }] }
+fn cs(v: vector<Ent>) -> integer { s = 0; for x in v { s += x.q * 1000 + x.en; } s }
+fn bump(x: Ent) { x.en += 7; }
+fn total(v: vector<Ent>) -> integer { s = 0; for x in v { s += x.en; } s }
+// SPARED: the entity shape, other elements' unwritten fields read — q 11 21 31, en +10: 63630
+fn w01(v: vector<Ent>) -> integer {
+  for i in 0..len(v) {
+    e = v[i]?; e.en += 10; t = 0;
+    for o in v { if o.id != e.id && o.q == e.q { t += 1; } }
+    e.q += t + 1; v[i] = e;
+  }
+  cs(v)
+}
+// KEPT: another route reads a written field — s 600 + 610 + 620 = 1830, cs 60630
+fn w02(v: vector<Ent>) -> integer {
+  s = 0;
+  for i in 0..len(v) { e = v[i]?; e.en += 10; for o in v { s += o.en; } v[i] = e; }
+  s * 1000000 + cs(v)
+}
+// KEPT: another route writes the element; the write-back restores q — 60630
+fn w03(v: vector<Ent>) -> integer { for i in 0..len(v) { e = v[i]?; e.en += 10; v[i].q = 99; v[i] = e; } cs(v) }
+// KEPT: `continue` skips the write-back of id 2 — 10110 + 20200 + 30310 = 60620
+fn w04(v: vector<Ent>) -> integer {
+  for i in 0..len(v) { e = v[i]?; e.en += 10; if e.id == 2 { continue; } v[i] = e; }
+  cs(v)
+}
+// KEPT: written back into the next element — all {1,10,·}: en 130 110 120, cs 30360, ids 3
+fn w05(v: vector<Ent>) -> integer {
+  for i in 0..len(v) { e = v[i]?; e.en += 10; v[(i + 1) % 3] = e; }
+  s = 0; for x in v { s += x.id; } s * 1000000 + cs(v)
+}
+// KEPT: the index changes before the write-back — v[1] = {1,10,110}: 10100 + 10110 + 30300 = 50510
+fn w06(v: vector<Ent>) -> integer { k = 0; e = v[k]?; e.en += 10; k = 1; v[k] = e; cs(v) }
+// KEPT: written through after its write-back — v[0].en 110, e.en 210: 60610, 210
+fn w07(v: vector<Ent>) -> integer { e = v[0]?; e.en += 10; v[0] = e; e.en += 100; cs(v) * 1000 + e.en }
+// SPARED: a callee given only the binding writes it — en +7: 60621
+fn w08(v: vector<Ent>) -> integer { for i in 0..len(v) { e = v[i]?; bump(e); v[i] = e; } cs(v) }
+// KEPT: a callee given the container reads it — s 1830, cs 60630
+fn w09(v: vector<Ent>) -> integer {
+  s = 0;
+  for i in 0..len(v) { e = v[i]?; e.en += 10; s += total(v); v[i] = e; }
+  s * 1000000 + cs(v)
+}
+// SPARED: a struct field, not an element — a 5 + 3 = 8
+fn w10(o: O) -> integer { for _k in 0..3 { c = o.inner; c.a += 1; o.inner = c; } o.inner.a }
+// KEPT: a conditional write-back that does not run — 60600
+fn w11(v: vector<Ent>, flag: boolean) -> integer { e = v[0]?; e.en += 10; if flag { v[0] = e; } cs(v) }
+// KEPT both: two binds of one element — v[0] = b = {1,11,100}: 11100 + 20200 + 30300 = 61600
+fn w12(v: vector<Ent>) -> integer { a = v[0]?; b = v[0]?; a.en += 1; b.q += 1; v[0] = a; v[0] = b; cs(v) }
+// SPARED: the `!` form — 60603
+fn w13(v: vector<Ent>) -> integer { for i in 0..len(v) { e = v[i]!; e.en += 1; v[i] = e; } cs(v) }
+// KEPT: a `return` before the write-back — lim 50: 0, 60600; lim 500: 1, 60601
+fn w14(v: vector<Ent>, lim: integer) -> integer { e = v[0]?; e.en += 1; if e.en > lim { return 0; } v[0] = e; 1 }
+// SPARED: the container's length read — q 13 23 33, en +1: 69603
+fn w15(v: vector<Ent>) -> integer { for i in 0..len(v) { e = v[i]?; e.en += 1; n = len(v); e.q += n; v[i] = e; } cs(v) }
+// SPARED: an unwritten field read off the element directly — s 60, cs 60603
+fn w16(v: vector<Ent>) -> integer {
+  s = 0;
+  for i in 0..len(v) { e = v[i]?; e.en += 1; s += v[i]!.q; v[i] = e; }
+  s * 1000000 + cs(v)
+}
+// KEPT: a loop variable writes the elements — 12101 + 22201 + 32301 = 66603
+fn w17(v: vector<Ent>) -> integer { for i in 0..len(v) { e = v[i]?; e.en += 1; for o in v { o.q += 1; } v[i] = e; } cs(v) }
+// KEPT: the container grows — 10101 + 20200 + 30300 + 40400 = 101001
+fn w18(v: vector<Ent>) -> integer { e = v[0]?; e.en += 1; v += [Ent { id: 4, q: 40, en: 400 }]; v[0] = e; cs(v) }
+fn main() {
+  for _r in 0..2 {
+    assert(w01(mk()) == 63630, "w01 {w01(mk())}");
+    assert(w02(mk()) == 1830060630, "w02 {w02(mk())}");
+    assert(w03(mk()) == 60630, "w03 {w03(mk())}");
+    assert(w04(mk()) == 60620, "w04 {w04(mk())}");
+    assert(w05(mk()) == 3030360, "w05 {w05(mk())}");
+    assert(w06(mk()) == 50510, "w06 {w06(mk())}");
+    assert(w07(mk()) == 60610210, "w07 {w07(mk())}");
+    assert(w08(mk()) == 60621, "w08 {w08(mk())}");
+    assert(w09(mk()) == 1830060630, "w09 {w09(mk())}");
+    assert(w10(O { inner: In { a: 5 }, b: 1 }) == 8, "w10");
+    assert(w11(mk(), false) == 60600, "w11 {w11(mk(), false)}");
+    assert(w12(mk()) == 61600, "w12 {w12(mk())}");
+    assert(w13(mk()) == 60603, "w13 {w13(mk())}");
+    a = mk(); assert(w14(a, 50) == 0, "w14 r"); assert(cs(a) == 60600, "w14 50 {cs(a)}");
+    b = mk(); assert(w14(b, 500) == 1, "w14 r2"); assert(cs(b) == 60601, "w14 500 {cs(b)}");
+    assert(w15(mk()) == 69603, "w15 {w15(mk())}");
+    assert(w16(mk()) == 60060603, "w16 {w16(mk())}");
+    assert(w17(mk()) == 66603, "w17 {w17(mk())}");
+    assert(w18(mk()) == 101001, "w18 {w18(mk())}");
+  }
+  println("ok");
+}

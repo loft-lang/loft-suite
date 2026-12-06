@@ -9,9 +9,11 @@
 //
 // @PLN130 F8 (loft#774) — a view must not outlive the store its container named.
 //
-// C86 makes a struct-typed projection a VIEW: `c = bx.v[0]` and `w = o.inner` alias into the
-// container's store without `&`. The contract's other half is that a view stays valid for as
-// long as the binding lives — and reassigning the CONTAINER broke exactly that:
+// C86 made a struct-typed projection a VIEW: `c = bx.v[0]` and `w = o.inner` aliased into the
+// container's store without `&`. Under @FR-B-Copy a plain bind now COPIES (it holds the value
+// at the bind) and `&` links; the compiler keeps the view only where nothing can tell. The
+// F cells below are the binding that must keep its value when the CONTAINER is reassigned,
+// which is what broke under the view rule:
 //
 //   bx = WithVec { v: [Box { n: 11 }], m: 1 };
 //   c  = bx.v[0];                              // a view into bx's store
@@ -30,8 +32,9 @@
 //
 // The fix materialises a view that is live across a re-establishment of its container
 // (`scopes::collect_views_to_materialise`) and tells the author, the same way F2 does for a
-// container that is reshaped. What must NOT change is C86's write-through for a container that
-// is never reassigned, which is what the K cells below pin.
+// container that is reshaped. The K cells pin the other side: a plain bind takes no write
+// through it or into its source (@FR-B-Copy), and each has a `&` twin whose write-through must
+// not change.
 //
 // The full boundary and the sibling routes live in
 // doc/claude/plans/130-element-view-invalidation/probes/37-f8-boundary.loft.
@@ -56,29 +59,42 @@ fn churn() -> integer {
   return t;
 }
 
-// ---- CONTROLS: C86 write-through, which the fix may not take away ----------------
+// ---- CONTROLS: a plain bind copies (@FR-B-Copy); its `&` twin writes through -------
 
 fn k1_write_through_survives() {
   bx = WithVec { v: [Box { n: 11 }], m: 1 };
   c = bx.v[0];
   c.n = 55;
-  assert(bx.v[0].n == 55, "774 K1 write-through {bx.v[0].n} want 55 — the view stopped aliasing");
+  assert(c.n == 55, "774 K1 the copy took the write: {c.n} want 55");
+  assert(bx.v[0].n == 11, "774 K1 a plain bind copies: {bx.v[0].n} want 11");
+  l = &bx.v[0];
+  l.n = 55;
+  assert(bx.v[0].n == 55, "774 K1 & write-through {bx.v[0].n} want 55 — the link stopped aliasing");
 }
 
 fn k2_field_write_through() {
   d = Deep { mid: Mid { inner: Box { n: 11, tag: 111 }, mtag: 1 }, dtag: 1 };
   c = d.mid.inner;
   c.n = 66;
-  assert(d.mid.inner.n == 66, "774 K2 field write-through {d.mid.inner.n} want 66");
+  assert(c.n == 66, "774 K2 the copy took the write: {c.n} want 66");
+  assert(d.mid.inner.n == 11, "774 K2 a plain bind copies: {d.mid.inner.n} want 11");
+  l = &d.mid.inner;
+  l.n = 66;
+  assert(d.mid.inner.n == 66, "774 K2 & field write-through {d.mid.inner.n} want 66");
 }
 
-// A FIELD write mutates the place the view names rather than destroying it, so a view sees it
-// — also C86, and the boundary that separates "mutated" from "reassigned".
+// A FIELD write mutates the place the binding was taken from rather than destroying it: a plain
+// bind holds the value it was bound to, a `&` link sees the write — the boundary that separates
+// "mutated" from "reassigned".
 fn k3_field_reassign_writes_through() {
   d = Deep { mid: Mid { inner: Box { n: 11, tag: 111 }, mtag: 1 }, dtag: 1 };
   c = d.mid.inner;
   d.mid = Mid { inner: Box { n: 22, tag: 222 }, mtag: 2 };
-  assert(c.n == 22, "774 K3 field reassign {c.n} want 22 (in-place path mutation)");
+  assert(c.n == 11, "774 K3 field reassign {c.n} want 11 (a plain bind copies)");
+  e = Deep { mid: Mid { inner: Box { n: 11, tag: 111 }, mtag: 1 }, dtag: 1 };
+  l = &e.mid.inner;
+  e.mid = Mid { inner: Box { n: 22, tag: 222 }, mtag: 2 };
+  assert(l.n == 22, "774 K3 & field reassign {l.n} want 22 (in-place path mutation)");
 }
 
 // A vector local was always correct; keep it that way and keep it free of a new copy.

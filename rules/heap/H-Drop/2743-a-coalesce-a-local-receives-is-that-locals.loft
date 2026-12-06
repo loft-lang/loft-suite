@@ -1,0 +1,119 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A COALESCE A LOCAL RECEIVES IS THAT LOCAL'S (`@FR-H-Drop`).  A hook runs at its structure's
+// death, and a local's scope end runs its owners' hooks in reverse declaration order.  A local
+// bound to an owned `??` holds what the `??` answered — the subject's record, a default's built
+// record, a chain's inner record — so that record dies where the local does: at the end of the
+// `if` arm or loop pass the local was bound in, and in the local's own turn at a rebind.
+// Axes it MOVES: where the local is bound (an `if` arm, a loop body, the function's top through
+//   an `if` value), first bind versus rebind (at the top, in an arm, in a loop, answering with
+//   itself), the default (a projection, a chain, a built call, a nested `??`, a literal), and
+//   the hook's kind (on a member's type, `OpDropAll`; on the record's own type, its `OpDrop`).
+// Values by hand: `d<n>` / `D<n>` the hook of the record with id n, `G<n>` the read, `E` the
+//   statement after the block; `o`'s record (id 4) dies last.
+// @catches: LOFT_NO_NCC_BOUND_SCOPE — the switch keeps a nested binding's `??` temps at the
+//   function's head, so their hooks run after `E`
+// @catches: LOFT_NO_NCC_REBIND_TURN — the switch leaves a rebind's temps at the head, so their
+//   hooks run after the hooks of the locals declared before the local
+// @catches: LOFT_NO_OWN_HOOK_GUARD — the switch reads only an `OpDropAll` release as one, so a
+//   type that is its own hook leaves the literal default in the bound block, freed at its exit
+//   while the local still reads it
+// @catches: LOFT_NO_OWNER_WITNESS — the switch emits the pre-witness form, whose release of a local that both owns and views is what this program checks.
+// @falsified-at: 15ba7ae720 — interpret 4 failed -> 0, native 4 failed -> 0 (main 0526fcd0e2).
+//   CHANNEL: the hook-trace assertions; the run's own double-release refusal.
+//   ARMED: every run; each switch above re-opens its test, on both backends.
+//   WITNESS: `nested: G2,E,d4,d2 …` — the arm's record dies after `o`'s, at the frame's end.
+//   HOLDS: each bound `??`'s records die at the bound local's scope end, in its turn.
+
+struct H { id: integer }
+fn OpDrop(self: H) { note("d{self.id}"); }
+struct R { h: H, k: integer }
+struct O { m: R }
+fn mk(i: integer) -> R { R { h: H { id: i }, k: i } }
+fn rk(i: integer) -> R? { if i > 0 { mk(i) } else { null } }
+struct Res { id: integer }
+fn OpDrop(self: Res) { note("D{self.id}"); }
+fn make(id: integer) -> Res? { if id < 0 { return null; } Res { id: id } }
+
+fn trace_path() -> text { return "loft_hdrop_ncc_bound_trace.tmp"; }
+
+fn note(s: text) {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  if cur != "" { cur += ","; }
+  cur += s;
+  bytes: vector<u8> = [];
+  for c in cur { bytes += [c as u8 ?? 0]; }
+  if !write_bytes(trace_path(), bytes) { println("trace write failed"); }
+}
+
+fn drain() -> text {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  empty: vector<u8> = [];
+  if !write_bytes(trace_path(), empty) { println("trace clear failed"); }
+  return cur;
+}
+
+fn arm() { o = O { m: mk(4) }; if o.m.k > 0 { x = rk(2) ?? o.m; note("G{x.k}"); } note("E"); }
+fn body() { o = O { m: mk(4) }; for i in 0..3 { x = rk(i) ?? o.m; note("G{x.k}"); } note("E"); }
+fn arm_chain() { o = O { m: mk(4) }; if o.m.k > 0 { x = rk(0) ?? rk(3) ?? o.m; note("G{x.k}"); } note("E"); }
+fn arm_built() { o = O { m: mk(4) }; if o.m.k > 0 { x = rk(0) ?? mk(6); note("G{x.k}"); } note("E"); }
+fn body_nested() { o = O { m: mk(4) }; for i in 0..2 { x = rk(0) ?? (rk(i) ?? mk(7)); note("G{x.k}"); } note("E"); }
+fn top_arm() { o = O { m: mk(4) }; y = if o.m.k > 0 { rk(2) ?? o.m } else { o.m }; note("G{y.k}"); note("E"); }
+fn rebind() { o = O { m: mk(4) }; x = o.m; x = rk(2) ?? o.m; note("G{x.k}"); note("E"); }
+fn rebind_arm() { o = O { m: mk(4) }; x = o.m; if o.m.k > 0 { x = rk(2) ?? o.m; } note("G{x.k}"); note("E"); }
+fn rebind_loop() { o = O { m: mk(4) }; x = o.m; for i in 1..3 { x = rk(i) ?? o.m; note("G{x.k}"); } note("E"); }
+fn rebind_self() { a = mk(4); x = mk(5); x = rk(2) ?? x; note("G{x.k}"); note("E"); }
+fn own_block(n: integer) { { r = make(n) ?? Res { id: 9 }; note("G{r.id}"); } note("E"); }
+fn own_loop() { for i in 0..3 { r = make(i - 1) ?? Res { id: 9 }; note("G{r.id}"); } note("E"); }
+fn own_arm(c: boolean) { if c { r = make(-1) ?? Res { id: 9 }; note("G{r.id}"); } note("E"); }
+
+fn test_a_nested_binding_releases_at_its_blocks_end() {
+  drain();
+  arm();
+  a = drain();
+  body();
+  b = drain();
+  assert("{a} {b}" == "G2,d2,E,d4 G4,G1,d1,G2,d2,E,d4", "nested: {a} {b}");
+}
+
+fn test_every_default_goes_with_the_local() {
+  drain();
+  arm_chain();
+  a = drain();
+  arm_built();
+  b = drain();
+  body_nested();
+  c = drain();
+  top_arm();
+  d = drain();
+  assert("{a} {b} {c} {d}" == "G3,d3,E,d4 G6,d6,E,d4 G7,d7,G1,d1,E,d4 G2,E,d2,d4", "defaults: {a} {b} {c} {d}");
+}
+
+fn test_a_rebind_releases_in_the_locals_turn() {
+  drain();
+  rebind();
+  a = drain();
+  rebind_arm();
+  b = drain();
+  rebind_loop();
+  c = drain();
+  rebind_self();
+  d = drain();
+  assert("{a} {b} {c} {d}" == "G2,E,d2,d4 G2,E,d2,d4 G1,d1,G2,E,d2,d4 d5,G2,E,d2,d4", "rebinds: {a} {b} {c} {d}");
+}
+
+fn test_a_type_that_is_its_own_hook() {
+  drain();
+  own_block(-1);
+  a = drain();
+  own_block(3);
+  b = drain();
+  own_loop();
+  c = drain();
+  own_arm(true);
+  d = drain();
+  assert("{a} {b} {c} {d}" == "G9,D9,E G3,D3,E G9,D9,G0,D0,G1,D1,E G9,D9,E", "own hook: {a} {b} {c} {d}");
+}

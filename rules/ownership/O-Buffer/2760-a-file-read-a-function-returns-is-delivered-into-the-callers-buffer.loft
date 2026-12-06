@@ -1,0 +1,48 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A FILE READ A FUNCTION RETURNS IS DELIVERED INTO THE CALLER'S BUFFER (loft#2760,
+// `@FR-O-Buffer`: a hidden return buffer is the caller's store).  `b = f#read(n) as vector<T>;
+// b` renamed `b` onto the return buffer, so `b` WAS the caller's store; the read fills a temp of
+// its own and answers it, and the bind re-pointed the caller's handle at that temp's store.
+// The caller released the buffer it handed in and read the answer as a view of it, so the
+// read's store was released by nobody: one leak per call, both backends (the C leg shows it
+// under `loft --tests --native`).  A bind that answers a fresh store keeps its local off the
+// buffer and the return copies it in, as a native call's answer already did.
+// Axes it MOVES: the element (`u8`, `i32`), the shape after the read (returned as bound, grown
+//   first, through a value `if`, as the tail itself), the call count (once, in a loop).
+// Axes it HOLDS: a record or a text read returned (`rec_of`, `txt_of`) are controls, right
+//   before and after.
+//
+// @falsified-at: none — the control is a build of main @ c8527ba0e's tree (the fix has no
+//   switch): `loft --tests` fails `main` with "2 store(s) not freed at exit:
+//   kt=main_vector<integer(0, 255)>×5, main_vector<integer>×1", the values unmoved; the store
+//   records report it there too (`own_sweep.py` CAUGHT, `store-leak`).
+// CHANNEL: leak, both backends.  HOLDS: every value.
+
+struct P { a: i32, b: i32 }
+
+fn path() -> text { "{temp_dir() ?? "."}/loft_2760_returned_read.bin" }
+
+fn bytes_of(n: integer) -> vector<u8> { g = file(path()); b = g#read(n) as vector<u8>; b }
+
+fn words_of(n: integer) -> vector<i32> { g = file(path()); g#format = LittleEndian; w = g#read(n) as vector<i32>; w }
+
+fn rec_of(n: integer) -> P { g = file(path()); g#format = LittleEndian; r = g#read(n) as P; r }
+
+fn txt_of(n: integer) -> text { g = file(path()); t = g#read(n) as text; t }
+
+fn joined(k: integer) -> vector<u8> { g = file(path()); b = if k > 0 { g#read(k) as vector<u8> } else { [] }; b }
+
+fn direct(n: integer) -> vector<u8> { g = file(path()); g#read(n) as vector<u8> }
+
+fn grown(n: integer) -> vector<u8> { g = file(path()); b = g#read(n) as vector<u8>; b += [9 as u8]; b }
+
+fn main() {
+  { f = file(path()); f.set_file_size(0); f#format = LittleEndian; f += [(1 + 256 * 2 + 65536 * 3) as i32, 5 as i32]; }
+  total = 0;
+  for _ in 0..3 { total += len(bytes_of(3)); }
+  got = "{bytes_of(4)} {words_of(8)} {rec_of(8).a} {rec_of(8).b} {txt_of(2).len()} {joined(2)} {joined(0)} {direct(2)} {grown(1)} {total}";
+  _ = delete(path());
+  assert(got == "[1,2,3,0] [197121,5] 197121 5 2 [1,2] [] [1,2] [1,9] 9", "got {got}");
+}

@@ -1,0 +1,87 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A NARROW INLINE TABLE ANSWERS AS A WIDE ONE FOR EVERY KEY SHAPE (`@FR-S-Inline`,
+// `@FR-Col-Inline`, `@FR-Col-Layouts`).  An inline table with no text key part takes 4-byte
+// buckets at its first rebuild — the tag's top byte above the insertion number — and each later
+// rebuild hashes its live keys again in insertion order; a text-keyed table keeps 8-byte buckets.
+// Four tables (one integer key, two integer keys, a narrow-range key, a text key) grow from
+// empty through many rebuilds, lose every third key, take half as many new ones (rebuilds that
+// find tombstones), and then answer every key, every removed key, an absent key, a walk and
+// their length as computed by hand.  The layout never shows in a value, so
+// LOFT_NO_HASH_NARROW=1 answers the same.
+//
+// @falsified-at: none — a conformance guard (@PLN238 P4, the narrow bucket): every build before
+//   the narrow bucket answers it as computed.  It fails on interpret and native-c with the tag
+//   byte dropped from a narrow bucket (`hash::narrow_word` and `loft_h_narrow_word` answering the
+//   insertion number alone, on loft b1c756a159): `hi[i * 7 - 9000]` reads null.
+// CHANNEL: the asserts and the leak gate.
+// ARMED: the suite's own LOFT_LEAK_CHECK=1.
+// HOLDS: `a-dense-table-answers-alike-at-every-stride-and-churn` beside it.
+
+struct NI { k: integer, v: integer }
+struct NC { a: integer, b: integer, v: integer }
+struct NN { k: integer limit(0, 60000), v: integer }
+struct NT { name: text, v: integer }
+
+fn nkey(i: integer) -> integer limit(0, 60000) { ((i * 11) % 60000) ?? 0 }
+
+// n = 5000 added, i mod 3 = 0 of those removed (1667), 2500 more added: 5833 live, the live
+// numbers summing to Σ0..7499 − 3·Σ0..1666 = 28117500 − 4162083 = 23955417.  The narrow key
+// i·11 mod 60000 never repeats below 7500: 11·(i − j) = 60000 has no integer solution.
+fn test_every_key_shape() {
+  n = 5000;
+  hi: hash<NI[k]> = [];
+  hc: hash<NC[a, b]> = [];
+  hn: hash<NN[k]> = [];
+  ht: hash<NT[name]> = [];
+  for i in 0..n {
+    hi += [NI { k: i * 7 - 9000, v: i }];
+    hc += [NC { a: i % 71, b: i / 71, v: i }];
+    hn += [NN { k: nkey(i), v: i }];
+    ht += [NT { name: "t{i}", v: i }];
+  }
+  for i in 0..n {
+    if i % 3 == 0 {
+      hi[i * 7 - 9000] = null;
+      hc[i % 71, i / 71] = null;
+      hn[nkey(i)] = null;
+      ht["t{i}"] = null;
+    }
+  }
+  for i in n..n + n / 2 {
+    hi += [NI { k: i * 7 - 9000, v: i }];
+    hc += [NC { a: i % 71, b: i / 71, v: i }];
+    hn += [NN { k: nkey(i), v: i }];
+    ht += [NT { name: "t{i}", v: i }];
+  }
+  si = 0;
+  sc = 0;
+  sn = 0;
+  st = 0;
+  found = 0;
+  for i in 0..n + n / 2 {
+    if i < n && i % 3 == 0 {
+      if hi[i * 7 - 9000] != null { found += 1; }
+      if hc[i % 71, i / 71] != null { found += 1; }
+      if hn[nkey(i)] != null { found += 1; }
+      if ht["t{i}"] != null { found += 1; }
+    } else {
+      si += hi[i * 7 - 9000]!.v;
+      sc += hc[i % 71, i / 71]!.v;
+      sn += hn[nkey(i)]!.v;
+      st += ht["t{i}"]!.v;
+    }
+  }
+  assert(found == 0, "a removed key reads null: {found} found");
+  assert(hi[-9001] == null && hn[59999] == null && ht["t-1"] == null, "an absent key reads null");
+  assert(si == 23955417, "integer key: {si}");
+  assert(sc == 23955417, "two integer keys: {sc}");
+  assert(sn == 23955417, "narrow-range key: {sn}");
+  assert(st == 23955417, "text key: {st}");
+  assert(len(hi) == 5833 && len(hc) == 5833 && len(hn) == 5833 && len(ht) == 5833,
+    "lengths {len(hi)} {len(hc)} {len(hn)} {len(ht)}");
+  walked = 0;
+  for e in hi { walked += e.v; }
+  assert(walked == 23955417, "a walk meets every live entry once: sum {walked}");
+}

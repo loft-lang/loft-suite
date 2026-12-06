@@ -1,0 +1,78 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-I-Snapshot`, `@FR-I-Remove` — AN APPEND IN THE BODY OF A HASH, SPATIAL OR TRIE WALK IS
+// ACCEPTED AND NOT GIVEN (loft#2752, D-iter-25).
+//
+// The walk took its snapshot at its first step, so a record added later is not in it; only a
+// VECTOR walk, which would give every append in turn, refuses `v += …` in its body (`@FR-I-For`).
+// Removals, a same-key replace and growth past several table rebuilds mix in one walk.  Values by
+// hand in each test.
+//
+// @falsified-at: 0526fcd0e2 — every append here was refused at compile time ("Cannot add elements
+//   to 'h' while it is being iterated"), interpret and native-c.
+// CHANNEL: the asserts and the leak gate.
+// ARMED: the suite's own LOFT_LEAK_CHECK=1.
+// WITNESS: `+=`.
+// HOLDS: `a-snapshot-walk-gives-a-key-the-collection-kept` beside it.
+
+struct S16 { k: integer, v: integer }
+struct P { x: integer, y: integer }
+struct W { name: text, v: integer }
+
+// Each kind starts with 5 and adds one per record given: 5 given, 10 after; the closed box
+// (0, 0)..(3, 1) of a spatial gives x 0…3 (Slice-Box) and adds four: 9 after.
+fn test_each_kind() {
+  h: hash<S16[k]> = [];
+  for i in 0..5 { h += [S16 { k: i, v: i }]; }
+  a = 0;
+  for e in h { a += 1; h += [S16 { k: e.k + 100, v: 0 }]; }
+  assert(a == 5 && len(h) == 10, "hash {a} {len(h)}");
+  sp: spatial<P[x, y]> = [];
+  for i in 0..5 { sp += [P { x: i, y: i }]; }
+  b = 0;
+  for p in sp { b += 1; sp += [P { x: p.x + 100, y: 0 }]; }
+  assert(b == 5 && len(sp) == 10, "spatial {b} {len(sp)}");
+  t: trie<W[name]> = [];
+  for i in 0..5 { t += [W { name: "a{i}", v: i }]; }
+  c = 0;
+  for e in t { c += 1; t += [W { name: "z{e.v}", v: 0 }]; }
+  assert(c == 5 && len(t) == 10, "trie {c} {len(t)}");
+  xs: spatial<P[x, y]> = [];
+  for i in 0..5 { xs += [P { x: i, y: 0 }]; }
+  d = 0;
+  for p in xs[(0, 0)..(3, 1)] { d += 1; xs += [P { x: p.x + 100, y: 0 }]; }
+  assert(d == 4 && len(xs) == 9, "spatial slice {d} {len(xs)}");
+}
+
+// 0…9 (v = k): at k 2 the walk adds 2000 keys (several rebuilds), at k 3 removes 7, at k 4
+// replaces 5 with v 500.  Given in key order: 0 1 2 3 4 5(500) 6 8 9 — 9, Σ 533; after 2009.
+fn test_growth_removal_and_replace() {
+  h: hash<S16[k]> = [];
+  for i in 0..10 { h += [S16 { k: i, v: i }]; }
+  n = 0;
+  s = 0;
+  for e in h {
+    n += 1;
+    s += e.v;
+    if e.k == 2 { for j in 100..2100 { h += [S16 { k: j, v: 1 }]; } }
+    if e.k == 3 { h[7] = null; }
+    if e.k == 4 { h += [S16 { k: 5, v: 500 }]; }
+  }
+  assert(n == 9 && s == 533 && len(h) == 2009, "{n} {s} {len(h)}");
+}
+
+// 0…999: `e#remove` each even key, add k + 1000 for each odd one: 1000 given; 500 + 500 left,
+// Σk = 250000 + 750000 = 1000000.
+fn test_remove_and_add_in_one_walk() {
+  h: hash<S16[k]> = [];
+  for i in 0..1000 { h += [S16 { k: i, v: i }]; }
+  n = 0;
+  for e in h {
+    n += 1;
+    if e.k % 2 == 0 { e#remove; } else { h += [S16 { k: e.k + 1000, v: 0 }]; }
+  }
+  s = 0;
+  for e in h { s += e.k; }
+  assert(n == 1000 && len(h) == 1000 && s == 1000000, "{n} {len(h)} {s}");
+}

@@ -1,0 +1,131 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-H-RefHome`, `@FR-H-Removed` (plan 236 P3-D26) — a local whose record a stored reference
+// names keeps that record when it is reassigned: the new value is written into it, so the
+// reference reads the new value.  A null written into such a local ends its record: every
+// reference that still names it reads null, and a later fill is a new record the reference
+// does not see.  The compiler proves which holder fields still name the record at the null and
+// clears them there; no test runs for it.  One function per shape:
+//
+// - reassigned from a literal, a call, another local and a call answering `P?`: the reference
+//   reads the new `k` (6, 6, 7, 8);
+// - written null then refilled: null, and the local the new `k` (9);
+// - the holder a parameter, the null in the callee: null in the caller;
+// - a loop that nulls, reads, refills and re-points: null at every read (`---`), then 2;
+// - nulls and fills alternating in a loop around a reference written once: null;
+// - the reference re-pointed at another record before the null: that record (50);
+// - the holder read by a callee that does not write it: 5 before, null after;
+// - the holder overwritten by a copy of another holder: the other's record (50).
+//
+// @falsified-at: 208b063c5a — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 1 assertion failures -> 0
+//   CHANNEL: the asserts — the first failing one ends the run, on both backends.
+//   WITNESS: `literal: the reference reads 5` — the reassignment minted a new store and left
+//   the reference on the old one.
+//   HOLDS: the re-pointed and copied-holder shapes answer 50 on both trees.
+
+struct P { k: integer, name: text }
+struct R { r: reference<P> }
+struct RO { r: reference<P>? }
+
+fn mk(k: integer) -> P { P { k: k, name: "m" } }
+fn mko(k: integer) -> P? { if k > 0 { P { k: k, name: "m" } } else { null } }
+fn show(h: RO) -> text { if h.r == null { "-" } else { "{h.r.k}" } }
+
+fn reassigned() {
+  p: P? = P { k: 5, name: "t" };
+  rt = R { r: p! };
+  p = P { k: 6, name: "u" };
+  assert(rt.r != null && rt.r.k == 6 && rt.r.name == "u", "literal: the reference reads {rt.r.k}");
+  a: P? = P { k: 5, name: "t" };
+  ra = R { r: a! };
+  a = mk(6);
+  assert(ra.r.k == 6 && a!.k == 6, "call: {ra.r.k}");
+  b: P? = P { k: 5, name: "t" };
+  q: P? = P { k: 7, name: "q" };
+  rb = R { r: b! };
+  b = q;
+  assert(rb.r.k == 7 && b!.k == 7, "local: {rb.r.k}");
+  c: P? = P { k: 5, name: "t" };
+  rc = R { r: c! };
+  c = mko(8);
+  assert(rc.r.k == 8 && c!.k == 8, "optional call: {rc.r.k}");
+}
+
+fn nulled_then_refilled() {
+  p: P? = P { k: 5, name: "t" };
+  rt = R { r: p! };
+  p = null;
+  assert(rt.r == null, "null: the reference reads {rt.r.k}");
+  p = P { k: 9, name: "n" };
+  assert(rt.r == null && p!.k == 9, "refill: {p!.k}");
+}
+
+fn null_in_callee(h: RO) {
+  p: P? = P { k: 5, name: "t" };
+  h.r = p!;
+  p = null;
+}
+
+fn holder_a_parameter() {
+  rt = RO { r: P { k: 1, name: "one" } };
+  null_in_callee(rt);
+  assert(rt.r == null, "parameter holder: {rt.r.k}");
+}
+
+fn loop_carried() {
+  rt = RO { };
+  p: P? = P { k: 0, name: "z" };
+  s = "";
+  for i in 0..3 {
+    p = null;
+    s += show(rt);
+    p = mk(i);
+    rt.r = p!;
+  }
+  assert(s == "---" && rt.r.k == 2, "loop: {s} {rt.r.k}");
+  q: P? = P { k: 5, name: "t" };
+  rq = R { r: q! };
+  for i in 0..4 {
+    if i % 2 == 0 { q = null; } else { q = mk(i); }
+  }
+  assert(rq.r == null && q!.k == 3, "alternating: {q!.k}");
+}
+
+fn repointed_before_the_null() {
+  q = P { k: 50, name: "q" };
+  p: P? = P { k: 5, name: "t" };
+  rt = RO { r: p! };
+  rt.r = q;
+  p = null;
+  assert(rt.r.k == 50, "re-pointed: {rt.r.k}");
+}
+
+fn read_by_a_callee() {
+  p: P? = P { k: 5, name: "t" };
+  rt = RO { r: p! };
+  t = show(rt);
+  p = null;
+  assert(t == "5" && show(rt) == "-", "read: {t} {show(rt)}");
+}
+
+fn holder_overwritten_by_a_copy() {
+  q = P { k: 50, name: "q" };
+  p: P? = P { k: 5, name: "t" };
+  rt = RO { r: p! };
+  assert(rt.r.k == 5, "before the copy: {rt.r.k}");
+  r2 = RO { r: q };
+  rt = r2;
+  p = null;
+  assert(rt.r.k == 50, "copied holder: {rt.r.k}");
+}
+
+fn main() {
+  reassigned();
+  nulled_then_refilled();
+  holder_a_parameter();
+  loop_carried();
+  repointed_before_the_null();
+  read_by_a_callee();
+  holder_overwritten_by_a_copy();
+}

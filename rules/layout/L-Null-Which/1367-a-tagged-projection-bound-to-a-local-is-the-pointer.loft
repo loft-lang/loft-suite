@@ -9,10 +9,12 @@
 // LAST assignment parsed: `x = y; x = o.opt` read the pointer parameter `y` as a tagged
 // record and freed its store; `x = o.opt ?? y` was refused naming the synthetic.
 //
-// Values, hand-computed.  `x = y` off a PARAMETER copies (`@FR-B-Copy`), so a write through
-// `x` after that assignment lands in the copy and `y` keeps its value; `x = o.opt` views
-// `o`'s slot, so the same write lands in `o`.  Every cell is run under strict stores on
-// both backends by the suite; the two-spellings cells used to be use-after-free.
+// Values, hand-computed.  A plain bind copies (`@FR-B-Copy`): `x = y` off a PARAMETER and
+// `x = o.opt` off a slot alike, so a write through `x` after either assignment lands in the
+// copy, and `y` and `o.opt` keep their values (3 and 2).  `x = &o.opt` LINKS the slot
+// (`@FR-B-View`), so the same write lands in `o` (99): the `&` twins `c3l` and `e2l`.  Every
+// cell is run under strict stores on both backends by the suite; the two-spellings cells used
+// to be use-after-free.
 //
 // @falsified-at: 7a93a7b3 (+ faa38979) → here (hand-measured): c1, w1, e2 were UAF under
 //   LOFT_STRICT_STORES=1 LOFT_POISON=1 on the interpreter (garbage in `y.n`), d1 and f1
@@ -28,12 +30,14 @@ struct O { inner: S, opt: S? }
 fn rdn(s: S?) -> integer { if s != null { s.n } else { -1 } }
 fn takes(s: S) -> integer { s.n }
 
-// pointer first, projection last — the write lands in `o`
+// pointer first, projection last — `x` is `o.opt`'s COPY, the write lands there
 fn c1(o: O, y: S?) -> integer { x = y; x = o.opt; if x != null { x.n = 99; } rdn(x) }
 // projection first, pointer last — `x` is `y`'s COPY, the write lands there
 fn c2(o: O, y: S?) -> integer { x = o.opt; x = y; if x != null { x.n = 99; } rdn(x) }
 // the single-spelling control
 fn c3(o: O) -> integer { x = o.opt; if x != null { x.n = 99; } rdn(x) }
+// its `&` twin: the link writes the slot
+fn c3l(o: O) -> integer { x = &o.opt; if x != null { x.n = 99; } rdn(x) }
 // the two spellings joined at a branch: a local first bound inside an arm ends at its `}`,
 // so `x` is bound before the branch with one spelling and the arm rebinds it with the
 // other — the last one PARSED is the arm's
@@ -44,6 +48,7 @@ fn w2(o: O, y: S?) -> integer { x: S? = o.opt; x = y; if x != null { x.n = 99; }
 // the vector element is a tagged slot too
 fn e1(nv: vector<S?>, y: S?) -> integer { x = nv[0]; x = y; if x != null { x.n = 99; } rdn(x) }
 fn e2(nv: vector<S?>, y: S?) -> integer { x = y; x = nv[0]; if x != null { x.n = 99; } rdn(x) }
+fn e2l(nv: vector<S?>) -> integer { x = &nv[0]; if x != null { x.n = 99; } rdn(x) }
 // a destructured name
 fn t1(o: O, y: S?) -> integer { (x, k) = (o.opt, 1); x = y; if x != null { x.n = 99; } rdn(x) + k - 1 }
 // the pointer's null after a view
@@ -66,30 +71,34 @@ fn absent() -> O { O { inner: S { n: 1 }, opt: null } }
 
 fn main() {
   o = fresh(2); y: S? = S { n: 3 };
-  assert(c1(o, y) == 99 && rdn(o.opt) == 99 && rdn(y) == 3, "c1: {c1(o, y)} {rdn(o.opt)} {rdn(y)}");
+  assert(c1(o, y) == 99 && rdn(o.opt) == 2 && rdn(y) == 3, "c1: {c1(o, y)} {rdn(o.opt)} {rdn(y)}");
   o = fresh(2); y = S { n: 3 };
   assert(c2(o, y) == 99 && rdn(o.opt) == 2 && rdn(y) == 3, "c2: {rdn(o.opt)} {rdn(y)}");
   o = fresh(2);
-  assert(c3(o) == 99 && rdn(o.opt) == 99, "c3: {rdn(o.opt)}");
+  assert(c3(o) == 99 && rdn(o.opt) == 2, "c3: {rdn(o.opt)}");
+  o = fresh(2);
+  assert(c3l(o) == 99 && rdn(o.opt) == 99, "c3l: {rdn(o.opt)}");
   o = fresh(2); y = S { n: 3 };
-  assert(b1(o, y, false) == 99 && rdn(o.opt) == 99 && rdn(y) == 3, "b1: {rdn(o.opt)} {rdn(y)}");
+  assert(b1(o, y, false) == 99 && rdn(o.opt) == 2 && rdn(y) == 3, "b1: {rdn(o.opt)} {rdn(y)}");
   o = fresh(2); y = S { n: 3 };
   assert(b2(o, y, false) == 99 && rdn(o.opt) == 2 && rdn(y) == 3, "b2: {rdn(o.opt)} {rdn(y)}");
   o = fresh(2); y = S { n: 3 };
-  assert(w1(o, y) == 99 && rdn(o.opt) == 99 && rdn(y) == 3, "w1: {rdn(o.opt)} {rdn(y)}");
+  assert(w1(o, y) == 99 && rdn(o.opt) == 2 && rdn(y) == 3, "w1: {rdn(o.opt)} {rdn(y)}");
   o = fresh(2); y = S { n: 3 };
   assert(w2(o, y) == 99 && rdn(o.opt) == 2 && rdn(y) == 3, "w2: {rdn(o.opt)} {rdn(y)}");
   nv: vector<S?> = [S { n: 2 }]; y = S { n: 3 };
   assert(e1(nv, y) == 99 && rdn(nv[0]) == 2 && rdn(y) == 3, "e1: {rdn(nv[0])} {rdn(y)}");
   nv = [S { n: 2 }]; y = S { n: 3 };
-  assert(e2(nv, y) == 99 && rdn(nv[0]) == 99 && rdn(y) == 3, "e2: {rdn(nv[0])} {rdn(y)}");
+  assert(e2(nv, y) == 99 && rdn(nv[0]) == 2 && rdn(y) == 3, "e2: {rdn(nv[0])} {rdn(y)}");
+  nv = [S { n: 2 }];
+  assert(e2l(nv) == 99 && rdn(nv[0]) == 99, "e2l: {rdn(nv[0])}");
   o = fresh(2); y = S { n: 3 };
   assert(t1(o, y) == 99 && rdn(o.opt) == 2 && rdn(y) == 3, "t1: {rdn(o.opt)} {rdn(y)}");
   o = fresh(2);
   assert(f1(o, true) == -1 && f1(o, false) == 2 && rdn(o.opt) == 2, "f1: {f1(o, true)} {f1(o, false)} {rdn(o.opt)}");
   assert(rdn(r1(fresh(4))) == 4 && rdn(r1(absent())) == -1, "r1: {rdn(r1(fresh(4)))} {rdn(r1(absent()))}");
   o = fresh(2); y = S { n: 3 };
-  assert(q1(o, y) == 99 && rdn(o.opt) == 99 && rdn(y) == 3, "q1 present: {rdn(o.opt)} {rdn(y)}");
+  assert(q1(o, y) == 99 && rdn(o.opt) == 2 && rdn(y) == 3, "q1 present (x is o.opt's copy): {rdn(o.opt)} {rdn(y)}");
   a = absent(); y = S { n: 3 };
   assert(q1(a, y) == 99 && rdn(a.opt) == -1 && rdn(y) == 3, "q1 absent (x is y's copy): {rdn(a.opt)} {rdn(y)}");
   assert(q2(fresh(2)) == 2 && q2(absent()) == 7, "q2: {q2(fresh(2))} {q2(absent())}");

@@ -1,0 +1,81 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// AN ADVANCE IS AN OWNED COALESCE SUBJECT (`@FR-G-Own`, `@FR-H-FreeTwice`, `@FR-H-Drop`,
+// loft#2738, loft#2739).  What `next` produces is the consumer's and fresh, as a call's result
+// is, so a `??` on it owns the subject's store and VIEWS whichever store it answers: the
+// default stays its holder's.  Read as a borrowed subject, an inline `??` was lifted and the
+// lift released whatever the `??` answered: a projection default's hook ran twice, a chain's
+// call default was freed twice, and bound, a projection default was read after its free.
+// Axes it MOVES: the default (a projection, a call, a chain of two advances), the position (an
+//   inline field read, a bound local), the arm taken (the default on an exhausted cursor, the
+//   item on a full one), and the same shapes with a call subject as the control.
+// Values by hand: `G` is the read and `d` the hook, with the record's id; the holder `o` is
+//   released at its scope's end, after the read.  The order of a full cursor's record against
+//   the holder's is loft#2741's, so that case checks each hook runs once.
+// @catches: LOFT_NO_NCC_ADVANCE_SUBJECT — the switch reads an advance as a borrowed `??` subject, so the
+//   inline `??` is lifted and the lift frees the default its holder frees too
+// @falsified-at: 39ca7e9862 — interpret 2 failed -> 0, native 2 failed -> 0.
+//   CHANNEL: the hook-trace assertions and the strict-stores gate.
+//   ARMED: every run; `LOFT_NO_NCC_ADVANCE_SUBJECT=1` reads the advance as borrowed again.
+//   WITNESS: `1 store-lifetime violation(s) under LOFT_STRICT_STORES` in the projection and
+//     chain cases.
+//   HOLDS: every assertion passes, and no store is freed twice or leaks, on both backends.
+
+struct H { id: integer }
+fn OpDrop(self: H) { note("d{self.id}"); }
+struct R { h: H, k: integer }
+struct O { m: R }
+
+fn none() -> iterator<R> { if false { yield R { h: H { id: 1 }, k: 1 }; } }
+fn one() -> iterator<R> { yield R { h: H { id: 2 }, k: 2 }; }
+fn mk(i: integer) -> R { R { h: H { id: i }, k: i } }
+fn rn() -> R? { null }
+
+fn trace_path() -> text { return "loft_2738_drop_trace.tmp"; }
+
+fn note(s: text) {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  if cur != "" { cur += ","; }
+  cur += s;
+  bytes: vector<u8> = [];
+  for c in cur { bytes += [c as u8 ?? 0]; }
+  if !write_bytes(trace_path(), bytes) { println("trace write failed"); }
+}
+
+fn drain() -> text {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  empty: vector<u8> = [];
+  if !write_bytes(trace_path(), empty) { println("trace clear failed"); }
+  return cur;
+}
+
+fn inline_projection() { o = O { m: mk(4) }; it = none(); note("G{(next(it) ?? o.m).k}"); }
+fn bound_projection() { o = O { m: mk(4) }; it = none(); x = next(it) ?? o.m; note("G{x.k}"); }
+fn full_projection() { o = O { m: mk(4) }; it = one(); note("G{(next(it) ?? o.m).k}"); }
+fn chain() { a = none(); b = none(); note("G{(next(a) ?? next(b) ?? mk(5)).k}"); }
+fn call_chain() { note("G{(rn() ?? rn() ?? mk(6)).k}"); }
+
+fn test_a_projection_default_is_released_by_its_holder() {
+  drain();
+  inline_projection();
+  a = drain();
+  bound_projection();
+  b = drain();
+  full_projection();
+  c = drain();
+  // The full cursor's record dies with the statement that read it (`@FR-H-Drop`, loft#2741).
+  assert("{a} {b} {c}" == "G4,d4 G4,d4 d2,G2,d4", "projection: {a} {b} {c}");
+}
+
+fn test_a_chain_releases_its_call_default_once() {
+  drain();
+  chain();
+  a = drain();
+  call_chain();
+  b = drain();
+  // The default's record dies with the statement that read it (`@FR-H-Drop`, loft#2741).
+  assert("{a} {b}" == "d5,G5 d6,G6", "chain: {a} {b}");
+}

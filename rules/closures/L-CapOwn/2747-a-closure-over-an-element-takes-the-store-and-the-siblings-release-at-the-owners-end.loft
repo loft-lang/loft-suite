@@ -1,0 +1,232 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// loft#2747, `@FR-L-CapOwn`, `@FR-H-Drop`, @C180 — A CLOSURE OVER AN ELEMENT TAKES THE STORE AND
+// THE SIBLINGS RELEASE AT THE OWNER'S END.  `mk(vs[0])` hands the factory one element of a
+// vector whose other elements have a drop hook; `mkv(vs)` hands it the whole vector.  Kept
+// past the pass that built the vector, the closure takes the store over and runs the hooks of
+// what it holds at its own release; the pass's end runs every other element's hook, once,
+// where it always did.  Before, the pass's end ran every element's hook and emptied the vector
+// under the closure, which then read null (or, for a member's vector, a freed store).  Two
+// closures over one owner hand it ONE owner: the store is released once.
+//
+// Expected, hand-computed: a closure over `H { id: a, n: b }` answers `a * 100 + b`, one over a
+// vector `v` answers `v[0].id * 100 + v[0].n`.  Kept from the pass with `i == 1`.  Each hook
+// notes `d<id>` in the trace.
+//
+// @catches: LOFT_NO_CAPTURE_TAKEOVER
+// @falsified-at: cac2d03d57 (tuxedo-work before the element take-over) — interpret and native,
+//   and on the fix with LOFT_NO_CAPTURE_TAKEOVER=1: e1 is the first to fail, `r` reads null
+//   after pass 1's end ran `d1` and emptied the vector.
+// CHANNEL: the hook trace and the answered values, on both backends.
+// HOLDS: the other cases' traces and values are equal on both trees, and nothing leaks or
+//   is freed twice on either: the defect moves e1's trace and value alone.
+
+fn trace_path() -> text { return "loft_2747_element_trace.tmp"; }
+
+fn note(s: text) {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  if cur != "" { cur += ","; }
+  cur += s;
+  bytes: vector<u8> = [];
+  for c in cur { bytes += [c as u8 ?? 0]; }
+  if !write_bytes(trace_path(), bytes) { println("trace write failed"); }
+}
+
+fn drain() -> text {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  empty: vector<u8> = [];
+  if !write_bytes(trace_path(), empty) { println("trace clear failed"); }
+  return cur;
+}
+
+fn count(trace: text, item: text) -> integer {
+  n = 0;
+  for part in trace.split(',') {
+    if part == item { n += 1; }
+  }
+  n
+}
+
+struct H { id: integer, n: integer }
+fn OpDrop(self: H) { note("d{self.id}"); }
+
+// A vector of hooked elements as a member of a record.
+struct O { tag: integer, items: vector<H> }
+
+fn mk(p: const H) -> fn() -> integer {
+  fn() -> integer { p.id * 100 + p.n }
+}
+
+fn mk2(p: const H) -> fn() -> integer {
+  fn() -> integer { p.id * 1000 + p.n }
+}
+
+fn mkv(p: const vector<H>) -> fn() -> integer {
+  fn() -> integer { p[0].id * 100 + p[0].n }
+}
+
+// The first element of a vector local.
+fn e1() {
+  f = mk(H { id: 0, n: 0 });
+  for i in 1..4 {
+    note("p{i}");
+    vs = [H { id: i, n: 2 }, H { id: 10 + i, n: 0 }];
+    g = mk(vs[0]);
+    if i == 1 { f = g; }
+    note("e{i}");
+  }
+  note("r{f()}");
+}
+
+// The second element: the first is the sibling.
+fn e2() {
+  f = mk(H { id: 0, n: 0 });
+  for i in 1..4 {
+    note("p{i}");
+    vs = [H { id: i, n: 2 }, H { id: 10 + i, n: 0 }];
+    g = mk(vs[1]);
+    if i == 1 { f = g; }
+    note("e{i}");
+  }
+  note("r{f()}");
+}
+
+// The whole vector local.
+fn e3() {
+  f = mkv([H { id: 0, n: 0 }]);
+  for i in 1..4 {
+    note("p{i}");
+    vs = [H { id: i, n: 2 }, H { id: 10 + i, n: 0 }];
+    g = mkv(vs);
+    if i == 1 { f = g; }
+    note("e{i}");
+  }
+  note("r{f()}");
+}
+
+// An element of a record local's vector member.
+fn e4() {
+  f = mk(H { id: 0, n: 0 });
+  for i in 1..4 {
+    note("p{i}");
+    o = O { tag: i, items: [H { id: i, n: 5 }, H { id: 10 + i, n: 0 }] };
+    g = mk(o.items[0]);
+    if i == 1 { f = g; }
+    note("e{i}");
+  }
+  note("r{f()}");
+}
+
+fn build(k: integer) -> fn() -> integer {
+  o = O { tag: k, items: [H { id: k, n: 3 }, H { id: 10 + k, n: 0 }] };
+  mk(o.items[0])
+}
+
+// Returned out of the owner's frame.
+fn e5() {
+  f = build(4);
+  note("r{f()}");
+}
+
+// A write through the vector after the keep, in the same pass, is seen inside.
+fn e6() {
+  f = mk(H { id: 0, n: 0 });
+  for i in 1..4 {
+    note("p{i}");
+    vs = [H { id: i, n: 2 }, H { id: 10 + i, n: 0 }];
+    g = mk(vs[0]);
+    if i == 1 {
+      f = g;
+      vs[0].n = 5;
+    }
+    note("e{i}");
+  }
+  note("r{f()}");
+}
+
+// Two closures over one owner, both kept past it.
+fn two() -> integer {
+  f = mk(H { id: 9, n: 0 });
+  note("a{f()}");
+  g = mk(H { id: 8, n: 0 });
+  note("b{g()}");
+  {
+    o = H { id: 7, n: 1 };
+    f = mk(o);
+    g = mk2(o);
+  }
+  f() + g()
+}
+
+fn e7() {
+  note("r{two()}");
+}
+
+// The pass that kept the closure leaves by `continue`.
+fn e8() {
+  f = mk(H { id: 0, n: 0 });
+  for i in 1..4 {
+    vs = [H { id: i, n: 2 }, H { id: 10 + i, n: 0 }];
+    g = mk(vs[0]);
+    if i == 1 {
+      f = g;
+      continue;
+    }
+    note("e{i}");
+  }
+  note("r{f()}");
+}
+
+// The pass that kept the closure leaves the loop by `break`.
+fn e9() {
+  f = mk(H { id: 0, n: 0 });
+  for i in 1..4 {
+    vs = [H { id: i, n: 2 }, H { id: 10 + i, n: 0 }];
+    g = mk(vs[0]);
+    if i == 2 {
+      f = g;
+      break;
+    }
+    note("e{i}");
+  }
+  note("r{f()}");
+}
+
+// A case's trace starts `want`, and every hook in `once` ran exactly once.
+fn check(name: text, t: text, want: text, once: vector<text>) {
+  assert(t.starts_with(want), "{name} hook order: {t}, want it to start {want}");
+  for id in once {
+    assert(count(t, id) == 1, "{name} {id} ran {count(t, id)} times: {t}");
+  }
+}
+
+fn main() {
+  drain();
+  e1();
+  check("e1 the first element", drain(), "p1,e1,d11,p2,e2,d12,d2,p3,e3,d13,d3,r102",
+    ["d0", "d1", "d2", "d3", "d11", "d12", "d13"]);
+  e2();
+  check("e2 the second element", drain(), "p1,e1,d1,p2,e2,d2,d12,p3,e3,d3,d13,r1100",
+    ["d0", "d1", "d2", "d3", "d11", "d12", "d13"]);
+  e3();
+  check("e3 the whole vector", drain(), "p1,e1,p2,e2,d2,d12,p3,e3,d3,d13,r102",
+    ["d0", "d1", "d2", "d3", "d11", "d12", "d13"]);
+  e4();
+  check("e4 a record's vector member", drain(), "p1,e1,d11,p2,e2,d12,d2,p3,e3,d13,d3,r105",
+    ["d0", "d1", "d2", "d3", "d11", "d12", "d13"]);
+  e5();
+  check("e5 returned", drain(), "d14,r403", ["d4", "d14"]);
+  e6();
+  check("e6 a write after the keep", drain(), "p1,e1,d11,p2,e2,d12,d2,p3,e3,d13,d3,r105",
+    ["d0", "d1", "d2", "d3", "d11", "d12", "d13"]);
+  e7();
+  check("e7 two closures over one owner", drain(), "a900,b800", ["d7", "d8", "d9", "r7702"]);
+  e8();
+  check("e8 kept, then continue", drain(), "d11,e2,d12,d2,e3,d13,d3,r102",
+    ["d0", "d1", "d2", "d3", "d11", "d12", "d13"]);
+  e9();
+  check("e9 kept, then break", drain(), "e1,d11,d1,d12,r202", ["d0", "d1", "d2", "d11", "d12"]);
+  println("ok");
+}

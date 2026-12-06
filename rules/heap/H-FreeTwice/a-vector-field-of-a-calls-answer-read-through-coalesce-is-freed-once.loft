@@ -1,0 +1,57 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A VECTOR FIELD OF A CALL'S ANSWER READ THROUGH `??` IS FREED ONCE (`@FR-H-FreeTwice`).
+// `pick(5).d ?? [9, 9, 9]` reads a vector out of the record a call answers, in place.  The `??`
+// binds its subject to a temp; the temp took the vector for an owned one because its type names
+// only the call's own buffer, and freed it at the frame's exit after the call's lift had released
+// the record it lies in: one store freed twice per read, on both backends.  A projection is a view
+// whatever its deps name, so only the record's owner frees it.  A fresh record and one that is a
+// view of the argument; a miss, a hit, a nested field, a read in a loop and in a format.  Each
+// value is computed by hand.
+//
+// @falsified-at: `LOFT_NO_NCC_PROJECTION_VIEW=1`, which reads the deps alone again: interpret
+//   (strict stores) and native stop with "a store was freed twice" -> ok.
+// CHANNEL: the strict store checks and the leak gate.
+// @ARMED: LOFT_STRICT_STORES=1
+// HOLDS: every value, on both backends, with the view and without it.
+
+struct Item { a: integer, b: text, d: vector<integer> }
+struct Box2 { tag: text, item: Item }
+struct Node { v: integer, item: Item, next: Node? }
+
+fn pick(k: integer) -> Item? {
+  if k == 0 { return null; }
+  Item { a: k, b: "f", d: [1, 2] }
+}
+
+fn boxed(k: integer) -> Box2? {
+  if k == 0 { return null; }
+  Box2 { tag: "t", item: Item { a: k, b: "g", d: [k, k, k, k] } }
+}
+
+fn item_of(n: Node?, v: integer) -> Item? {
+  if n == null { return null; }
+  if n.v == v { return n.item; }
+  item_of(n.next, v)
+}
+
+fn main() {
+  assert(len(pick(0).d ?? [9, 9, 9]) == 3, "a miss takes the default");
+  assert(len(pick(5).d ?? [9, 9, 9]) == 2, "a hit reads the field");
+  assert((pick(5).b ?? "none") == "f" && (pick(0).b ?? "none") == "none", "a text field");
+  assert(len(boxed(3).item.d ?? [0]) == 4 && len(boxed(0).item.d ?? [0]) == 1, "a nested field");
+  l = Node { v: 1, item: Item { a: 1, b: "x", d: [5] },
+             next: Node { v: 2, item: Item { a: 2, b: "y", d: [6, 7, 8] } } };
+  assert(len(item_of(l, 2).d ?? [0, 0]) == 3 && len(item_of(l, 9).d ?? [0, 0]) == 2,
+         "a view of the argument");
+  t = 0;
+  for i in 0..100 {
+    t += len(pick(i % 3).d ?? [9, 9, 9]);
+  }
+  // i % 3 == 0 misses (34 times, 3 each), the 66 others hit (2 each)
+  assert(t == 34 * 3 + 66 * 2, "in a loop: {t}");
+  s = "{len(pick(5).d ?? [9])} {pick(7).d ?? [9]} {len(pick(0).d ?? [9, 9])}";
+  assert(s == "2 [1,2] 2", "in a format: {s}");
+  println("coalesce field freed once ok");
+}

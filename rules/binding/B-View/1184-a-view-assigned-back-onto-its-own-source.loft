@@ -3,10 +3,11 @@
 //
 // A struct-field VIEW survives its container being reassigned around it.
 //
-// `a = w.inner` is @FR-B-View — a struct-typed projection aliases without `&` — and
-// `w = Outer{inner: a}` is @FR-B-Disturb's third event, REASSIGNING the container, which
-// leaves the view naming a place that no longer exists.  B-View settles what happens then:
-// the binding MATERIALISES, taking its own copy at the bind, and the author is told.  It did
+// `a = w.inner` is a plain projection bind — it copies (@FR-B-Copy), and the compiler keeps it
+// a view (@FR-B-View) only where nothing observes the difference — and `w = Outer{inner: a}`
+// is @FR-B-Disturb's third event, REASSIGNING the container, which would leave such a view
+// naming a place that no longer exists.  So the binding MATERIALISES, taking its own copy at
+// the bind.  It did
 // not, so the container's store was torn down while the view still pointed into it and every
 // heap field read back empty from the SECOND turn on — a vector of 8 answered 0, a `text`
 // answered null, and nothing said so (loft#1184).
@@ -26,9 +27,11 @@
 // (`test_a_block_is_enough`), because what the loop supplied was a disturbance the view's own
 // block had already closed over.
 //
-// The last two cells are the CONTROL, and they are what a fix that simply materialised every
-// projection would break: an undisturbed view still aliases, and writes through it still reach
-// the container (@FR-B-View, @FR-B-View-Depth).
+// The last two cells are the CONTROL.  A plain projection bind written through copies
+// (@FR-B-Copy: a plain bind copies; `&` links), so its write stays in the binding; the `&` twin
+// beside it is what a fix that materialised every projection — links included — would break:
+// an undisturbed link still aliases, and writes through it still reach the container
+// (@FR-B-Ref-Alias, @FR-B-View, @FR-B-View-Depth).
 //
 // @falsified-at: 1c554d16 — interpret exit 1 -> 0, interpret 6 assertion failures -> 0, native
 // exit 1 -> 0, native 1 assertion failures -> 0.  The two control cells pass on BOTH builds,
@@ -121,24 +124,34 @@ fn test_a_block_is_enough() {
 }
 
 fn test_an_undisturbed_field_view_still_writes_through() {
-  // CONTROL — @FR-B-View's ordinary case.  Nothing disturbs `w`, so `c` keeps its alias and a
-  // write through it reaches the container.  Materialising every projection would answer 1.
+  // CONTROL.  The plain bind `c = w.inner` copies (n 2); the write makes the copy 99 and
+  // leaves `w.inner.n` at 2.  The `&` twin `cl = &w.inner` links: nothing disturbs `w`, so a
+  // write through it reaches the container (99).  Materialising the link would answer 2.
   a = Inner { v: [1.0f, 2.0f], n: 2 };
   w = Outer { inner: a, k: 1 };
   c = w.inner;
   c.n = 99;
-  assert(w.inner.n == 99, "the write reached the container: {w.inner.n}, want 99");
+  assert(w.inner.n == 2 && c.n == 99, "a plain bind copies: {w.inner.n} {c.n}, want 2 99");
+  cl = &w.inner;
+  cl.n = 99;
+  assert(w.inner.n == 99, "the write through the link reached the container: {w.inner.n}, want 99");
   assert(a.n == 2, "and not the source it was built from: {a.n}, want 2");
 }
 
 fn test_an_undisturbed_element_view_still_writes_through() {
   // CONTROL — the same for a vector element, in a loop, which is where a back-edge shake that
-  // fired on every loop would show up.
+  // fired on every loop would show up.  The plain bind copies: the elements stay 1 and 2.
+  // The `&` twin links: the elements read 40 and 41.
   v: vector<Inner> = [Inner { v: [1.0f], n: 1 }, Inner { v: [2.0f], n: 2 }];
   for i in 0..2 {
     e = v[i];
     e.n = 40 + i;
   }
-  assert(v[0].n == 40, "element 0 written through: {v[0].n}, want 40");
-  assert(v[1].n == 41, "element 1 written through: {v[1].n}, want 41");
+  assert(v[0].n == 1 && v[1].n == 2, "a plain element bind copies: {v[0].n} {v[1].n}, want 1 2");
+  for i in 0..2 {
+    el = &v[i];
+    el.n = 40 + i;
+  }
+  assert(v[0].n == 40, "element 0 written through the link: {v[0].n}, want 40");
+  assert(v[1].n == 41, "element 1 written through the link: {v[1].n}, want 41");
 }

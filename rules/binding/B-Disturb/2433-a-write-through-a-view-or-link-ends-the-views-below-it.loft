@@ -1,10 +1,11 @@
 // Copyright (c) 2026 Jurjen Stellingwerff
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //
-// A disturbance made THROUGH a view or a link is a disturbance of the place that view names
-// (`@FR-B-Disturb`, `@FR-B-OutOfLine`): with `w = t.left`, the write `w.left = null` releases
-// `t.left.left`, so a view `n = t.left.left` that is used after it materialises at its bind,
-// exactly as it does for the direct `t.left.left = null`.
+// A disturbance made THROUGH a link is a disturbance of the place that link names
+// (`@FR-B-Disturb`, `@FR-B-OutOfLine`): with `w = &t.left`, the write `w.left = null` releases
+// `t.left.left`, so a binding `n = t.left.left` that is used after it holds its value from the
+// bind, exactly as it does for the direct `t.left.left = null`.  A plain bind `w = t.left`
+// copies (`@FR-B-Copy`): a write through it lands in the copy and disturbs nothing in `t`.
 //
 // Before, the walk keyed the release by the written place's own root — `w`, or the link `cur` —
 // and no view of `t` was shaken: `n` kept naming the released record and read `0` on both
@@ -12,11 +13,15 @@
 //
 // The cells, on `sample()` = 50(30(20, 40), 70(…)), each reading `n.k` after the write:
 //   d1  the direct write, the control              t.left.left = null      → 7 20
-//   d2  through a struct view                      w = t.left; w.left = …  → 7 20
-//   d3  through a `&` link                         cur = &t.left; cur.left → 7 20
+//   d2  through a plain bind, a copy               w = t.left; w.left = …  → 8 20 2
+//       (t keeps its 8 nodes; the copy w = 30(20, 40) loses 20: 3 - 1 = 2)
+//   d3  through a `&` link, d2's twin              cur = &t.left; cur.left → 7 20
 //   d4  a whole null write through a field link    cur = &t.left; cur = …  → 5 20
-//   d5  a record written into the view's own place, which the view re-reads → 8 1
-//   d6  a vector grown through an inline-struct view while an element is viewed → 7 201
+//   d5  a record written through a link into n's place; n, a plain bind, keeps 20 → 8 20
+//       (20 replaced by 1: t still has 8 nodes)
+//   d5b d5 with n a link `n = &t.left.left`, which reads the record written there → 8 1
+//   d6  a vector grown through an inline-struct link while an element is bound → 7 201
+//       (1 + 200 elements; e is a copy holding 7)
 //
 // CHANNEL: the assertions and the leak gate.
 //
@@ -40,30 +45,38 @@ fn sample() -> Tree {
 }
 
 fn direct() -> text { t = sample(); n = t.left.left; t.left.left = null; "{size(t)} {n.k}" }
-fn through_view() -> text { t = sample(); n = t.left.left; w = t.left; w.left = null; "{size(t)} {n.k}" }
+fn through_view() -> text { t = sample(); n = t.left.left; w = t.left; w.left = null; "{size(t)} {n.k} {size(w)}" }
 fn through_link() -> text { t = sample(); n = t.left.left; cur = &t.left; cur.left = null; "{size(t)} {n.k}" }
 fn field_link_cleared() -> text { t = sample(); n = t.left.left; cur = &t.left; cur = null; "{size(t)} {n.k}" }
 fn overwritten_place() -> text {
   t = sample();
   n = t.left.left;
-  w = t.left;
+  w = &t.left;
+  w.left = Tree { k: 1 };
+  "{size(t)} {n.k}"
+}
+fn overwritten_place_link() -> text {
+  t = sample();
+  n = &t.left.left;
+  w = &t.left;
   w.left = Tree { k: 1 };
   "{size(t)} {n.k}"
 }
 fn grown_through_view() -> text {
   o = O { k: 1, inner: I { tag: 2, items: [E { v: 7 }] } };
   e = o.inner.items[0];
-  w = o.inner;
+  w = &o.inner;
   for i in 0..200 { w.items += [E { v: i }]; }
   "{e.v} {len(o.inner.items)}"
 }
 
 fn main() {
   assert(direct() == "7 20", "d1 {direct()}");
-  assert(through_view() == "7 20", "d2 {through_view()}");
+  assert(through_view() == "8 20 2", "d2 {through_view()}");
   assert(through_link() == "7 20", "d3 {through_link()}");
   assert(field_link_cleared() == "5 20", "d4 {field_link_cleared()}");
-  assert(overwritten_place() == "8 1", "d5 {overwritten_place()}");
+  assert(overwritten_place() == "8 20", "d5 {overwritten_place()}");
+  assert(overwritten_place_link() == "8 1", "d5b {overwritten_place_link()}");
   assert(grown_through_view() == "7 201", "d6 {grown_through_view()}");
   println("2433 views ok");
 }

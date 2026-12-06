@@ -1,0 +1,126 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// loft#2757, `@FR-L-Narrow-Decode` — A NARROW INTEGER'S FILE FORM IS ITS VALUE.
+//
+// The bytes `f += v` writes and `f#read(n) as T` reads for a narrow field or element are the
+// VALUE in the width's two's-complement bytes, as a single `f += x as i8` writes it — never
+// the stored code `value - start`.  Reading, the bytes name the one value in the declared
+// range `[start, start + 2^bits)` they are congruent to.  The decode was signed for every
+// 2-byte type, so a `u16` from 32768 up fell out of range and read 0; and a 1-byte type with a
+// non-zero start wrote and read its stored code, so an `i8` holding -5 went out as 123 and a
+// file of real `i8` bytes read back shifted by 128.  Both backends answered the same.
+//
+// ⚠ `u8` and `u16` from zero cannot catch the second half: their start is 0.  The cells
+// carry an `i8`, a `limit(1000, 1100)` byte and offset 2-byte ranges beside them.
+//
+// @falsified-at: c8527ba0e — interpret exit 1 -> 0, interpret 7 assertion failures -> 0, native exit 1 -> 0, native 14 assertion failures -> 0
+// CHANNEL: assertions, both backends.
+// HOLDS: every cell on both backends.
+
+type Hi = integer limit(1000, 60000) size(2);
+type Sm = integer limit(-1000, 1000) size(2);
+type Lo = integer limit(1000, 1100) size(1);
+
+struct Mixed { a: Sm, b: Hi, c: Lo, d: i8, e: u16 }
+struct Opt { a: Sm?, b: u16?, c: i8? }
+
+fn path(name: text) -> text {
+  "{temp_dir() ?? "."}/l_narrow_decode_2757_{name}.bin"
+}
+
+fn test_a_u16_vector_reads_past_32767() {
+  p = path("u16");
+  { f = file(p); f#format = LittleEndian; f.set_file_size(0);
+    f += [(1 + 65536 * 32767) as i32, (32768 + 65536 * 40000 - 4294967296) as i32, 65535 as i32]; }
+  g = file(p);
+  g#format = LittleEndian;
+  v = g#read(10) as vector<u16>;
+  _ = delete(p);
+  assert("{v}" == "[1,32767,32768,40000,65535]", "a vector<u16> reads its values, got {v}");
+}
+
+fn test_a_u16_vector_round_trips_big_endian() {
+  p = path("u16be");
+  { f = file(p); f#format = BigEndian; f.set_file_size(0);
+    vu: vector<u16> = [65407, 40000, 65535];
+    f += vu; }
+  h = file(p);
+  b = h#read(6) as vector<u8>;
+  g = file(p);
+  g#format = BigEndian;
+  v = g#read(6) as vector<u16>;
+  _ = delete(p);
+  assert("{b}" == "[255,127,156,64,255,255]", "a vector<u16> writes big-endian bytes, got {b}");
+  assert("{v}" == "[65407,40000,65535]", "and reads them back, got {v}");
+}
+
+fn test_an_i8_vector_writes_twos_complement() {
+  p = path("i8");
+  { f = file(p); f#format = LittleEndian; f.set_file_size(0);
+    v8: vector<i8> = [-128, -5, 0, 127];
+    f += v8; }
+  h = file(p);
+  b = h#read(4) as vector<u8>;
+  g = file(p);
+  w = g#read(4) as vector<i8>;
+  _ = delete(p);
+  assert("{b}" == "[128,251,0,127]", "a vector<i8> writes its values, not value + 128, got {b}");
+  assert("{w}" == "[-128,-5,0,127]", "and reads them back, got {w}");
+}
+
+fn test_an_offset_two_byte_vector() {
+  p = path("hi");
+  { f = file(p); f#format = LittleEndian; f.set_file_size(0);
+    vl: vector<Hi> = [1000, 50000, 60000];
+    f += vl; }
+  h = file(p);
+  b = h#read(6) as vector<u8>;
+  g = file(p);
+  g#format = LittleEndian;
+  w = g#read(6) as vector<Hi>;
+  _ = delete(p);
+  assert("{b}" == "[232,3,80,195,96,234]", "a limit(1000, 60000) element writes its value, got {b}");
+  assert("{w}" == "[1000,50000,60000]", "and reads it back past 32767, got {w}");
+}
+
+fn test_a_record_of_every_narrow_kind() {
+  p = path("mixed");
+  { f = file(p); f#format = LittleEndian; f.set_file_size(0);
+    f += Mixed { a: -300, b: 50000, c: 1050, d: -5, e: 40000 }; }
+  h = file(p);
+  b = h#read(8) as vector<u8>;
+  g = file(p);
+  g#format = LittleEndian;
+  m = g#read(8) as Mixed;
+  _ = delete(p);
+  // -300 = 0xFED4, 50000 = 0xC350, 1050 mod 256 = 26, -5 = 0xFB, 40000 = 0x9C40
+  assert("{b}" == "[212,254,80,195,26,251,64,156]", "each field writes its value, got {b}");
+  assert(m.a == -300 && m.b == 50000 && m.c == 1050 && m.d == -5 && m.e == 40000,
+    "each field reads its value back, got {m.a} {m.b} {m.c} {m.d} {m.e}");
+}
+
+fn test_nullable_narrow_fields() {
+  p = path("opt");
+  { f = file(p); f#format = LittleEndian; f.set_file_size(0);
+    f += Opt { a: -300, b: 40000, c: -5 }; }
+  h = file(p);
+  b = h#read(5) as vector<u8>;
+  g = file(p);
+  g#format = LittleEndian;
+  o = g#read(5) as Opt;
+  _ = delete(p);
+  assert("{b}" == "[212,254,64,156,251]", "nullable narrow fields write their values, got {b}");
+  assert(o.a == -300 && o.b == 40000 && o.c == -5, "and read them back, got {o.a} {o.b} {o.c}");
+}
+
+fn test_one_at_a_time_agrees_with_the_vector() {
+  p = path("one");
+  { f = file(p); f#format = LittleEndian; f.set_file_size(0);
+    v8: vector<i8> = [-5, 100];
+    f += v8;
+    f += -5 as i8; }
+  h = file(p);
+  b = h#read(3) as vector<u8>;
+  _ = delete(p);
+  assert("{b}" == "[251,100,251]", "a vector element and a single write agree, got {b}");
+}

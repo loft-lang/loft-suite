@@ -1,0 +1,110 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A DENSE INLINE TABLE ANSWERS ALIKE AT EVERY ENTRY STRIDE, THROUGH CHURN AND FROM A RESERVE
+// (`@FR-Col-Inline`, `@FR-S-Inline`).  An inline table keeps its entries packed in insertion
+// order and renumbers them when it rebuilds; removals leave tombstones until then.  Every stride
+// (a key only, two integers, a record holding a vector and a text, a text key), a steady size
+// with thousands of adds and removes, a reserve larger and smaller than the fill, and a key
+// removed and re-added a thousand times answer by key, by walk and by length as computed by
+// hand in each test.  The element type is declared after its use (@C168).
+//
+// @falsified-at: none — a conformance guard (@PLN238 P3, the dense inline table's crossing pass);
+//   every value answered as hand-computed on the tree of the suite pin that adds this cell,
+//   interpret and native-c, under the default layout and with LOFT_NO_HASH_TAG and
+//   LOFT_NO_HASH_INLINE, and on the build before the dense layout.
+// CHANNEL: the asserts and the leak gate.
+// ARMED: the suite's own LOFT_LEAK_CHECK=1.
+// HOLDS: `a-removing-walk-sees-every-entry-once-whatever-the-hash-layout` beside it.
+
+fn total(h: hash<S16[k]>) -> integer {
+  s = 0;
+  for e in h { s += e.v; }
+  s
+}
+
+// 1000 records each, i mod 3 = 0 removed (334), 666 live.  S16 v = 2i: 2·(499500 − 166833) =
+// 665334; Big tags [i, i + 1]: Σ(2i + 1) = 2·332667 + 666 = 666000; "n{i}" lengths 6·2 + 60·3 +
+// 600·4 = 2592; W v = i: 332667, "w3" removed.
+fn test_every_stride() {
+  a: hash<S8[k]> = [];
+  b: hash<S16[k]> = [];
+  c: hash<Big[k]> = [];
+  d: hash<W[name]> = [];
+  for i in 0..1000 {
+    a += [S8 { k: i * 7 }];
+    b += [S16 { k: i * 7, v: i * 2 }];
+    c += [Big { k: i * 7, v: i, tags: [i, i + 1], name: "n{i}", a: 1, b: 2 }];
+    d += [W { name: "w{i}", v: i }];
+  }
+  for i in 0..1000 {
+    if i % 3 == 0 { a[i * 7] = null; b[i * 7] = null; c[i * 7] = null; d["w{i}"] = null; }
+  }
+  sb = 0;
+  st = 0;
+  sn = 0;
+  sw = 0;
+  for i in 0..1000 {
+    e = b[i * 7];
+    if e != null { sb += e.v; }
+    f = c[i * 7];
+    if f != null { st += f.tags[0] + f.tags[1]; sn += len(f.name); }
+    g = d["w{i}"];
+    if g != null { sw += g.v; }
+  }
+  assert(len(a) == 666 && sb == 665334 && st == 666000, "{len(a)} {sb} {st}");
+  assert(sn == 2592 && sw == 332667 && d["w3"] == null, "{sn} {sw}");
+}
+
+// A steady 100 records while 0…4999 pass through: 4900…4999 remain, Σ 494950, walked in key
+// order from 4900 to 4999; all removed, then 0…9 added: 10, Σ 45.
+fn test_churn() {
+  h: hash<S16[k]> = [];
+  for i in 0..5000 {
+    h += [S16 { k: i, v: i }];
+    if i >= 100 { h[i - 100] = null; }
+  }
+  first = -1;
+  last = -1;
+  for e in h { if first < 0 { first = e.k; } last = e.k; }
+  assert(len(h) == 100 && total(h) == 494950, "{len(h)} {total(h)}");
+  assert(h[4899] == null && (h[4950].v ?? 0) == 4950 && first == 4900 && last == 4999, "{first} {last}");
+  for i in 4900..5000 { h[i] = null; }
+  assert(len(h) == 0, "emptied {len(h)}");
+  for i in 0..10 { h += [S16 { k: i, v: i }]; }
+  assert(len(h) == 10 && total(h) == 45, "refilled {len(h)} {total(h)}");
+}
+
+// 1000 into a reserve of 1000 and of 100 (Σ 499500 each); a reserve of 5000 taken after the 50
+// even keys of 0…99 are removed, then 100…199 added: 150, Σ 2500 + 14950 = 17450.
+fn test_reserve() {
+  a: hash<S16[k]> = [];
+  reserve(a, 1000);
+  for i in 0..1000 { a += [S16 { k: i, v: i }]; }
+  b: hash<S16[k]> = [];
+  reserve(b, 100);
+  for i in 0..1000 { b += [S16 { k: i, v: i }]; }
+  c: hash<S16[k]> = [];
+  for i in 0..100 { c += [S16 { k: i, v: i }]; }
+  for i in 0..100 { if i % 2 == 0 { c[i] = null; } }
+  reserve(c, 5000);
+  for i in 100..200 { c += [S16 { k: i, v: i }]; }
+  assert(len(a) == 1000 && total(a) == 499500 && len(b) == 1000 && total(b) == 499500, "big reserves");
+  assert(len(c) == 150 && total(c) == 17450, "{len(c)} {total(c)}");
+}
+
+// 0…9, then key 5 removed and re-added with v = round, 1000 rounds: 10, k 5 holds 999,
+// Σ 45 − 5 + 999 = 1039, walked 10 times.
+fn test_a_key_removed_and_re_added() {
+  h: hash<S16[k]> = [];
+  for i in 0..10 { h += [S16 { k: i, v: i }]; }
+  for r in 0..1000 { h[5] = null; h += [S16 { k: 5, v: r }]; }
+  n = 0;
+  for e in h { n += 1; }
+  assert(len(h) == 10 && (h[5].v ?? 0) == 999 && total(h) == 1039 && n == 10, "{len(h)} {total(h)} {n}");
+}
+
+struct S8 { k: integer }
+struct S16 { k: integer, v: integer }
+struct Big { k: integer, v: integer, tags: vector<integer>, name: text, a: integer, b: integer }
+struct W { name: text, v: integer }
