@@ -5,6 +5,8 @@
 // (@C191).
 //
 // @falsified-by: tests/falsified/a-link-follows-its-element-across-an-append-in-its-frame.patch — interpret exit 1 -> 0, native exit 1 -> 0
+// @falsified-by: tests/falsified/a-link-keeps-its-index-from-a-copy-taken-at-the-bind.patch — interpret exit 1 -> 0, native exit 1 -> 0
+// @falsified-by: tests/falsified/a-loops-appends-are-left-to-the-body-walk.patch — interpret exit 1 -> 0, native exit 1 -> 0
 //
 // An append copies its container's elements to a new allocation and changes no position, so a
 // `&` link bound by a projection of element and field reads — `c = &v[1]`, `e =
@@ -19,8 +21,11 @@
 // down), the append (one element, a whole vector, three hundred that reallocate, two in a row,
 // inside an `if` or a block), the place (an element, an in-line field of one), the index (a
 // constant, a local), the uses (one after, one between two appends, a read only, the literal of
-// the append itself reading the link).  What stays refused — an insert, a removal, an index
-// written after the bind, a growth a loop's next turn or a callee makes — is held in
+// the append itself reading the link).  An integer index written after the bind is read from
+// a copy the compiler takes at the bind, and a loop's appends are each followed, so a use at
+// the top of the next turn reads the element too.  What stays refused — an insert, a removal,
+// an index the compiler does not evaluate again (a call, a field), a growth a callee makes, a
+// growth no re-bind can follow before a use — is held in
 // `a-link-across-a-vectors-growth-or-removal-is-refused`,
 // `a-link-into-a-container-named-through-a-field-or-element-is-refused-across-its-disturbance`
 // and `rules/binding/B-Disturb/a-growth-ends-the-places-one-element-read-below-its-container`.
@@ -217,4 +222,103 @@ fn test_a_vector_held_in_an_element() {
   vv[0] += [Rec { n: 4, t: "four" }];
   e.n = 7;
   assert_eq("{names(vv[0])} | {names(vv[1])}", "one:7 two:2 three:3 four:4 | one:1 two:2 three:3", "the write lands");
+}
+
+// ── the index written after the bind: the re-bind reads a copy taken at the bind ──
+
+fn test_an_index_written_after_the_bind() {
+  v = mk();
+  k = 1;
+  e = &v[k];
+  k = 2;
+  v += [Rec { n: 4, t: "four" }];
+  e.n = 20;
+  assert_eq("{names(v)} k={k}", "one:1 two:20 three:3 four:4 k=2", "the link keeps the element it was bound to");
+}
+
+fn test_an_index_written_in_one_arm() {
+  v = mk();
+  k = 1;
+  e = &v[k];
+  if len(v) > 2 { k = 2; }
+  v += [Rec { n: 4, t: "four" }];
+  e.n = 20;
+  assert_eq("{names(v)} k={k}", "one:1 two:20 three:3 four:4 k=2", "the write lands");
+}
+
+fn test_an_index_written_in_a_loop_after_the_bind() {
+  v = mk();
+  k = 0;
+  e = &v[k];
+  for i in 0..3 { k += 1; }
+  v += [Rec { n: 4, t: "four" }];
+  e.n = 20;
+  assert_eq("{names(v)} k={k}", "one:20 two:2 three:3 four:4 k=3", "the write lands");
+}
+
+fn test_two_indices_of_a_nested_path_written() {
+  c = club();
+  i = 1;
+  j = 0;
+  e = &c.teams[i].parts[j];
+  i = 0;
+  j = 2;
+  c.teams[1].parts += [Rec { n: 4, t: "four" }];
+  e.n = 20;
+  assert_eq("{names(c.teams[1].parts)} | {names(c.teams[0].parts)} {i}{j}",
+            "one:20 two:2 three:3 four:4 | one:1 two:2 three:3 02", "the write lands");
+}
+
+// ── a loop that appends: each append the body makes is followed, wherever the link is used ──
+
+fn test_bound_outside_a_loop_that_appends() {
+  v = mk();
+  e = &v[2];
+  for i in 0..300 { v += [Rec { n: 0, t: "x" }]; }
+  e.n = 30;
+  assert_eq("{v[2].t}:{v[2].n} {v[0].n} {len(v)}", "three:30 1 303", "the write lands");
+}
+
+fn test_a_use_at_the_top_of_a_loop_that_appends_at_its_bottom() {
+  v = mk();
+  e = &v[0];
+  for i in 0..3 { e.n += 1; v += [Rec { n: 0, t: "x" }]; }
+  assert_eq(names(v), "one:4 two:2 three:3 x:0 x:0 x:0", "every turn's write lands");
+}
+
+fn test_an_append_then_a_use_in_each_turn() {
+  v = mk();
+  e = &v[1];
+  for i in 0..200 { v += [Rec { n: 0, t: "x" }]; e.n += 1; }
+  assert_eq("{v[1].t}:{v[1].n} {len(v)}", "two:202 203", "every write lands");
+}
+
+fn test_nested_loops_that_append() {
+  v = mk();
+  e = &v[1];
+  for i in 0..3 { for j in 0..3 { v += [Rec { n: 0, t: "x" }]; } }
+  e.n = 20;
+  assert_eq("{v[1].t}:{v[1].n} {len(v)}", "two:20 12", "the write lands");
+}
+
+fn test_a_while_whose_condition_reads_the_link() {
+  v = mk();
+  e = &v[0];
+  while e.n < 5 { v += [Rec { n: 0, t: "x" }]; e.n += 1; }
+  assert_eq("{v[0].t}:{v[0].n} {len(v)}", "one:5 7", "the condition reads the element");
+}
+
+fn test_an_append_in_a_match_arm_of_a_loop() {
+  v = mk();
+  e = &v[0];
+  for i in 0..3 { e.n += 1; match i { 0 => { v += [Rec { n: 0, t: "x" }]; }, _ => {} } }
+  assert_eq(names(v), "one:4 two:2 three:3 x:0", "every write lands");
+}
+
+fn test_the_index_written_after_each_append_of_a_loop() {
+  v = mk();
+  k = 0;
+  e = &v[k];
+  for i in 0..3 { e.n += 1; v += [Rec { n: 0, t: "x" }]; k += 1; }
+  assert_eq("{names(v)} k={k}", "one:4 two:2 three:3 x:0 x:0 x:0 k=3", "every write lands");
 }
