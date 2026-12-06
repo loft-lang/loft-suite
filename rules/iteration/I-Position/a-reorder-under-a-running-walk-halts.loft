@@ -6,8 +6,11 @@
 //
 // Where the compiler cannot see the walk — an unexhausted cursor (`v as iterator<T>` or
 // `v[a..b] as iterator<T>`) stepped at least once, or a reorder called through a function value
-// (`CallRef`) inside a loop — `sort`, `sort_by`, and `reverse` halt the program rather than
-// silently yielding elements twice or skipping them.  Before a cursor's first step, after it is
+// that may hold any function (a parameter) inside a loop — `sort`, `sort_by`, and `reverse` halt
+// the program rather than
+// silently yielding elements twice or skipping them.  A local
+// holding one function is seen through, and refused at compile time
+// (`a-reorder-under-a-visible-walk-is-refused.loft`).  Before a cursor's first step, after it is
 // exhausted, or after its last handle is dropped, reordering `v` succeeds.
 //
 // @falsified-at: 60ec462a6 — all four `@EXPECT_FAIL` functions exited 0 without halting when a
@@ -15,7 +18,11 @@
 // CHANNEL: the `@EXPECT_FAIL` expectations — reordering under a live walk must halt.
 // ARMED: LOFT_LEAK_CHECK=1.
 // WITNESS: `test_cursor_sort_halts` passed silently instead of halting.
-// HOLDS: the three positive controls pass and the four `@EXPECT_FAIL` functions halt on both backends.
+// HOLDS: the three positive controls pass and the five `@EXPECT_FAIL` functions halt on both backends.
+// `test_a_local_bound_from_a_function_and_a_parameter_halts`, measured by hand (the patch form
+//   cannot score an `@EXPECT_FAIL` function): with the walk analysis reading such a local as the
+//   function its first bind names, the same program ran to `30,20,30,` on `--interpret` and
+//   `--native` without halting (plan 236 P3, 2026-12-06).
 
 struct Item { k: integer, v: text }
 struct BoxIt { it: iterator<integer> }
@@ -55,15 +62,38 @@ fn test_cursor_slice_reverse_halts() {
   v.reverse();
 }
 
-// @EXPECT_FAIL: while a walk over it was running
-fn test_callref_reorder_in_loop_halts() {
-  v = [30, 10, 20];
-  f = call_sort;
+fn walk_calling(f: fn(vector<integer>), v: vector<integer>) {
   for x in v {
     if x == 30 {
       f(v);
     }
   }
+}
+
+fn keep(v: vector<integer>) { }
+
+fn walk_either(p: fn(vector<integer>), v: vector<integer>) {
+  g = keep;
+  if len(v) > 0 { g = p; }
+  for x in v {
+    if x == 30 {
+      g(v);
+    }
+  }
+}
+
+// A local bound from a function and from a parameter may hold any function: it is the opaque
+// call above, not the `keep` its first bind names (@C187).
+// @EXPECT_FAIL: while a walk over it was running
+fn test_a_local_bound_from_a_function_and_a_parameter_halts() {
+  v = [30, 10, 20];
+  walk_either(call_sort, v);
+}
+
+// @EXPECT_FAIL: while a walk over it was running
+fn test_callref_reorder_in_loop_halts() {
+  v = [30, 10, 20];
+  walk_calling(call_sort, v);
 }
 
 fn test_sort_before_first_step_after_exhaustion_and_after_drop_ok() {

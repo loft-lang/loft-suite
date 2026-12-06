@@ -1,0 +1,148 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-B-Disturb`, `@FR-B-Ref-Reshape` — A GROWTH ENDS THE PLACES ONE ELEMENT READ BELOW ITS
+// CONTAINER (@C189).
+//
+// @falsified-by: tests/falsified/a-growth-ends-the-places-one-element-read-below-its-container.patch — interpret exit 1 -> 0, interpret expectations FAIL/10 -> 0/10 (the suite's verdict, not a count of matches), native exit 1 -> 0, native expectations FAIL/10 -> 0/10 (the suite's verdict, not a count of matches)
+//
+// A growth copies its container's elements, inline fields with them, so a `&` link to an
+// element, to an inline field of one, or into a collection the growth itself grows, still used
+// after it, is refused.  A place grown at two depths — the outer vector and an inner one, in one
+// block or one callee — ends the places between them, and a removal ends every place below the
+// container at any depth.  These hold the bound `a-growth-leaves-a-place-inside-a-collection-
+// an-element-holds` draws from the other side: each is one element read below a growth.  A
+// link to an out-of-line child keeps the child across a growth, but a whole write or a `null`
+// through it writes the SLOT in the element, which the growth moved (`soundness/r02`).
+//
+// @EXPECT_ERROR: cannot grow `c` while `e_elem` references a place inside it
+// @EXPECT_ERROR: cannot grow `c` while `e_inline` references a place inside it
+// @EXPECT_ERROR: cannot grow `c` while `e_inner` references a place inside it
+// @EXPECT_ERROR: cannot remove from `c` while `e_removed` references a place inside it
+// @EXPECT_ERROR: cannot grow `c` while `e_both` references a place inside it
+// @EXPECT_ERROR: cannot grow `w` while `e_deep` references a place inside it
+// @EXPECT_ERROR: cannot call `both` while `e_callee` references a place inside `c`
+// @EXPECT_ERROR: cannot pass both `c` and a reference into it to `both_then_write`
+// @EXPECT_ERROR: cannot grow `t` while `e_slot` references a place inside it
+// @EXPECT_ERROR: cannot grow `t` while `e_cut` references a place inside it
+
+struct Rec { n: integer, t: text }
+struct Addr { n: integer, t: text }
+struct Team { name: text, hq: Addr, parts: vector<Rec> }
+struct Club { teams: vector<Team>, m: integer }
+struct Leg { vs: vector<Rec> }
+struct Book { legs: vector<Leg> }
+struct Tree { key: integer, left: Tree? }
+
+fn mk() -> vector<Rec> {
+  [Rec { n: 1, t: "one" }, Rec { n: 2, t: "two" }, Rec { n: 3, t: "three" }]
+}
+
+fn club() -> Club {
+  Club { m: 0, teams: [Team { name: "a", hq: Addr { n: 7, t: "x" }, parts: mk() },
+                       Team { name: "b", hq: Addr { n: 8, t: "y" }, parts: mk() }] }
+}
+
+fn team() -> Team {
+  Team { name: "z", hq: Addr { n: 0, t: "q" }, parts: [] }
+}
+
+fn both(c: Club) {
+  c.teams += [team()];
+  c.teams[1].parts += [Rec { n: 4, t: "four" }];
+}
+
+fn both_then_write(e: Rec, c: Club) {
+  both(c);
+  e.n = 20;
+}
+
+fn the_element_itself() -> text {
+  c = club();
+  e_elem = &c.teams[1];
+  c.teams += [team()];
+  e_elem.name = "B";
+  c.teams[1].name
+}
+
+fn an_inline_field_of_the_element() -> integer {
+  c = club();
+  e_inline = &c.teams[1].hq;
+  c.teams += [team()];
+  e_inline.n = 80;
+  c.teams[1].hq.n
+}
+
+fn the_collection_the_growth_grows() -> integer {
+  c = club();
+  e_inner = &c.teams[1].parts[1];
+  c.teams[1].parts += [Rec { n: 4, t: "four" }];
+  e_inner.n = 20;
+  c.teams[1].parts[1].n
+}
+
+fn a_removal_at_any_depth() -> integer {
+  c = club();
+  e_removed = &c.teams[1].parts[1];
+  c.teams.remove(0);
+  e_removed.n = 20;
+  c.teams[0].parts[1].n
+}
+
+fn grown_at_two_depths_in_one_block() -> integer {
+  c = club();
+  e_both = &c.teams[1].parts[1];
+  {
+    c.teams += [team()];
+    c.teams[1].parts += [Rec { n: 4, t: "four" }];
+  }
+  e_both.n = 20;
+  c.teams[1].parts[1].n
+}
+
+fn three_levels_down_the_growth_two_levels_down() -> integer {
+  w = [Book { legs: [Leg { vs: mk() }, Leg { vs: mk() }] }, Book { legs: [] }];
+  e_deep = &w[0].legs[1].vs[2];
+  w[0].legs[1].vs += [Rec { n: 9, t: "nine" }];
+  e_deep.n = 30;
+  w[0].legs[1].vs[2].n
+}
+
+fn a_callee_grows_at_two_depths() -> integer {
+  c = club();
+  e_callee = &c.teams[1].parts[1];
+  both(c);
+  e_callee.n = 20;
+  c.teams[1].parts[1].n
+}
+
+fn a_callee_handed_both_grows_at_two_depths() -> integer {
+  c = club();
+  both_then_write(c.teams[1].parts[1], c);
+  c.teams[1].parts[1].n
+}
+
+fn sh(t: Tree?) -> text { if t == null { return "-"; } "({sh(t.left)} {t.key})" }
+
+fn a_whole_write_through_a_link_to_a_child() -> text {
+  t = [Tree { key: 1, left: Tree { key: 2 } }];
+  e_slot = &t[0].left;
+  for _ in 0..500 { t += [Tree { key: 5 }]; }
+  e_slot = Tree { key: 7 };
+  sh(t[0])
+}
+
+fn a_null_through_a_link_to_a_child() -> text {
+  t = [Tree { key: 1, left: Tree { key: 2 } }];
+  e_cut = &t[0].left;
+  for _ in 0..500 { t += [Tree { key: 5 }]; }
+  e_cut = null;
+  sh(t[0])
+}
+
+fn main() {
+  println("{the_element_itself()} {an_inline_field_of_the_element()} {the_collection_the_growth_grows()}");
+  println("{a_removal_at_any_depth()} {grown_at_two_depths_in_one_block()} {three_levels_down_the_growth_two_levels_down()}");
+  println("{a_callee_grows_at_two_depths()} {a_callee_handed_both_grows_at_two_depths()}");
+  println("{a_whole_write_through_a_link_to_a_child()} {a_null_through_a_link_to_a_child()}");
+}
