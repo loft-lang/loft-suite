@@ -1,0 +1,86 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#2832, `@FR-R-InPlaceLiteral` — A VARIANT BUILT OVER ANOTHER IN ITS PLACE HOLDS ONLY ITS OWN
+// FIELDS.  A struct-enum field or element holds one variant, and the variants lay their fields over
+// the same bytes: `Num.v` sits where `Add.r` is.  A variant written straight into the place —
+// a literal assigned to it, or a local's literal moved into it at the local's last use — must
+// leave what the copy would have left: the old value released by the variant it was, and none of
+// its bytes left in the new variant's slots.  An out-of-line field built in place reads its slot
+// first, so a stale `Num.v` was taken as the child record to reuse (`(null+null)`, `(1+7)`, a
+// `null` element), and alternating variants with a text corrupted the store.
+//
+// Every expected value is worked out by hand from the literals; the leak checks and strict stores
+// hold every store.
+// a1 field, Num -> Add; a2 field, Num -> Add from locals; a3 field, Add -> Add; a4 field, Add ->
+// Num; m1 a local moved in at its last use; m2 the local typed as the enum; m3 the local rebound
+// first; m4 the local read after (no move); e1 an element, Num -> Add; t1 Add -> Txt; t2 Txt ->
+// Add; l1 the three variants in turn, 300 times.
+// @falsified-at: 4341baf2a3 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 1 assertion failures -> 0
+// @falsified-by: tests/falsified/2832-a-variant-built-over-another-in-its-place-holds-only-its-own-fields.patch (loft) — the same
+
+enum Expr { Num { v: integer }, Add { l: Expr, r: Expr }, Txt { s: text, k: integer } }
+struct H { e: Expr }
+
+fn render(e: Expr) -> text {
+  match e { Num { v } => "{v}", Add { l, r } => "({render(l)}+{render(r)})", Txt { s, k } => "{s}/{k}" }
+}
+
+fn main() {
+  h = H { e: Num { v: 1 } };
+  h.e = Add { l: Num { v: 4 }, r: Num { v: 8 } };
+  assert(render(h.e) == "(4+8)", "a1 {render(h.e)}");
+
+  f = H { e: Num { v: 1 } };
+  x = Num { v: 4 };
+  y = Num { v: 8 };
+  f.e = Add { l: x, r: y };
+  assert(render(f.e) == "(4+8)" && render(x) == "4", "a2 {render(f.e)}");
+
+  b = H { e: Add { l: Num { v: 1 }, r: Num { v: 2 } } };
+  b.e = Add { l: Num { v: 4 }, r: Num { v: 8 } };
+  assert(render(b.e) == "(4+8)", "a3 {render(b.e)}");
+  b.e = Num { v: 7 };
+  assert(render(b.e) == "7", "a4 {render(b.e)}");
+
+  g = H { e: Num { v: 1 } };
+  t = Add { l: Num { v: 4 }, r: Num { v: 8 } };
+  g.e = t;
+  assert(render(g.e) == "(4+8)", "m1 {render(g.e)}");
+
+  g2 = H { e: Num { v: 1 } };
+  u: Expr = Add { l: Num { v: 5 }, r: Num { v: 9 } };
+  g2.e = u;
+  assert(render(g2.e) == "(5+9)", "m2 {render(g2.e)}");
+
+  g3 = H { e: Num { v: 1 } };
+  w = Num { v: 3 };
+  assert(render(w) == "3", "m3 first");
+  w = Add { l: Num { v: 6 }, r: Num { v: 2 } };
+  g3.e = w;
+  assert(render(g3.e) == "(6+2)", "m3 {render(g3.e)}");
+
+  g4 = H { e: Num { v: 1 } };
+  z = Add { l: Num { v: 4 }, r: Num { v: 8 } };
+  g4.e = z;
+  assert(render(g4.e) == "(4+8)" && render(z) == "(4+8)", "m4 {render(g4.e)}");
+
+  v: vector<Expr> = [Num { v: 1 }];
+  v[0] = Add { l: Num { v: 4 }, r: Num { v: 8 } };
+  assert(render(v[0]) == "(4+8)", "e1 {render(v[0])}");
+
+  k = H { e: Add { l: Num { v: 1 }, r: Num { v: 2 } } };
+  k.e = Txt { s: "ab", k: 5 };
+  assert(render(k.e) == "ab/5", "t1 {render(k.e)}");
+  k.e = Add { l: Num { v: 6 }, r: Num { v: 7 } };
+  assert(render(k.e) == "(6+7)", "t2 {render(k.e)}");
+
+  c = H { e: Num { v: 0 } };
+  for i in 0..300 {
+    c.e = Num { v: i };
+    c.e = Add { l: Num { v: i }, r: Num { v: 1 } };
+    c.e = Txt { s: "x{i}", k: i };
+  }
+  assert(render(c.e) == "x299/299", "l1 {render(c.e)}");
+  println("a variant built over another in its place holds only its own fields: every cell holds");
+}
