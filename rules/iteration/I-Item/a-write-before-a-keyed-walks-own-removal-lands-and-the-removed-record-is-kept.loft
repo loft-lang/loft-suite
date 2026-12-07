@@ -1,0 +1,84 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A WRITE BEFORE A KEYED WALK'S OWN REMOVAL LANDS, AND THE REMOVED RECORD IS KEPT (`@FR-I-Item`,
+// `@FR-I-Remove`; C14).  `e#remove` in a walk of a `hash`, an `index` or a `sorted` takes the
+// record the walk stands on out of the collection.  A write through `e` before it reaches the
+// record; after it, `e` holds a copy of the removed record, which can be read and changed while
+// the changes land nowhere — as on a vector, since `(I-Item)` holds whatever x's place is
+// underneath.  With the loop variable read after the removal, it was copied at its bind and
+// every write before the removal was lost (`1a 3c`).
+//
+// Axes this file MOVES:  the collection kind (hash, index, sorted), a reverse walk, a read or
+//   a write after the removal (none, a read, a write then a read), two removals.
+// Axes it HOLDS FIXED:   one record type with an integer key and a text field.
+// Values by hand: records 1a 2b 3c, each written +10 first; the removed one is printed.
+//
+// CHANNEL: the asserts, under the suite's leak gate.
+// ARMED: `LOFT_LEAK_CHECK=1` (the suite arms it on every run).
+// WITNESS: each assert prints what the loop variable read and the collection after the walk.
+// HOLDS: every cell on both backends.
+//
+// @falsified-by: tests/falsified/a-write-before-a-keyed-walks-own-removal-lands-and-the-removed-record-is-kept.patch — interpret exit 1 -> 0, interpret 6 assertion failures -> 0, native exit 1 -> 0, native 12 assertion failures -> 0
+// (scored with `LOFT_POISON=1` armed.)
+
+struct H { k: integer, n: integer, t: text }
+struct Hs { d: hash<H[k]> }
+struct Is { d: index<H[k]> }
+struct Ss { d: sorted<H[k]> }
+
+fn mk_hash() -> Hs { Hs { d: [H { k: 1, n: 1, t: "a" }, H { k: 2, n: 2, t: "b" }, H { k: 3, n: 3, t: "c" }] } }
+fn mk_index() -> Is { Is { d: [H { k: 1, n: 1, t: "a" }, H { k: 2, n: 2, t: "b" }, H { k: 3, n: 3, t: "c" }] } }
+fn mk_sorted() -> Ss { Ss { d: [H { k: 1, n: 1, t: "a" }, H { k: 2, n: 2, t: "b" }, H { k: 3, n: 3, t: "c" }] } }
+
+fn show_h(s: Hs) -> text { r = ""; for e in s.d { r += "{e.n}{e.t} "; } r.trim() }
+fn show_i(s: Is) -> text { r = ""; for e in s.d { r += "{e.n}{e.t} "; } r.trim() }
+fn show_s(s: Ss) -> text { r = ""; for e in s.d { r += "{e.n}{e.t} "; } r.trim() }
+
+fn test_a_hash() {
+  s = mk_hash();
+  log = "";
+  for e in s.d { e.n += 10; if e.n == 12 { e#remove; log += "{e.n}{e.t}"; } }
+  assert_eq("{log} = {show_h(s)}", "12b = 11a 13c", "the writes before the removal land");
+}
+
+fn test_a_hash_with_nothing_read_after() {
+  s = mk_hash();
+  for e in s.d { e.n += 10; if e.n == 12 { e#remove; } }
+  assert_eq(show_h(s), "11a 13c", "the walk's own removal");
+}
+
+fn test_a_hash_written_after() {
+  s = mk_hash();
+  log = "";
+  for e in s.d { e.n += 10; if e.n == 12 { e#remove; e.n = 99; e.t = "z"; log += "{e.n}{e.t}"; } }
+  assert_eq("{log} = {show_h(s)}", "99z = 11a 13c", "the copy takes the change");
+}
+
+fn test_a_hash_two_removals() {
+  s = mk_hash();
+  log = "";
+  for e in s.d { e.n += 10; if e.n >= 12 { e#remove; log += "{e.n}{e.t} "; } }
+  assert_eq("{log.trim()} = {show_h(s)}", "12b 13c = 11a", "each removed record kept in turn");
+}
+
+fn test_an_index() {
+  s = mk_index();
+  log = "";
+  for e in s.d { e.n += 10; if e.n == 12 { e#remove; log += "{e.n}{e.t}"; } }
+  assert_eq("{log} = {show_i(s)}", "12b = 11a 13c", "through the live cursor");
+}
+
+fn test_an_index_walked_in_reverse() {
+  s = mk_index();
+  log = "";
+  for e in rev(s.d) { e.n += 10; if e.n == 12 { e#remove; log += "{e.n}{e.t}"; } }
+  assert_eq("{log} = {show_i(s)}", "12b = 11a 13c", "the step down");
+}
+
+fn test_a_sorted() {
+  s = mk_sorted();
+  log = "";
+  for e in s.d { e.n += 10; if e.n == 12 { e#remove; log += "{e.n}{e.t}"; } }
+  assert_eq("{log} = {show_s(s)}", "12b = 11a 13c", "through the live cursor");
+}
