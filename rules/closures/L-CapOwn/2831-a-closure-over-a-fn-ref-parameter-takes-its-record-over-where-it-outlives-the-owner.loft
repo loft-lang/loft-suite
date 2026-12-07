@@ -1,0 +1,120 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// loft#2831, `@FR-L-CapOwn` / `@FR-H-Drop` — A CLOSURE OVER A FN-REF PARAMETER TAKES THE
+// ARGUMENT'S CLOSURE RECORD OVER WHERE IT OUTLIVES THE ARGUMENT'S OWNER.
+//
+// `wrapc(g)` answers a closure that captures its fn-ref parameter `g`: that closure only
+// borrows the closure record `g` holds, which the caller's fn-ref local owns.  Where the answer
+// outlives that local — stored back into it (`f = wrapc(f)`, the old value displaced), returned
+// past it, or kept by a holder past the local's pass — `(L-CapOwn)` says the closure takes the
+// record over on that run (@C180): the local's release is skipped and the closure's own release
+// runs the record's cascade, hooks included, once.  The record used to be released at the
+// local's end under the closure that still read it.
+//
+// Every trace is exact and hand-computed: a lost release and a doubled one both show as the
+// wrong sequence.
+// s1 store-back; s2 store-back twice in a loop; e1 returned past the local; e2 a chain, the
+// first answer captured again; e3 handed through a function's own parameter; p1 two fn-ref
+// parameters stored back over one of them; a1 a factory that answers the parameter itself on
+// one arm; n1 a plain function, no record; l1 a holder taken on one pass of a loop; h1 two
+// holders over one owner, the owner then rebound; g1 another name of the owner read first.
+//
+// @catches: LOFT_NO_CAPTURE_TAKEOVER
+// @falsified-at: c8527ba0e5 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 1 assertion failures -> 0
+// CHANNEL: the hook traces and the answered values, on both backends.
+// HOLDS: on the control's native build, e3 (handed on through a function's own parameter) and n1
+// (a plain function, no record) already read right; every other case differs.  On its
+// interpreter the run panics at s1 (a read of the freed record).
+
+struct H { id: integer }
+
+fn OpDrop(self: H) { note("D{self.id}"); }
+fn mk(id: integer) -> H { H { id: id } }
+
+fn trace_path() -> text { return "loft_2831_fn_param_trace.tmp"; }
+
+fn note(s: text) {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  if cur != "" { cur += ","; }
+  cur += s;
+  bytes: vector<u8> = [];
+  for c in cur { bytes += [c as u8 ?? 0]; }
+  if !write_bytes(trace_path(), bytes) { println("trace write failed"); }
+}
+
+fn drain() -> text {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  empty: vector<u8> = [];
+  if !write_bytes(trace_path(), empty) { println("trace clear failed"); }
+  return cur;
+}
+
+fn ok(nm: text, got: text, want: text) {
+  assert(got == want, "{nm}: {got}, want {want}");
+}
+
+fn mkf(i: integer) -> fn() -> integer { w = [mk(i)]; fn() -> integer { w[0].id } }
+fn wrapc(g: fn() -> integer) -> fn() -> integer { fn() -> integer { g() + 1 } }
+fn both(a: fn() -> integer, b: fn() -> integer) -> fn() -> integer { fn() -> integer { a() + b() } }
+fn maybe(g: fn() -> integer, c: boolean) -> fn() -> integer { if c { return g; } fn() -> integer { g() + 1 } }
+fn pass(g: fn() -> integer) -> fn() -> integer { wrapc(g) }
+fn seven() -> integer { 7 }
+
+fn s1() -> text { f = mkf(80); f = wrapc(f); note("R{f()}"); "" }
+fn s2() -> text { f = mkf(80); for _ in 0..2 { f = wrapc(f); } note("R{f()}"); "" }
+fn e1_make() -> fn() -> integer { f = mkf(80); wrapc(f) }
+fn e1() -> text { h = e1_make(); note("R{h()}"); "" }
+fn e2_make() -> fn() -> integer { f = mkf(80); h1 = wrapc(f); wrapc(h1) }
+fn e2() -> text { h = e2_make(); note("R{h()}"); "" }
+fn e3() -> text { f = mkf(80); h = pass(f); note("R{h()}"); "" }
+fn p1() -> text { f = mkf(80); g = mkf(5); f = both(f, g); note("R{f()}"); "" }
+fn a1() -> text {
+  f = mkf(80);
+  f = maybe(f, true);
+  note("A{f()}");
+  f = maybe(f, false);
+  note("B{f()}");
+  ""
+}
+fn n1() -> text { f = seven; f = wrapc(f); note("R{f()}"); "" }
+fn l1() -> text {
+  h = mkf(1);
+  for i in 0..3 {
+    f = mkf(80 + i);
+    if i == 1 { h = wrapc(f); }
+  }
+  note("R{h()}");
+  ""
+}
+fn h1() -> text {
+  f = mkf(80);
+  k1 = wrapc(f);
+  k2 = wrapc(f);
+  f = mkf(90);
+  note("R{k1()} {k2()} {f()}");
+  ""
+}
+fn g1_make() -> fn() -> integer { f = mkf(80); g = f; note("G{g()}"); wrapc(f) }
+fn g1() -> text { h = g1_make(); note("R{h()}"); "" }
+
+fn main() {
+  drain();
+  ok("s1", "{s1()}{drain()}", "R81,D80");
+  ok("s2", "{s2()}{drain()}", "R82,D80");
+  ok("e1", "{e1()}{drain()}", "R81,D80");
+  ok("e2", "{e2()}{drain()}", "R82,D80");
+  ok("e3", "{e3()}{drain()}", "R81,D80");
+  ok("p1", "{p1()}{drain()}", "R85,D80,D5");
+  ok("a1", "{a1()}{drain()}", "A80,B81,D80");
+  ok("n1", "{n1()}{drain()}", "R8");
+  ok("l1", "{l1()}{drain()}", "D80,D1,D82,R82,D81");
+  // Both end releases fall at `h1`'s scope end, whose order among its locals this cell does not
+  // guard: each must run once.
+  t = "{h1()}{drain()}";
+  once = if t == "R81 81 90,D80,D90" || t == "R81 81 90,D90,D80" { "once each" } else { t };
+  ok("h1", once, "once each");
+  ok("g1", "{g1()}{drain()}", "G80,R81,D80");
+  println("a closure over a fn-ref parameter takes its record over where it outlives the owner: every cell holds");
+}
