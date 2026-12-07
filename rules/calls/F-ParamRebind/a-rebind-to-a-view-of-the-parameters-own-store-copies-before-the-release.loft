@@ -1,0 +1,152 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @catches: LOFT_NO_DEFERRED_REBIND_FREE — the switch frees the parameter's store before the copy out of it, which the records read as a copy after the store's end.
+//
+// `@FR-F-ParamRebind`, `@FR-O-Detach` — A REBIND TO A VIEW OF THE PARAMETER'S OWN STORE COPIES
+// BEFORE THE RELEASE.
+//
+// @falsified-by: tests/falsified/a-rebind-to-a-view-of-the-parameters-own-store-copies-before-the-release.patch — interpret exit 1 -> 0, native exit 1 -> 0
+// (scored with `LOFT_POISON=1` armed: without it the freed store still reads its old bytes.)
+//
+// A whole write of a by-value heap parameter rebinds it locally: `cur = cur.next` gives `cur` a
+// copy of the next node, and a write through `cur` after it lands in that copy, never in the
+// caller's list.  Once `cur` holds a store of its own (an earlier rebind's copy, a literal, a
+// call's answer), the next rebind's value is read out of that store, so the store is released
+// only after the copy: freed first, the walk copied each node out of the record the previous
+// turn had freed.  The caller's list is unchanged by every function here.
+//
+// Axes it MOVES: what `cur` held before the rebind (the caller's record, a copy, a literal, a
+//   call's answer), how many rebinds (one, two in a line, a loop), the path's depth (one field,
+//   two), the parameter handed back, a write through `cur` before and after a rebind.
+// Values by hand: each assertion names what it compares; `mk()` is 0 → 10 → 20.
+
+struct L { v: integer, next: L? }
+
+fn show(l: L?) -> text {
+  if l == null { return "."; }
+  "{l.v},{show(l.next)}"
+}
+
+fn mk() -> L { L { v: 0, next: L { v: 10, next: L { v: 20 } } } }
+
+fn fresh() -> L { L { v: 7, next: L { v: 8 } } }
+
+fn two_steps(cur: L?) -> integer {
+  cur = cur.next;
+  cur = cur.next;
+  cur.v ?? -1
+}
+
+fn walk_sum(cur: L?) -> integer {
+  k = 0;
+  while cur != null {
+    k += cur.v;
+    cur = cur.next;
+  }
+  k
+}
+
+fn literal_then_step(cur: L?) -> integer {
+  cur = L { v: 5, next: L { v: 6 } };
+  cur = cur.next;
+  cur.v ?? -1
+}
+
+fn call_then_step(cur: L?) -> integer {
+  cur = fresh();
+  cur = cur.next;
+  cur.v ?? -1
+}
+
+fn mixed(cur: L?) -> integer {
+  k = 0;
+  n = 0;
+  while cur != null && n < 4 {
+    k += cur.v;
+    if cur.v == 10 { cur = L { v: 7, next: L { v: 20 } }; } else { cur = cur.next; }
+    n += 1;
+  }
+  k
+}
+
+fn last(cur: L?) -> L? {
+  while cur.next != null { cur = cur.next; }
+  cur
+}
+
+fn deep(cur: L?) -> integer {
+  cur = cur.next;
+  cur = cur.next.next;
+  cur.v ?? -1
+}
+
+fn write_after_step(cur: L?) -> integer {
+  cur = cur.next;
+  cur.v = 99;
+  cur.v ?? -1
+}
+
+fn write_while_walking(cur: L?) -> integer {
+  k = 0;
+  while cur != null {
+    cur.v = 1;
+    k += cur.v;
+    cur = cur.next;
+  }
+  k
+}
+
+fn test_two_steps_in_a_line() {
+  l = mk();
+  assert_eq(two_steps(l), 20, "the second step copies out of the first step's copy");
+  assert_eq(show(l), "0,10,20,.", "the caller's list");
+}
+
+fn test_a_walk_in_a_loop() {
+  l = mk();
+  assert_eq(walk_sum(l), 30, "0 + 10 + 20");
+  assert_eq(show(l), "0,10,20,.", "the caller's list");
+}
+
+fn test_a_step_out_of_a_literal() {
+  l = mk();
+  assert_eq(literal_then_step(l), 6, "the literal's next node");
+  assert_eq(show(l), "0,10,20,.", "the caller's list");
+}
+
+fn test_a_step_out_of_a_calls_answer() {
+  l = mk();
+  assert_eq(call_then_step(l), 8, "the answer's next node");
+  assert_eq(show(l), "0,10,20,.", "the caller's list");
+}
+
+fn test_steps_and_literals_mixed_in_a_loop() {
+  l = mk();
+  assert_eq(mixed(l), 37, "0 + 10, then the literal's 7 + 20");
+  assert_eq(show(l), "0,10,20,.", "the caller's list");
+}
+
+fn test_the_parameter_handed_back() {
+  l = mk();
+  x = last(l);
+  assert_eq(x.v ?? -1, 20, "the last node");
+  assert_eq(show(l), "0,10,20,.", "the caller's list");
+}
+
+fn test_a_path_two_fields_deep() {
+  l = L { v: 0, next: mk() };
+  assert_eq(deep(l), 20, "one step, then two");
+  assert_eq(show(l), "0,0,10,20,.", "the caller's list");
+}
+
+fn test_a_write_after_a_step_stays_local() {
+  l = mk();
+  assert_eq(write_after_step(l), 99, "the copy took the write");
+  assert_eq(show(l), "0,10,20,.", "the caller's second node is unchanged");
+}
+
+fn test_a_write_before_the_first_step_reaches_the_caller() {
+  l = mk();
+  assert_eq(write_while_walking(l), 3, "1 + 1 + 1");
+  assert_eq(show(l), "1,10,20,.", "only the first write went through to the caller");
+}

@@ -1,0 +1,91 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-B-OutOfLine`, `@FR-B-Ref-Repoint`, `@FR-B-Ref-Uniform`, `@C183` — A LINK FROM AN ENUM LOCAL
+// WALKS ITS VARIANTS.
+//
+// @falsified-by: tests/falsified/a-link-from-an-enum-local-walks-its-variants.patch — interpret exit 1 -> 0, native exit 1 -> 0
+//
+// A struct-enum on a size cycle holds its own type out of line, as a list or a tree does.  A
+// local of it whose link is re-pointed into a variant's child (`c = &x; while c is Neg { c =
+// &c.e; }`) lives in a head node (@C183): every place the link names is then a field, so the
+// re-point writes nothing and a whole write at the end of the walk lands in the child the link
+// names last.  Before, the re-point wrote the local.  A link that never steps keeps the local in
+// its frame slot.  The same walk from a holder's `E?` field and through a `&E?` parameter is
+// the field's walk; the `is` test proves the link present (`@FR-N-Guard`).
+//
+// Axes: the walk (one child, a binary walk to the left), the end (a whole write, a field write,
+// a read), the start (a dense local, a `E?` local written null, a holder's `E?` field, a `&E?`
+// parameter), a second walk after the local is given a new value.  Every value is computed by
+// hand.  The refusal beside it is `a-link-from-an-inline-field-into-a-child-is-refused`.
+
+enum Expr { Num { v: integer }, Add { l: Expr, r: Expr }, Neg { e: Expr } }
+
+fn shape(x: Expr) -> text {
+  match x { Num { v } => "{v}", Add { l, r } => "({shape(l)}+{shape(r)})", Neg { e } => "-{shape(e)}" }
+}
+
+fn test_a_whole_write_at_the_end_of_the_walk() {
+  x: Expr = Neg { e: Neg { e: Num { v: 5 } } };
+  c = &x;
+  while c is Neg { c = &c.e; }
+  c = Num { v: 0 };
+  assert_eq(shape(x), "--0", "the write lands in the innermost child; the walk wrote nothing");
+}
+
+fn test_a_binary_walk_to_the_left() {
+  x: Expr = Add { l: Add { l: Num { v: 1 }, r: Num { v: 2 } }, r: Num { v: 3 } };
+  c = &x;
+  while c is Add { c = &c.l; }
+  c = Num { v: 0 };
+  assert_eq(shape(x), "((0+2)+3)", "the leftmost leaf is replaced");
+}
+
+fn test_a_field_write_at_the_end_of_the_walk() {
+  x: Expr = Neg { e: Neg { e: Num { v: 5 } } };
+  c = &x;
+  while c is Neg { c = &c.e; }
+  if c is Num { c.v = 9; }
+  assert_eq(shape(x), "--9", "the field of the innermost child is written");
+}
+
+fn test_an_optional_local_written_null() {
+  x: Expr? = Num { v: 1 };
+  c = &x;
+  c = null;
+  assert(x == null, "the local is the place the link names");
+}
+
+struct Hd { f: Expr? }
+
+fn test_a_holders_optional_field() {
+  h = Hd { f: Neg { e: Neg { e: Num { v: 5 } } } };
+  c = &h.f;
+  while c is Neg { c = &c.e; }
+  c = Num { v: 0 };
+  assert_eq(shape(h.f!), "--0", "the field's walk");
+}
+
+fn zero_inner(s: &Expr?) {
+  while s is Neg { s = &s.e; }
+  s = Num { v: 0 };
+}
+
+fn test_an_optional_amp_parameter() {
+  h = Hd { f: Neg { e: Neg { e: Num { v: 5 } } } };
+  zero_inner(h.f);
+  assert_eq(shape(h.f!), "--0", "the parameter walks the caller's field");
+}
+
+fn test_a_second_walk_after_a_new_value() {
+  x: Expr = Neg { e: Neg { e: Num { v: 5 } } };
+  c = &x;
+  while c is Neg { c = &c.e; }
+  c = Num { v: 0 };
+  first = shape(x);
+  x = Neg { e: Num { v: 3 } };
+  c = &x;
+  while c is Neg { c = &c.e; }
+  c = Num { v: 0 };
+  assert_eq("{first} {shape(x)}", "--0 -0", "each walk starts at the local's value then");
+}
