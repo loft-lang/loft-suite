@@ -1,0 +1,115 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @catches: LOFT_NO_HOIST_VALUE_DEPS — the switch gives the rebind's value temporary the parameter's deps, so a view through `!` is freed with the temporary and a call's fresh answer is never freed.
+//
+// `@FR-F-ParamRebind`, `@FR-O-Owner` — A REBIND'S VALUE READ FROM THE PARAMETER IS OWNED OR
+// VIEWED AS THE VALUE IS.
+//
+// @falsified-by: tests/falsified/a-rebind-value-read-from-the-parameter-is-owned-or-viewed-as-the-value-is.patch — interpret exit 1 -> 0, native exit 1 -> 0, native leaked kt=102 L×1 -> clean
+// (scored with `LOFT_POISON=1` armed.)
+//
+// A whole write of a by-value heap parameter whose value reads the parameter (`cur = cur.next!`,
+// `cur = bump(cur.next)`) is computed before the parameter lets go of its store, and the
+// parameter takes a copy.  What the value is decides what happens to it after the copy: a view
+// into the parameter's store (a field read through `!`, a call answering its argument, a `??`
+// of two views) is the store's and is left alone; a record a call made is the frame's and is
+// released.  Taken the other way round, a view was freed twice and a made record leaked.  The
+// caller's list is unchanged by every function here.
+//
+// Axes it MOVES: the value (a field read through `!`, a call answering a fresh record, a call
+//   answering its argument, a `??` of a field and the parameter), the parameter's nullability,
+//   a straight line against a loop.
+// Values by hand: each assertion names what it compares; `mk()` is 0 → 10 → 20.
+
+struct L { v: integer, next: L? }
+
+fn show(l: L?) -> text {
+  if l == null { return "."; }
+  "{l.v},{show(l.next)}"
+}
+
+fn mk() -> L { L { v: 0, next: L { v: 10, next: L { v: 20 } } } }
+
+fn bump(x: L?) -> L { L { v: (x.v ?? 0) + 1, next: x.next } }
+
+fn pick(x: L?) -> L? { x }
+
+fn unwrap_steps(cur: L) -> integer {
+  cur = cur.next!;
+  cur = cur.next!;
+  cur.v
+}
+
+fn unwrap_walk(cur: L) -> integer {
+  k = cur.v;
+  while cur.next != null {
+    cur = cur.next!;
+    k += cur.v;
+  }
+  k
+}
+
+fn bump_step(cur: L?) -> integer {
+  cur = cur.next;
+  cur = bump(cur.next);
+  cur.v ?? -1
+}
+
+fn bump_walk(cur: L?) -> integer {
+  k = 0;
+  n = 0;
+  while cur != null && n < 5 {
+    k += cur.v;
+    cur = bump(cur.next);
+    n += 1;
+  }
+  k
+}
+
+fn pick_step(cur: L?) -> integer {
+  cur = cur.next;
+  cur = pick(cur.next);
+  cur.v ?? -1
+}
+
+fn join_step(cur: L?) -> integer {
+  cur = cur.next;
+  cur = cur.next ?? cur;
+  cur.v ?? -1
+}
+
+fn test_a_field_through_unwrap_in_a_line() {
+  l = mk();
+  assert_eq(unwrap_steps(l), 20, "two steps");
+  assert_eq(show(l), "0,10,20,.", "the caller's list");
+}
+
+fn test_a_field_through_unwrap_in_a_loop() {
+  l = mk();
+  assert_eq(unwrap_walk(l), 30, "0 + 10 + 20");
+  assert_eq(show(l), "0,10,20,.", "the caller's list");
+}
+
+fn test_a_call_answering_a_fresh_record() {
+  l = mk();
+  assert_eq(bump_step(l), 21, "20 + 1");
+  assert_eq(show(l), "0,10,20,.", "the caller's list");
+}
+
+fn test_a_call_answering_a_fresh_record_in_a_loop() {
+  l = mk();
+  assert_eq(bump_walk(l), 34, "0, 10 + 1, 20 + 1, then 1 twice off a null");
+  assert_eq(show(l), "0,10,20,.", "the caller's list");
+}
+
+fn test_a_call_answering_its_argument() {
+  l = mk();
+  assert_eq(pick_step(l), 20, "the argument handed back");
+  assert_eq(show(l), "0,10,20,.", "the caller's list");
+}
+
+fn test_a_join_of_a_field_and_the_parameter() {
+  l = mk();
+  assert_eq(join_step(l), 20, "the field is present");
+  assert_eq(show(l), "0,10,20,.", "the caller's list");
+}
