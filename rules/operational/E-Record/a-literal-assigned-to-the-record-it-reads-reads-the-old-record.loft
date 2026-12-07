@@ -1,0 +1,113 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A LITERAL ASSIGNED TO THE RECORD IT READS READS THE OLD RECORD (`@FR-E-Record`, `@FR-B-Copy`).
+// Every field is reduced before the record is built, so a field that reads the target sees the
+// record as it was: `a = T { key: a.key, left: a.right, right: a.left }` exchanges the children.
+// The literal is built in the target's own place, which the build re-initialises; a field that
+// reads a PART of the target (a child, a struct stored in the record) is copied out first.  A
+// field that reads the target place WHOLE (`h.next = N { next: h.next }`) is moved into the new
+// record instead, which nothing else reads.
+//
+// Axes this file MOVES:  the target (a local, a field, a vector element); what the field reads
+//   (an out-of-line child, a grandchild, a struct stored in line with or without a vector, a
+//   scalar); the order of the reads against the slots they land in; a straight line against a
+//   loop; the place read whole (the list push).
+// Axes it HOLDS FIXED:   a full literal (the update form `..` is its own cell's).
+// Values by hand: each assert's message names the shape; a tree prints as `(left key right)`.
+//
+// CHANNEL: the asserts, under the suite's leak gate.
+// ARMED: `LOFT_LEAK_CHECK=1` (the suite arms it on every run).
+// WITNESS: each assert's message names the shape that moved.
+// HOLDS: every cell on both backends.
+//
+// @falsified-by: tests/falsified/a-literal-assigned-to-the-record-it-reads-reads-the-old-record.patch — interpret exit 1 -> 0, interpret 8 assertion failures -> 0, native exit 1 -> 0, native 16 assertion failures -> 0
+// (scored with `LOFT_POISON=1` armed.)
+
+struct Tree { key: integer, left: Tree?, right: Tree? }
+struct Holder { t: Tree, n: integer }
+struct In { n: integer, w: vector<integer> }
+struct Sc { n: integer, m: integer }
+struct Two { a: In, b: In }
+struct TwoSc { a: Sc, b: Sc }
+struct Node { v: integer, next: Node? }
+
+fn show(t: Tree?) -> text { if t == null { "." } else { "({show(t.left)}{t.key}{show(t.right)})" } }
+
+fn mk() -> Tree {
+  Tree { key: 4, left: Tree { key: 2, left: Tree { key: 1 }, right: Tree { key: 3 } },
+         right: Tree { key: 6, left: Tree { key: 5 }, right: Tree { key: 7 } } }
+}
+
+fn chain(n: Node?) -> text { if n == null { "." } else { "{n.v},{chain(n.next)}" } }
+
+fn test_children_exchanged_in_a_local() {
+  a = mk();
+  a = Tree { key: a.key, left: a.right, right: a.left };
+  assert_eq(show(a), "(((.5.)6(.7.))4((.1.)2(.3.)))", "both children kept, exchanged");
+}
+
+fn test_a_grandchild_read_after_its_slot_is_written() {
+  a = mk();
+  a = Tree { key: a.key, left: a.right, right: a.left.left };
+  assert_eq(show(a), "(((.5.)6(.7.))4(.1.))", "the old left's left, not the new left's");
+}
+
+fn test_children_exchanged_in_a_field() {
+  o = Holder { t: mk(), n: 0 };
+  o.t = Tree { key: o.t.key, left: o.t.right, right: o.t.left };
+  assert_eq(show(o.t), "(((.5.)6(.7.))4((.1.)2(.3.)))", "a field as target");
+}
+
+fn test_children_exchanged_in_a_vector_element() {
+  v = [mk()];
+  v[0] = Tree { key: v[0].key, left: v[0].right, right: v[0].left };
+  assert_eq(show(v[0]), "(((.5.)6(.7.))4((.1.)2(.3.)))", "an element as target");
+}
+
+fn test_struct_fields_stored_in_the_record_exchanged() {
+  o = Two { a: In { n: 1, w: [1] }, b: In { n: 2, w: [2, 2] } };
+  o = Two { a: o.b, b: o.a };
+  assert_eq("{o.a.n} {len(o.a.w)} {o.b.n} {len(o.b.w)}", "2 2 1 1", "with a vector inside");
+  s = TwoSc { a: Sc { n: 1, m: 2 }, b: Sc { n: 3, m: 4 } };
+  s = TwoSc { a: s.b, b: s.a };
+  assert_eq("{s.a.n} {s.a.m} {s.b.n} {s.b.m}", "3 4 1 2", "scalars only");
+}
+
+fn test_a_rebuild_that_changes_nothing() {
+  o = Two { a: In { n: 1, w: [1] }, b: In { n: 2, w: [2, 2] } };
+  o = Two { a: o.a, b: o.b };
+  assert_eq("{o.a.n} {len(o.a.w)} {o.b.n} {len(o.b.w)}", "1 1 2 2", "each field into its own slot");
+}
+
+fn test_one_field_read_the_other_new() {
+  o = Two { a: In { n: 1, w: [1] }, b: In { n: 2, w: [2, 2] } };
+  o = Two { a: o.b, b: In { n: 9, w: [] } };
+  assert_eq("{o.a.n} {len(o.a.w)} {o.b.n} {len(o.b.w)}", "2 2 9 0", "a is the old b");
+}
+
+fn test_an_exchange_repeated_in_a_loop() {
+  a = mk();
+  for i in 0..5 { a = Tree { key: a.key + i, left: a.right, right: a.left }; }
+  assert_eq(show(a), "(((.5.)6(.7.))14((.1.)2(.3.)))", "five exchanges, 4 + 0+1+2+3+4");
+}
+
+fn test_controls_that_were_right() {
+  a = mk();
+  a = Tree { key: a.key, left: a.left, right: a.left };
+  assert_eq(show(a), "(((.1.)2(.3.))4((.1.)2(.3.)))", "one child into both slots");
+  b = mk();
+  c = Tree { key: b.key, left: b.right, right: b.left };
+  assert_eq("{show(c)} {show(b)}", "(((.5.)6(.7.))4((.1.)2(.3.))) (((.1.)2(.3.))4((.5.)6(.7.)))",
+    "a new name leaves the record it reads");
+  d = mk();
+  d = Tree { key: d.left.key ?? 0, left: d.left.left,
+             right: Tree { key: d.key, left: d.left.right, right: d.right } };
+  assert_eq(show(d), "((.1.)2((.3.)4((.5.)6(.7.))))", "a rotation to the right");
+}
+
+fn test_the_place_read_whole_moves_into_the_new_record() {
+  h = Node { v: 0 };
+  for i in 1..4 { h.next = Node { v: i, next: h.next }; }
+  assert_eq(chain(h), "0,3,2,1,.", "each push keeps the chain behind it");
+}
