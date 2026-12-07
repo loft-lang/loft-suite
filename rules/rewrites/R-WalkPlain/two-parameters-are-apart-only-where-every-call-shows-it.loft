@@ -1,0 +1,104 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-R-WalkPlain`, `@FR-I-Position`, `@FR-F-ParamHeap` — TWO PARAMETERS ARE APART ONLY WHERE
+// EVERY CALL SHOWS IT (@PLN241 P1a, claims C1 and C2).
+//
+// Each `walk_*` loops over its first parameter, and at 2 a callee removes the first element of
+// the second parameter's `items`.  By type the two may be one vector.
+//
+// - `walk_apart` is called twice, each time with two locals that share no store: the rule
+//   clears the walk and it keeps its plain step, which answers alike.
+// - `walk_up` is reached through `up`, which hands its own parameters on; `up`'s one call hands
+//   it two locals (C2): cleared too.
+// - `walk_mixed` has one call that is apart and one that hands one vector twice: one call that
+//   does not show the two apart keeps the walk followed for every call.
+// - `walk_shared_up` is reached through `shared_up`, whose caller hands one vector twice, and
+//   `walk_deep` through `deep_mid` from `deep_top`, which hands a link to its own parameter's
+//   field beside that parameter: in both no call of the walk itself shows the sharing.
+//
+// A followed walk stands on 2 when 1 is removed and goes on with 3; one that stepped plainly
+// where the two are one vector would answer `1 2 4 `.
+//
+// @falsified-by: tests/falsified/two-parameters-are-apart-only-where-every-call-shows-it.patch — interpret exit 1 -> 0, interpret 3 assertion failures -> 0, native exit 1 -> 0, native 6 assertion failures -> 0
+// CHANNEL: interpret and native asserts (`loft --tests`).
+// WITNESS: `test_one_call_that_shares_keeps_the_walk_followed`,
+//   `test_a_caller_handed_one_vector_twice` and `test_a_caller_hands_on_one_place` answer
+//   `1 2 4 ` for `1 2 3 4 ` on a build whose `param_pairs_shared_at_calls` shows every pair apart.
+// HOLDS: every walk sees all four elements; the removal lands in the second argument.
+
+struct Bag { items: vector<integer> }
+fn drop_first(c: Bag) { c.items.remove(0); }
+
+fn walk_apart(walked: vector<integer>, c: Bag) -> text {
+  out = "";
+  for n in walked { if n == 2 { drop_first(c); } out += "{n} "; }
+  out
+}
+
+fn test_every_call_hands_two_stores_that_are_apart() {
+  b = Bag { items: [7, 8, 9] };
+  v = [1, 2, 3, 4];
+  assert_eq(walk_apart(v, b), "1 2 3 4 ", "first call");
+  assert_eq("{b.items}", "[8,9]", "first call removed 7");
+  w = [5, 6, 2, 7];
+  assert_eq(walk_apart(w, b), "5 6 2 7 ", "second call");
+  assert_eq("{b.items}", "[9]", "second call removed 8");
+}
+
+fn walk_up(walked: vector<integer>, c: Bag) -> text {
+  out = "";
+  for n in walked { if n == 2 { drop_first(c); } out += "{n} "; }
+  out
+}
+fn up(walked: vector<integer>, c: Bag) -> text { walk_up(walked, c) }
+
+fn test_the_callers_own_parameters_are_apart_a_call_up() {
+  b = Bag { items: [7, 8, 9] };
+  v = [1, 2, 3, 4];
+  assert_eq(up(v, b), "1 2 3 4 ", "through a caller that hands its parameters on");
+  assert_eq("{b.items}", "[8,9]", "the callee removed 7");
+}
+
+fn walk_mixed(walked: vector<integer>, c: Bag) -> text {
+  out = "";
+  for n in walked { if n == 2 { drop_first(c); } out += "{n} "; }
+  out
+}
+
+fn test_one_call_that_shares_keeps_the_walk_followed() {
+  b = Bag { items: [7, 8, 9] };
+  v = [1, 2, 3, 4];
+  assert_eq(walk_mixed(v, b), "1 2 3 4 ", "the call that is apart");
+  assert_eq("{b.items}", "[8,9]", "it removed 7");
+  x = Bag { items: [1, 2, 3, 4] };
+  assert_eq(walk_mixed(x.items, x), "1 2 3 4 ", "the call that hands one vector twice");
+  assert_eq("{x.items}", "[2,3,4]", "it removed 1 from the walked vector");
+}
+
+fn walk_shared_up(walked: vector<integer>, c: Bag) -> text {
+  out = "";
+  for n in walked { if n == 2 { drop_first(c); } out += "{n} "; }
+  out
+}
+fn shared_up(walked: vector<integer>, c: Bag) -> text { walk_shared_up(walked, c) }
+
+fn test_a_caller_handed_one_vector_twice() {
+  x = Bag { items: [1, 2, 3, 4] };
+  assert_eq(shared_up(x.items, x), "1 2 3 4 ", "one vector twice, a call up");
+  assert_eq("{x.items}", "[2,3,4]", "the walked vector lost 1");
+}
+
+fn walk_deep(walked: vector<integer>, c: Bag) -> text {
+  out = "";
+  for n in walked { if n == 2 { drop_first(c); } out += "{n} "; }
+  out
+}
+fn deep_mid(v: vector<integer>, c: Bag) -> text { walk_deep(v, c) }
+fn deep_top(c: Bag) -> text { w = &c.items; deep_mid(w, c) }
+
+fn test_a_caller_hands_on_one_place() {
+  c = Bag { items: [1, 2, 3, 4] };
+  assert_eq(deep_top(c), "1 2 3 4 ", "a link to the parameter's field, two calls up");
+  assert_eq(len(c.items), 3, "the field lost one");
+}
