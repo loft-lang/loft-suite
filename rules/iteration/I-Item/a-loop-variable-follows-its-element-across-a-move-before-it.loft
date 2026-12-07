@@ -5,6 +5,9 @@
 //
 // @falsified-by: tests/falsified/a-loop-variable-follows-its-element-across-a-move-before-it.patch — interpret exit 1 -> 0, interpret 6 assertion failures -> 0, native exit 1 -> 0, native 12 assertion failures -> 0
 //
+// @falsified-by: tests/falsified/a-loop-variable-over-linked-records-follows-its-element.patch — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 2 assertion failures -> 0
+// (scored with `LOFT_POISON=1` armed.)
+//
 // An insert or a removal of the walked vector written in the body does not disturb the loop
 // variable: beside the move it is read again at `e#index`, so a write through it after the
 // move lands in its element.  A removal of its own element leaves it a copy of that element:
@@ -13,7 +16,8 @@
 //
 // Axes: the move (a removal, an insert, a removal by a negative index), its position against
 // the element (before, the element itself), the walked place (a local, a field), the element's
-// fields (a text, a vector), a write before and after the move.  Where a move can run after a
+// fields (a text, a vector), the element type (in line, or linked — held by a keyed collection),
+// a write before and after the move.  Where a move can run after a
 // removal in one step the loop variable keeps `(I-Item)`'s copy; that boundary is not pinned
 // here, since bringing such a write home is no regression.
 
@@ -111,4 +115,35 @@ fn test_the_kept_copy_holds_its_vector() {
   for e in v { if r != "" { r += " "; } r += "{e.n}:{e.xs}"; }
   assert_eq(kept, "20 [2]", "the copy holds the element's vector");
   assert_eq(r, "1:[1] 3:[3]", "the vector keeps the others");
+}
+
+// A LINKED record: `LkReg` files `Lk` in an index, so a vector stores it by pointer and the
+// walk's cursor reads it with `OpVectorRefNullable`.  Declared anywhere in the program, it
+// changes nothing here.
+struct Lk { n: integer, t: text }
+struct LkReg { by: index<Lk[t]> }
+
+fn lks() -> vector<Lk> {
+  [Lk { n: 1, t: "one" }, Lk { n: 2, t: "two" }, Lk { n: 3, t: "three" }, Lk { n: 4, t: "four" }]
+}
+
+fn lk_names(v: vector<Lk>) -> text {
+  r = "";
+  for e in v { if r != "" { r += " "; } r += "{e.t}:{e.n}"; }
+  r
+}
+
+fn test_a_linked_record_element() {
+  v = lks();
+  for e in v { if e.n == 3 { v.remove(0); } e.n += 10; }
+  assert_eq(lk_names(v), "two:12 three:13 four:14", "a removal before the element");
+  w = lks();
+  kept = "";
+  for e in rev(w) {
+    if e.n == 2 { e.n += 5; w.remove(e#index); e.n += 100; kept = "{e.t}:{e.n}"; } else { e.n += 10; }
+  }
+  assert_eq("{kept} | {lk_names(w)}", "two:107 | one:11 three:13 four:14", "its own element, walked in reverse");
+  x = lks();
+  for e in x { if e.n == 2 { x.insert(0, Lk { n: 9, t: "nine" }); } e.n += 10; }
+  assert_eq(lk_names(x), "nine:9 one:11 two:12 three:13 four:14", "an insert before the element");
 }
