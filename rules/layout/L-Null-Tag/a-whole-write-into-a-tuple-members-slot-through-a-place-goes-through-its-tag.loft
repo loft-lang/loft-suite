@@ -1,0 +1,124 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-L-Null-Tag`, `@FR-T-Record` — A WHOLE WRITE INTO A TUPLE MEMBER'S SLOT THROUGH A PLACE
+// GOES THROUGH ITS TAG.
+//
+// @falsified-by: tests/falsified/a-whole-write-into-a-tuple-members-slot-through-a-place-goes-through-its-tag.patch — interpret exit 1 -> 0, interpret 11 assertion failures -> 0, native exit 1 -> 0, native 22 assertion failures -> 0
+//
+// A tuple member `S?` stored in line is the tagged `__nullable<S>`, and `(L-Null-Tag)` sends
+// every writer through the tag.  A member reached through a place — a field `h.t.0`, an
+// element `w[0].0`, a field of a field, a parameter's field — arrived at the write as its READ,
+// the payload picked by the tag, and the write went into that pick as a record copy: nothing
+// for a `null`, nothing into an absent slot.  `h.t.0 = null` left the member present and
+// `h.t.0 = P { … }` into an absent one left it absent, on both backends (@PLN236 P3-D27).
+// A tuple LOCAL's member was written through its tag and is the control.
+//
+// Axes: the place (a field, an element, a nested field, the second member, a parameter's
+// field), the value (`null`, a literal, a `P?` a call answers either way, another slot, a
+// variable), the slot before (present, absent), a loop that toggles it.  The sibling member
+// and the holder's other field are read after each write.
+
+struct P { n: integer, s: text }
+struct H { t: (P?, integer), m: integer }
+struct H2 { t: (integer, P?) }
+struct Outer { h: H }
+
+fn mkp(n: integer) -> P? { if n > 0 { P { n: n, s: "s{n}" } } else { null } }
+fn show(p: P?) -> text { if p == null { "-" } else { "{p.n}{p.s}" } }
+fn clr(h: H) { h.t.0 = null; }
+
+fn test_a_null_into_a_fields_present_member() {
+  h = H { t: (P { n: 5, s: "a" }, 1), m: 7 };
+  h.t.0 = null;
+  assert_eq("{show(h.t.0)} {h.t.1} {h.m}", "- 1 7", "the member is absent");
+}
+
+fn test_a_literal_into_a_fields_absent_member() {
+  h = H { t: (null, 1), m: 7 };
+  h.t.0 = P { n: 9, s: "b" };
+  assert_eq("{show(h.t.0)} {h.t.1} {h.m}", "9b 1 7", "the member is present");
+}
+
+fn test_a_literal_over_a_present_member() {
+  h = H { t: (P { n: 5, s: "a" }, 1), m: 7 };
+  h.t.0 = P { n: 9, s: "b" };
+  assert_eq("{show(h.t.0)} {h.t.1} {h.m}", "9b 1 7", "the member holds the new value");
+}
+
+fn test_a_call_answering_null() {
+  h = H { t: (P { n: 5, s: "a" }, 1), m: 7 };
+  h.t.0 = mkp(0);
+  assert_eq("{show(h.t.0)} {h.t.1}", "- 1", "the member is absent");
+}
+
+fn test_a_call_answering_a_record_into_an_absent_member() {
+  h = H { t: (null, 1), m: 7 };
+  h.t.0 = mkp(4);
+  assert_eq("{show(h.t.0)} {h.t.1}", "4s4 1", "the member is present");
+}
+
+fn test_another_slots_member_then_that_slot_emptied() {
+  g = H { t: (P { n: 3, s: "g" }, 2), m: 0 };
+  h = H { t: (null, 1), m: 7 };
+  h.t.0 = g.t.0;
+  g.t.0 = null;
+  assert_eq("{show(h.t.0)} {show(g.t.0)}", "3g -", "the member took its own copy");
+}
+
+fn test_a_variable_then_the_variable_emptied() {
+  p: P? = P { n: 6, s: "v" };
+  h = H { t: (null, 1), m: 7 };
+  h.t.0 = p;
+  p = null;
+  assert_eq("{show(h.t.0)} {show(p)}", "6v -", "the member took its own copy");
+}
+
+fn test_an_elements_member() {
+  w: vector<(P?, integer)> = [(P { n: 3, s: "x" }, 1), (P { n: 4, s: "y" }, 2)];
+  w[0].0 = null;
+  assert_eq("{show(w[0].0)} {show(w[1].0)} {w[0].1}", "- 4y 1", "the element's member is absent");
+  v: vector<(P?, integer)> = [(null, 1)];
+  v[0].0 = P { n: 8, s: "z" };
+  assert_eq("{show(v[0].0)} {v[0].1}", "8z 1", "the element's member is present");
+}
+
+fn test_a_field_of_a_field() {
+  o = Outer { h: H { t: (P { n: 5, s: "a" }, 1), m: 7 } };
+  o.h.t.0 = null;
+  a = show(o.h.t.0);
+  o.h.t.0 = P { n: 2, s: "c" };
+  assert_eq("{a} {show(o.h.t.0)} {o.h.t.1}", "- 2c 1", "both writes land");
+}
+
+fn test_the_second_member() {
+  h = H2 { t: (1, P { n: 5, s: "a" }) };
+  h.t.1 = null;
+  a = show(h.t.1);
+  h.t.1 = P { n: 3, s: "d" };
+  assert_eq("{a} {show(h.t.1)} {h.t.0}", "- 3d 1", "both writes land");
+}
+
+fn test_a_parameters_field() {
+  h = H { t: (P { n: 5, s: "a" }, 1), m: 7 };
+  clr(h);
+  assert_eq("{show(h.t.0)} {h.t.1}", "- 1", "the callee's null lands");
+}
+
+fn test_a_loop_that_toggles_the_member() {
+  h = H { t: (null, 1), m: 7 };
+  r = "";
+  for i in 0..4 {
+    if i % 2 == 0 { h.t.0 = P { n: i, s: "l" }; } else { h.t.0 = null; }
+    r += show(h.t.0);
+  }
+  assert_eq(r, "0l-2l-", "every write lands");
+}
+
+fn test_a_tuple_local_control() {
+  t: (P?, integer) = (P { n: 5, s: "a" }, 1);
+  t.0 = null;
+  a = show(t.0);
+  t.0 = P { n: 2, s: "e" };
+  assert_eq("{a} {show(t.0)} {t.1}", "- 2e 1", "the local's member is written through its tag");
+}

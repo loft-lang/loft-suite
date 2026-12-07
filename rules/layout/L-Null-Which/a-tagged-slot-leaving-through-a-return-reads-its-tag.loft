@@ -1,0 +1,93 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-L-Null-Which`, `@FR-N-Store` — A TAGGED SLOT LEAVING THROUGH A RETURN READS ITS TAG.
+//
+// An inline `T?` field (T off every size cycle), a `vector<T?>` element and a struct-enum `E?`
+// field hold absence as a tag.  A return is not a slot, so the value is read through the tag
+// there, as a local's bind reads it: an empty slot returned as `-> T` or `-> &T` is null, with
+// `(N-Store)`'s warning that it becomes null.  The return took the payload unconditionally
+// instead — an empty slot came back as a record of zeroes and nothing was said, on both
+// backends.  An `if` or `else if` of a slot arm and a built record joins as a value: the built
+// arm is a record of its own, not a slot record of the function — returned, the record's tag
+// byte was read as its first field (`2`).  A `-> &T?` place return still hands back the slot
+// (a fill lands), and a `-> T?` value return was already right.
+//
+// @falsified-by: tests/falsified/a-tagged-slot-leaving-through-a-return-reads-its-tag.patch — interpret exit 1 -> 0, native exit 1 -> 0
+// @falsified-by: tests/falsified/a-join-beside-a-tagged-slot-builds-a-value.patch — interpret exit 1 -> 0, native exit 1 -> 0
+// CHANNEL: the asserts, no warning but the claimed ones (`LOFT_DENY_WARNINGS`), and the strict
+// store checks — the built arm returned as a view into a record the function freed reads its
+// `7` from freed memory.
+// @ARMED: LOFT_DENY_WARNINGS=1 LOFT_STRICT_STORES=1
+// @EXPECT_WARNING: a nullable `T?` is stored into the return value of the non-null type `T`
+// @EXPECT_WARNING: a nullable `E?` is stored into the return value of the non-null type `E`
+
+struct T { v: integer }
+struct U { u: T? }
+struct W { w: U }
+struct V { e: vector<T?> }
+enum E { A { a: integer }, B { b: text } }
+struct X { e: E? }
+
+fn slot_place(s: U) -> &T { s.u }
+fn slot_value(s: U) -> T { s.u }
+fn slot_return(s: U) -> T { return s.u; }
+fn slot_chain(s: W) -> &T { s.w.u }
+fn elem_place(s: V, i: integer) -> &T { s.e[i] }
+fn enum_place(s: X) -> &E { s.e }
+fn slot_or_built(s: U, k: boolean) -> T { if k { s.u } else { T { v: 7 } } }
+fn slot_chain_built(s: U, k: integer) -> T? { if k == 0 { s.u } else if k == 1 { T { v: 7 } } else { T { v: 8 } } }
+fn slot_match_built(s: U, k: integer) -> T? { match k { 0 => s.u, _ => T { v: 7 } } }
+fn slot_opt_place(s: U) -> &T? { s.u }
+fn slot_opt_value(s: U) -> T? { s.u }
+fn two_slots(a: U, b: U, k: boolean) -> T? { if k { a.u } else { b.u } }
+
+fn test_an_empty_slot_returned_as_a_place_is_null() {
+  s = U { };
+  assert(slot_place(s) == null, "-> &T");
+  w = W { w: U { } };
+  assert(slot_chain(w) == null, "-> &T through a field chain");
+}
+
+fn test_an_empty_slot_returned_as_a_value_is_null() {
+  s = U { };
+  assert(slot_value(s) == null, "a tail");
+  assert(slot_return(s) == null, "an explicit return");
+}
+
+fn test_a_filled_slot_returned_as_a_place_is_written_through() {
+  s = U { u: T { v: 1 } };
+  slot_place(s).v = 9;
+  assert((s.u.v ?? -1) == 9, "the write lands in the slot");
+}
+
+fn test_an_empty_element_and_a_filled_one() {
+  s = V { e: [null, T { v: 2 }] };
+  assert(elem_place(s, 0) == null, "the empty element");
+  assert(elem_place(s, 1).v == 2, "the filled element");
+}
+
+fn test_an_empty_struct_enum_slot_is_null() {
+  s = X { };
+  assert(enum_place(s) == null, "-> &E");
+}
+
+fn test_a_join_of_a_slot_and_a_built_record() {
+  s = U { };
+  assert(slot_or_built(s, true) == null, "the slot arm");
+  assert(slot_or_built(s, false).v == 7, "the built arm is its record, not a tag byte");
+  assert(slot_chain_built(s, 0) == null, "an else-if chain: the slot arm");
+  assert((slot_chain_built(s, 1).v ?? -1) == 7 && (slot_chain_built(s, 2).v ?? -1) == 8, "and its built arms");
+  assert(slot_match_built(s, 0) == null && (slot_match_built(s, 1).v ?? -1) == 7, "a match");
+}
+
+fn test_the_slot_spellings_that_were_right() {
+  s = U { };
+  assert(slot_opt_place(s) == null, "-> &T? reads the empty slot");
+  slot_opt_place(s) = T { v: 4 };
+  assert((s.u.v ?? -1) == 4, "and a fill through it lands");
+  e = U { };
+  assert(slot_opt_value(e) == null, "-> T?");
+  b = U { u: T { v: 4 } };
+  assert(two_slots(e, b, true) == null && (two_slots(e, b, false).v ?? -1) == 4, "two slot arms");
+}
