@@ -1,0 +1,101 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-B-Disturb`, `@FR-B-Ref-Repoint` — A FIELD WRITE THROUGH A STEPPED LINK ENDS NOTHING AT OR
+// ABOVE IT.
+//
+// @falsified-by: tests/falsified/a-field-write-through-a-stepped-link-ends-nothing-at-or-above-it.patch — interpret exit 1 -> 0, native exit 1 -> 0
+// (scored with `LOFT_POISON=1` armed.)
+//
+// A write into a field of a record (`lk.left = leaf(k)`) releases what the field held, so it
+// ends the links BELOW that field and no other.  The link the write goes through names the
+// record that holds the field, one level up.  A step `lk = &lk.left` names a place inside what
+// `lk` named before; it was resolved as a place inside `lk` itself, so the next field write
+// through `lk` ended `lk`, and the insert into a tree was refused.  A link to a whole variable
+// (`lk = &t`) names the variable, at its own depth; read as the deepest view, it was ended by
+// the first field write through it.  A link below the written field is still refused.
+//
+// Axes it MOVES: what the link starts at (an owned local, a by-value parameter, a `&`
+//   parameter), the walk (one step, a loop with one child, a loop choosing between two
+//   children), a write before any step.
+// Values by hand: the tree starts as 5 with a left 3; inserting 3, 8 and 4 into a lone 5 sums
+// to 20.
+
+struct T { k: integer, left: T?, right: T? }
+
+fn leaf(k: integer) -> T { T { k: k } }
+fn total(t: T?) -> integer { if t == null { return 0; } t.k + total(t.left) + total(t.right) }
+
+fn insert_by_value(t: T, k: integer) {
+  lk = &t;
+  while true {
+    if k < lk.k {
+      if lk.left == null { lk.left = leaf(k); return; }
+      lk = &lk.left;
+    } else {
+      if lk.right == null { lk.right = leaf(k); return; }
+      lk = &lk.right;
+    }
+  }
+}
+
+fn insert_by_link(t: &T, k: integer) {
+  lk = &t;
+  while true {
+    if k < lk.k {
+      if lk.left == null { lk.left = leaf(k); return; }
+      lk = &lk.left;
+    } else {
+      if lk.right == null { lk.right = leaf(k); return; }
+      lk = &lk.right;
+    }
+  }
+}
+
+fn append_leftmost(t: &T) { lk = &t; while lk.left != null { lk = &lk.left; } lk.left = leaf(1); }
+fn step_and_write(t: T) { lk = &t; lk = &lk.left; lk.left = leaf(1); }
+
+fn test_an_owned_local_inserted_into_one_step_down() {
+  t = T { k: 5, left: leaf(3) };
+  lk = &t;
+  lk = &lk.left;
+  lk.left = leaf(1);
+  assert_eq(total(t), 9, "5 + 3 + 1");
+}
+
+fn test_an_owned_local_inserted_into_in_a_loop() {
+  t = T { k: 5 };
+  for k in [3, 8, 4] {
+    lk = &t;
+    while true {
+      if k < lk.k {
+        if lk.left == null { lk.left = leaf(k); break; }
+        lk = &lk.left;
+      } else {
+        if lk.right == null { lk.right = leaf(k); break; }
+        lk = &lk.right;
+      }
+    }
+  }
+  assert_eq(total(t), 20, "5 + 3 + 8 + 4");
+}
+
+fn test_a_by_value_parameter_inserted_into() {
+  t = T { k: 5 };
+  insert_by_value(t, 3);
+  insert_by_value(t, 8);
+  insert_by_value(t, 4);
+  assert_eq(total(t), 20, "5 + 3 + 8 + 4");
+  step_and_write(t);
+  assert_eq(total(t), 21, "the 3 gains a left 1");
+}
+
+fn test_a_link_parameter_inserted_into() {
+  t = T { k: 5 };
+  insert_by_link(t, 3);
+  insert_by_link(t, 8);
+  insert_by_link(t, 4);
+  assert_eq(total(t), 20, "5 + 3 + 8 + 4");
+  append_leftmost(t);
+  assert_eq(total(t), 21, "the 3 gains a left 1");
+}
