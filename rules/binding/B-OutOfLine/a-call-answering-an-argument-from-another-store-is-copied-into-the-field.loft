@@ -1,0 +1,116 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-B-OutOfLine` — `h.f = g(a)` where `g` may answer its argument copies the answer into the
+// host's store and releases nothing the caller owns, wherever the argument lives: a local, a
+// child moved out of the host, a parameter, an element of another container, a field of
+// another record, a call's temporary, one of two arguments, a local of a loop pass.  Only an
+// argument inside the host's own store (`t.left = g(t.left)`) is handed back without a copy.
+//
+// Values by hand: every tree starts as t = N{1}, its children absent.
+//   m = t.left (N{2}); t.left = null; t.left = same(m)   -> t.left 2
+//   the same with `mixed` (answers its argument for key <= 5) -> 2
+//   m = t.left; t.left = null; t.right = same(m)          -> t.right 2
+//   t.left = same(m), m = N{2} a local                    -> t.left 2, m 2
+//   put(t, p): t.left = same(p) in a callee, p = N{5}     -> t.left 5, p 5
+//   t.left = same(v[1]), v = [N{7}, N{8}]                 -> t.left 8, v[1] 8
+//   t.left = same(u.left), u.left = N{4}                  -> t.left 4, u.left 4
+//   t.left = same(fresh(null)), fresh answers N{0 + 10}   -> t.left 10
+//   t.left = pick(t.right, u): t.right absent, so u = N{3} -> t.left 3, u 3
+//   for k in 0..3 { m = N{k}; t.left = same(m) }          -> t.left 2
+//   t.left = N{2}; t.left = same(t.left) (the host's own)  -> t.left 2
+//
+// @catches: LOFT_NO_WRITE_BACK_FOREIGN_ARG — the switch takes the borrowed write-back for every argument, whose release frees an argument outside the host under its owner: what this program checks.
+// @falsified-at: c8527ba0e5 — interpret exit 1 -> 0, native exit 1 -> 0: every case but the
+//   host's own frees the argument's store under its owner (a store freed twice, or read after
+//   its free).
+// CHANNEL: the asserts, and the run's store checks (a double free or a use after free halts).
+// HOLDS: every assert on both backends, with strict stores, poison and both leak checks.
+
+struct N { key: integer, left: N?, right: N? }
+
+fn same(t: N?) -> N? { t }
+fn mixed(t: N?) -> N? { if (t.key ?? 0) > 5 { return N { key: 99 }; } t }
+fn fresh(t: N?) -> N? { N { key: (t.key ?? 0) + 10 } }
+fn pick(a: N?, b: N?) -> N? { if (a.key ?? 0) > 100 { return a; } b }
+fn put(t: N, p: N) { t.left = same(p); }
+
+fn test_a_child_moved_out_and_stored_back() {
+  t = N { key: 1, left: N { key: 2 } };
+  m = t.left;
+  t.left = null;
+  t.left = same(m);
+  assert(t.left.key == 2, "the child is back: {t.left.key}");
+}
+
+fn test_a_callee_answering_its_argument_on_one_path() {
+  t = N { key: 1, left: N { key: 2 } };
+  m = t.left;
+  t.left = null;
+  t.left = mixed(m);
+  assert(t.left.key == 2, "mixed answers its argument: {t.left.key}");
+}
+
+fn test_a_child_moved_to_the_other_field() {
+  t = N { key: 1, left: N { key: 2 } };
+  m = t.left;
+  t.left = null;
+  t.right = same(m);
+  assert(t.right.key == 2, "the child moved right: {t.right.key}");
+}
+
+fn test_a_local() {
+  m = N { key: 2 };
+  t = N { key: 1 };
+  t.left = same(m);
+  assert(t.left.key == 2 && m.key == 2, "both read 2: {t.left.key} {m.key}");
+}
+
+fn test_a_parameter() {
+  t = N { key: 1 };
+  p = N { key: 5 };
+  put(t, p);
+  assert(t.left.key == 5 && p.key == 5, "both read 5: {t.left.key} {p.key}");
+}
+
+fn test_an_element_of_another_vector() {
+  t = N { key: 1 };
+  v = [N { key: 7 }, N { key: 8 }];
+  t.left = same(v[1]);
+  assert(t.left.key == 8 && v[1].key == 8, "both read 8: {t.left.key} {v[1].key}");
+}
+
+fn test_a_field_of_another_record() {
+  t = N { key: 1 };
+  u = N { key: 3, left: N { key: 4 } };
+  t.left = same(u.left);
+  assert(t.left.key == 4 && u.left.key == 4, "both read 4: {t.left.key} {u.left.key}");
+}
+
+fn test_a_calls_temporary() {
+  t = N { key: 1 };
+  t.left = same(fresh(null));
+  assert(t.left.key == 10, "the temporary's record: {t.left.key}");
+}
+
+fn test_one_of_two_arguments() {
+  t = N { key: 1 };
+  u = N { key: 3 };
+  t.left = pick(t.right, u);
+  assert(t.left.key == 3 && u.key == 3, "both read 3: {t.left.key} {u.key}");
+}
+
+fn test_a_local_of_each_loop_pass() {
+  t = N { key: 1 };
+  for k in 0..3 {
+    m = N { key: k };
+    t.left = same(m);
+  }
+  assert(t.left.key == 2, "the last pass: {t.left.key}");
+}
+
+fn test_the_hosts_own_child() {
+  t = N { key: 1, left: N { key: 2 } };
+  t.left = same(t.left);
+  assert(t.left.key == 2, "handed back: {t.left.key}");
+}
