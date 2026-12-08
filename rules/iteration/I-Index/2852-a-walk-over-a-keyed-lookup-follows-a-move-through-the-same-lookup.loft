@@ -1,0 +1,101 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-I-Index`, `@FR-I-Position`, `@FR-R-WalkPlain` — A WALK OVER A VECTOR REACHED THROUGH A
+// KEYED LOOKUP FOLLOWS A MOVE MADE THROUGH THE SAME LOOKUP (loft#2852).
+//
+// `for e in db.bags["a"]!.items { … db.bags["a"]!.items.remove(0) … }` names one vector twice:
+// a key field cannot be written, so the lookup finds the same record each time.  The walk
+// follows the move as it follows one written through a plain name: `x#index` is x's position
+// after it, and the walk gives every element once.  The walk read `x#index` stale after the
+// move, which it did not see as a move of its own vector.
+//
+// Axes: the move (a removal and an insert before x, `x#remove`, `clear`); forward or `rev`;
+// the key (a text constant, an integer constant, an unchanged variable, a variable the body
+// rebinds); the keyed collection (`hash`, `index`); a lookup at another key; the record
+// removed from the keyed collection, which isolates the walk onto a copy (`@FR-I-Replace`).
+//
+// Expected, hand-computed: each walk is over `bags["a"]` = [1, 2, 3, 4] beside `bags["b"]` =
+// [5, 6, 7] unless it says otherwise; each message prints what the walk gave, as
+// `e@e#index`.
+//
+// @falsified-at: dc17c73ce8 — interpret exit 1 -> 0, interpret 7 assertion failures -> 0, native exit 1 -> 0, native 14 assertion failures -> 0
+// CHANNEL: the asserts, on `--interpret` and `--native`.
+// ARMED: no instrument.
+// WITNESS: each message prints the walk.
+// HOLDS: every walk on both backends; only the walk whose key the body rebinds is on the
+//   run-time table (`LOFT_WALK_LOUD`).
+
+struct Named { name: text, items: vector<integer> }
+struct Db { bags: hash<Named[name]> }
+struct INamed { name: text, items: vector<integer> }
+struct IDb { bags: index<INamed[name]> }
+struct SNamed { name: text, items: vector<integer> }
+struct SDb { bags: sorted<SNamed[name]> }
+struct KNamed { nr: integer, items: vector<integer> }
+struct KDb { bags: hash<KNamed[nr]> }
+
+fn mk() -> Db {
+  Db { bags: [Named { name: "a", items: [1, 2, 3, 4] }, Named { name: "b", items: [5, 6, 7] }] }
+}
+fn show(v: vector<integer>) -> text {
+  r = "";
+  for n in v { if r != "" { r += ","; } r += "{n}"; }
+  r
+}
+
+fn test_removal_before() {
+  db = mk(); s = "";
+  for e in db.bags["a"]!.items { if e == 2 { db.bags["a"]!.items.remove(0); } s += "{e}@{e#index} "; }
+  assert(s == "1@0 2@0 3@1 4@2 " && show(db.bags["a"]!.items) == "2,3,4", "removal: {s}");
+}
+fn test_insert_before() {
+  db = mk(); s = "";
+  for e in db.bags["a"]!.items { if e == 2 { db.bags["a"]!.items.insert(0, 9); } s += "{e}@{e#index} "; }
+  assert(s == "1@0 2@2 3@3 4@4 " && show(db.bags["a"]!.items) == "9,1,2,3,4", "insert: {s}");
+}
+fn test_rev_removal_before() {
+  db = mk(); s = "";
+  for e in rev(db.bags["a"]!.items) { if e == 3 { db.bags["a"]!.items.remove(0); } s += "{e}@{e#index} "; }
+  assert(s == "4@3 3@1 2@0 " && show(db.bags["a"]!.items) == "2,3,4", "rev: {s}");
+}
+fn test_own_removal() {
+  db = mk(); s = "";
+  for e in db.bags["a"]!.items { if e == 2 { e#remove; } s += "{e}@{e#index} "; }
+  assert(s == "1@0 2@1 3@1 4@2 " && show(db.bags["a"]!.items) == "1,3,4", "own: {s}");
+}
+fn test_clear() {
+  db = mk(); s = "";
+  for e in db.bags["a"]!.items { s += "{e} "; if e == 2 { db.bags["a"]!.items.clear(); db.bags["a"]!.items += [7]; } }
+  assert(s == "1 2 7 " && show(db.bags["a"]!.items) == "7", "clear: {s}");
+}
+fn test_another_key() {
+  db = mk(); s = "";
+  for e in db.bags["a"]!.items { if e == 2 { db.bags["b"]!.items.remove(0); } s += "{e}@{e#index} "; }
+  assert(s == "1@0 2@1 3@2 4@3 " && show(db.bags["b"]!.items) == "6,7", "another: {s}");
+}
+fn test_key_variable() {
+  db = mk(); s = ""; k = "a";
+  for e in db.bags[k]!.items { if e == 2 { db.bags[k]!.items.remove(0); } s += "{e}@{e#index} "; }
+  assert(s == "1@0 2@0 3@1 4@2 " && show(db.bags["a"]!.items) == "2,3,4", "key var: {s}");
+}
+fn test_key_rebound() {
+  db = mk(); s = ""; k = "a";
+  for e in db.bags[k]!.items { if e == 2 { k = "b"; db.bags[k]!.items.remove(0); } s += "{e}@{e#index} "; }
+  assert(s == "1@0 2@1 3@2 4@3 " && show(db.bags["b"]!.items) == "6,7", "rebound: {s}");
+}
+fn test_integer_key() {
+  db = KDb { bags: [KNamed { nr: 1, items: [1, 2, 3] }, KNamed { nr: 2, items: [4, 5] }] }; s = "";
+  for e in db.bags[1]!.items { if e == 2 { db.bags[1]!.items.remove(0); db.bags[2]!.items.remove(0); } s += "{e}@{e#index} "; }
+  assert(s == "1@0 2@0 3@1 " && show(db.bags[2]!.items) == "5", "integer key: {s}");
+}
+fn test_index_lookup() {
+  db = IDb { bags: [INamed { name: "a", items: [1, 2, 3, 4] }] }; s = "";
+  for e in db.bags["a"]!.items { if e == 2 { db.bags["a"]!.items.remove(0); } s += "{e}@{e#index} "; }
+  assert(s == "1@0 2@0 3@1 4@2 " && show(db.bags["a"]!.items) == "2,3,4", "index: {s}");
+}
+fn test_record_removed() {
+  db = mk(); s = "";
+  for e in db.bags["a"]!.items { s += "{e} "; if e == 2 { db.bags["a"] = null; } }
+  assert(s == "1 2 3 4 " && len(db.bags) == 1, "record removed: {s}");
+}
