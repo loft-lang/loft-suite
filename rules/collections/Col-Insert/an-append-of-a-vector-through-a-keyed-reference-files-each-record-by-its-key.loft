@@ -1,0 +1,78 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// AN APPEND OF A VECTOR THROUGH A KEYED REFERENCE FILES EACH RECORD BY ITS KEY (`@FR-Col-Insert`,
+// `(B-Ref-Alias)`).  A `&hash<E[k]>` parameter is the caller's collection, so `h += w` with
+// `w` a `vector<E>` does through it what it does to a local: each record of `w` is copied in
+// and placed by its key, a key held already taking its place, and the caller sees the result.
+// The copies are the collection's own: a later write to `w` does not reach them.
+//
+// Axes this file MOVES:  the kind (`hash`, `sorted`, `index`); the source (a named vector, a
+//   call, an empty vector, one that repeats a held key); a second append after it; the
+//   destination (a `&` parameter, a field through a `&` struct, a closure's capture, the local
+//   itself as the control).
+// Axes it HOLDS FIXED:   a text key; the element is a plain struct.
+// Values by hand: the destination holds `z:9`; the source holds `ax:2, bx:3`.
+//
+// @falsified-at: cc6ec36a5c — interpret exit 1 -> 0, native exit 1 -> 0
+// @falsified-by: tests/falsified/an-append-of-a-vector-through-a-keyed-reference-files-each-record-by-its-key.patch — interpret exit 1 -> 0, native exit 1 -> 0
+//   (scored with `LOFT_POISON=1` armed.)
+// CHANNEL: the asserts, under the suite's leak gate.
+// ARMED: `LOFT_LEAK_CHECK=1` (the suite arms it on every run).
+// WITNESS: each assert prints the length and one record found by its key.
+// HOLDS: every cell on both backends.
+
+struct E { k: text, v: integer }
+struct B { m: hash<E[k]>, n: integer }
+
+fn src() -> vector<E> { [E { k: "ax", v: 2 }, E { k: "bx", v: 3 }] }
+fn add_h(h: &hash<E[k]>, w: vector<E>) { h += w; }
+fn add_s(h: &sorted<E[k]>, w: vector<E>) { h += w; }
+fn add_i(h: &index<E[k]>, w: vector<E>) { h += w; }
+fn add_call(h: &hash<E[k]>) { h += src(); }
+fn add_twice(h: &hash<E[k]>, w: vector<E>) { h += w; h += [E { k: "y", v: 1 }]; }
+fn add_field(b: &B, w: vector<E>) { b.m += w; }
+
+fn test_through_a_reference() {
+  h: hash<E[k]> = [E { k: "z", v: 9 }];
+  add_h(h, src());
+  s: sorted<E[k]> = [E { k: "z", v: 9 }];
+  add_s(s, src());
+  first = "";
+  for e in s { first = e.k; break; }
+  i: index<E[k]> = [E { k: "z", v: 9 }];
+  add_i(i, src());
+  assert_eq("{len(h)} {h[\"bx\"]!.v} | {len(s)} {s[\"bx\"]!.v} {first} | {len(i)} {i[\"bx\"]!.v}",
+    "3 3 | 3 3 ax | 3 3", "kinds");
+}
+
+fn test_the_source() {
+  c: hash<E[k]> = [E { k: "z", v: 9 }];
+  add_call(c);
+  none: vector<E> = [];
+  e: hash<E[k]> = [E { k: "z", v: 9 }];
+  add_h(e, none);
+  k: hash<E[k]> = [E { k: "bx", v: 7 }];
+  add_h(k, [E { k: "bx", v: 7 }, E { k: "q", v: 1 }]);
+  t: hash<E[k]> = [E { k: "z", v: 9 }];
+  add_twice(t, src());
+  w = src();
+  o: hash<E[k]> = [E { k: "z", v: 9 }];
+  add_h(o, w);
+  w[0].v = 5;
+  assert_eq("{len(c)} {c[\"bx\"]!.v} | {len(e)} {e[\"z\"]!.v} | {len(k)} {k[\"bx\"]!.v} | {len(t)} {t[\"y\"]!.v} | {len(o)} {o[\"ax\"]!.v}",
+    "3 3 | 1 9 | 2 7 | 4 1 | 3 2", "sources");
+}
+
+fn test_other_destinations() {
+  b = B { m: [E { k: "z", v: 9 }], n: 0 };
+  add_field(b, src());
+  w = src();
+  h: hash<E[k]> = [E { k: "z", v: 9 }];
+  add = fn() { h += w; };
+  add();
+  l: hash<E[k]> = [E { k: "z", v: 9 }];
+  l += w;
+  assert_eq("{len(b.m)} {b.m[\"bx\"]!.v} | {len(h)} {h[\"bx\"]!.v} | {len(l)} {l[\"bx\"]!.v}",
+    "3 3 | 3 3 | 3 3", "destinations");
+}
