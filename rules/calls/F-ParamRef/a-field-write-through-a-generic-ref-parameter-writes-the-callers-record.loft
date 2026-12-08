@@ -1,0 +1,52 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A FIELD WRITE THROUGH A GENERIC `&` PARAMETER WRITES THE CALLER'S RECORD (`@FR-F-ParamRef`).
+// `fn setn<T>(b: &Bag<T>) { b.n = 5; }` writes the caller's `b`, so its `&` is needed: the write
+// is one statement of the body like any other, in every instance.  It used to be refused as
+// *"has & but is never modified"*: the template keeps a field write of its own `Bag<T>` deferred
+// until each instance lowers it, and the check that looks for the write did not read the
+// deferred form.
+//
+// Axes this file MOVES:  the field (a scalar, a vector by a local, by a literal, by `+=`, a
+//   vector of a field); the instance (integer, text).
+// Axes it HOLDS FIXED:   the parameter is a `&` to the generic struct, written directly.
+// Values by hand: each message names the cell.
+//
+// CHANNEL: the asserts, under the suite's leak gate.
+// ARMED: `LOFT_LEAK_CHECK=1` (the suite arms it on every run).
+// WITNESS: each assert prints the caller's record after the calls.
+// HOLDS: every cell on both backends.
+//
+// @falsified-by: tests/falsified/a-field-write-through-a-generic-ref-parameter-writes-the-callers-record.patch — interpret exit 1 -> 0, native exit 1 -> 0
+// (scored with `LOFT_POISON=1` armed.)
+
+struct Bag<T> { items: vector<T>, n: integer }
+struct Box<T> { bag: Bag<T>, k: integer }
+
+fn setn<T>(b: &Bag<T>) { b.n = 5; }
+fn setv<T>(b: &Bag<T>, w: vector<T>) { b.items = w; }
+fn fill<T>(b: &Bag<T>, x: T) { b.items = [x, x]; }
+fn more<T>(b: &Bag<T>, x: T) { b.items += [x]; b.n += 1; }
+fn into<T>(b: &Box<T>, x: T) { b.bag.items = [x]; }
+
+fn test_a_scalar_and_a_vector_by_a_local() {
+  b = Bag { items: [1], n: 0 };
+  setn(b);
+  setv(b, [1, 2, 3]);
+  t = Bag { items: ["a"], n: 0 };
+  setv(t, ["y", "z"]);
+  assert_eq("{b.n} {b.items} | {t.items}", "5 [1,2,3] | [\"y\",\"z\"]", "the caller's record");
+}
+
+fn test_a_literal_an_append_and_a_field_of_a_field() {
+  b = Bag { items: [1, 2, 3], n: 0 };
+  fill(b, 4);
+  assert_eq("{b.items}", "[4,4]", "a literal replaces");
+  more(b, 5);
+  more(b, 5);
+  assert_eq("{b.items} {b.n}", "[4,4,5,5] 2", "an append and a count");
+  x = Box { bag: Bag { items: ["a"], n: 0 }, k: 0 };
+  into(x, "z");
+  assert_eq("{x.bag.items}", "[\"z\"]", "a field of a field");
+}

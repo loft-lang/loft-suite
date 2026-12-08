@@ -1,0 +1,105 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A WHOLE WRITE TO A VECTOR FIELD OF A GENERIC STRUCT REPLACES IT (`@FR-E-Asgn`, `@FR-B-Copy`).
+// Inside a generic function, `q.items = value` on a field of the function's own `Bag<T>` empties
+// the field and refills it from the value, in every instance, as the concrete twin's write does.
+// A literal used to be built into the field and appended to what it held (`[1,2]` then `= [9]`
+// read `[1,2,9]`), and any other value — a local, a call, another field, a comprehension — was
+// dropped, the field keeping its old items.
+//
+// Axes this file MOVES:  the value (a literal, an empty literal, one that reads the field, a
+//   local, a call, a call reading the field, another record's field, a comprehension); the
+//   element (an integer, a text, a struct through `T`, a struct the template names); the place
+//   (a field, a field of a field, a `vector<T>?` field); the instance (integer, text, struct);
+//   a loop writing the field each pass.
+// Axes it HOLDS FIXED:   the record is a local copy of a by-value parameter; the field is a
+//   plain vector (a keyed field was right before).
+// Values by hand: each message names the cell.
+//
+// CHANNEL: the asserts, under the suite's leak gate.
+// ARMED: `LOFT_LEAK_CHECK=1` (the suite arms it on every run).
+// WITNESS: each assert prints the field after the write and the caller's record after the call.
+// HOLDS: every cell on both backends.
+//
+// @falsified-by: tests/falsified/a-whole-write-to-a-vector-field-of-a-generic-struct-replaces-it.patch — interpret exit 1 -> 0, interpret 6 assertion failures -> 0, native exit 1 -> 0, native 12 assertion failures -> 0
+// @falsified-by: tests/falsified/a-whole-write-to-a-generic-structs-vector-field-builds-its-value-apart.patch — interpret exit 1 -> 0, interpret 5 assertion failures -> 0, native exit 1 -> 0, native 10 assertion failures -> 0
+// (scored with `LOFT_POISON=1` armed.)
+
+struct P { x: integer, s: text }
+struct Bag<T> { items: vector<T>, n: integer }
+struct Box<T> { bag: Bag<T>, k: integer }
+struct Opt<T> { items: vector<T>?, n: T }
+struct Ps<T> { items: vector<P>, t: T }
+
+fn redo<T>(b: Bag<T>, x: T) -> Bag<T> { q = b; q.items = [x]; q }
+fn none<T>(b: Bag<T>) -> Bag<T> { q = b; q.items = []; q }
+fn add<T>(b: Bag<T>, x: T) -> Bag<T> { q = b; q.items += [x]; q }
+fn tail<T>(b: Bag<T>, x: T) -> Bag<T> { q = b; q.items = q.items + [x]; q }
+fn head<T>(b: Bag<T>, x: T) -> Bag<T> { q = b; q.items = [x] + q.items; q }
+fn put<T>(b: Bag<T>, w: vector<T>) -> Bag<T> { q = b; q.items = w; q }
+fn rep<T>(x: T) -> vector<T> { [x, x, x] }
+fn reps<T>(b: Bag<T>, x: T) -> Bag<T> { q = b; q.items = rep(x); q }
+fn rev<T>(v: vector<T>) -> vector<T> { r: vector<T> = []; for x in v { r = [x] + r; } r }
+fn flip<T>(b: Bag<T>) -> Bag<T> { q = b; q.items = rev(q.items); q }
+fn take<T>(b: Bag<T>, o: Bag<T>) -> Bag<T> { q = b; q.items = o.items; q }
+fn each<T>(b: Bag<T>, xs: vector<T>) -> Bag<T> { q = b; q.items = [for x in xs { x }]; q }
+fn deep<T>(b: Box<T>, x: T) -> Box<T> { q = b; q.bag.items = [x]; q }
+fn oredo<T>(b: Opt<T>, x: T) -> Opt<T> { q = b; q.items = [x]; q }
+fn owipe<T>(b: Opt<T>) -> Opt<T> { q = b; q.items = null; q }
+fn named<T>(b: Ps<T>) -> Ps<T> { q = b; q.items = [P { x: 9, s: "z" }]; q }
+fn cycle<T>(b: Bag<T>, xs: vector<T>) -> Bag<T> { q = b; for x in xs { q.items = [x]; q.n += 1; } q }
+
+fn test_a_literal_replaces_the_field() {
+  b = Bag { items: [1, 2], n: 1 };
+  t = Bag { items: ["a"], n: 7 };
+  assert_eq("{redo(b, 9).items} {b.items} | {redo(t, "k").items} {t.items}",
+    "[9] [1,2] | [\"k\"] [\"a\"]", "a literal, integer and text instances");
+  assert_eq("{none(b).items} {add(b, 9).items} {b.items}", "[] [1,2,9] [1,2]",
+    "the empty literal empties it; `+=` still appends");
+}
+
+fn test_a_value_that_reads_the_field() {
+  b = Bag { items: [1, 2], n: 1 };
+  assert_eq("{tail(b, 9).items} {head(b, 9).items} {b.items}", "[1,2,9] [9,1,2] [1,2]",
+    "the old items, read on the right");
+  c = Bag { items: [1, 2, 3], n: 0 };
+  assert_eq("{flip(c).items} {c.items}", "[3,2,1] [1,2,3]", "a call reading the field");
+}
+
+fn test_a_local_a_call_a_field_and_a_comprehension() {
+  b = Bag { items: [1, 2], n: 1 };
+  t = Bag { items: ["a"], n: 7 };
+  assert_eq("{put(b, [7, 8]).items} {put(t, ["u"]).items} {b.items}",
+    "[7,8] [\"u\"] [1,2]", "a local");
+  assert_eq("{reps(b, 3).items} {reps(t, "k").items}", "[3,3,3] [\"k\",\"k\",\"k\"]", "a call");
+  o = Bag { items: [5, 6], n: 2 };
+  assert_eq("{take(b, o).items} {o.items} {b.items}", "[5,6] [5,6] [1,2]",
+    "another record's field");
+  assert_eq("{each(b, [10, 20]).items} {b.items}", "[10,20] [1,2]", "a comprehension");
+}
+
+fn test_struct_elements() {
+  b = Bag { items: [P { x: 1, s: "a" }, P { x: 3, s: "c" }], n: 0 };
+  c = redo(b, P { x: 2, s: "b" });
+  assert_eq("{c.items[0].x}{c.items[0].s} {len(c.items)} | {b.items[0].x}{b.items[0].s} {len(b.items)}",
+    "2b 1 | 1a 2", "a struct through `T`");
+  p = Ps { items: [P { x: 1, s: "a" }, P { x: 2, s: "b" }], t: 0 };
+  d = named(p);
+  assert_eq("{d.items[0].x}{d.items[0].s} {len(d.items)} | {len(p.items)}", "9z 1 | 2",
+    "a struct the template names");
+}
+
+fn test_a_field_of_a_field_and_a_nullable_field() {
+  b = Box { bag: Bag { items: [1], n: 0 }, k: 0 };
+  assert_eq("{deep(b, 7).bag.items} {b.bag.items}", "[7] [1]", "a field of a field");
+  o = Opt { items: [1], n: 0 };
+  assert_eq("{oredo(o, 9).items} {owipe(o).items == null} {o.items}", "[9] true [1]",
+    "a `vector<T>?` field");
+}
+
+fn test_a_loop_writes_the_field_each_pass() {
+  b = Bag { items: [5], n: 0 };
+  c = cycle(b, [0, 1, 2]);
+  assert_eq("{c.items} {c.n}", "[2] 3", "the last pass's items");
+}
