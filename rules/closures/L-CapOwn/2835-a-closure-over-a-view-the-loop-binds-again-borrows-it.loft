@@ -1,0 +1,135 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#2835, `@FR-L-CapOwn` — A CLOSURE OVER A VIEW THE LOOP BINDS AGAIN BORROWS IT.  A loop
+// variable over a vector's records, or a field projection bound inside a loop, is a view into
+// a store another binding owns.  A closure built over it in a pass may outlive the loop; the
+// store is still released once, by its owner, and a capture the loop binds to a store of its
+// own each pass (the loop variable's copy) is released by the pass that made it unless a
+// record built in that pass holds it.
+//
+// Axes: what the capture is (an element view of a local's vector, of a field's vector, a field
+// projection, a vector literal, the loop variable's copy), where the build runs (a branch of
+// one pass, every pass), where the closure is called (after the loop, inside a callee that
+// returns its answer), and a write before the build.  The control is a copy bound first and
+// captured, which answered right before the fix.
+//
+// Expected, hand-computed: the closure answers `<t>:<n>` of the element of the pass that built
+// it, and the vector is unchanged except for the writes made through the loop variable.
+//
+// @falsified-at: 405faba785 — interpret exit 1 -> 0, interpret 2 assertion failures -> 0, native exit 1 -> 0, native 2 assertion failures -> 0, native leaked kt=102 Rec×2 -> clean
+//   WITNESS: on main the vector reads empty after the loop, and a pass's copy leaks.
+// @catches: LOFT_NO_CAPTURED_VIEW_BORROWS — the switch lets the record adopt the view and the frame free it, so the walked vector is emptied or freed twice, which the asserts read.
+// @catches: LOFT_NO_PASS_CAPTURE_RECORD — the switch lets a record an earlier pass built keep every later pass's copy from its release, a leak the suite's leak gate reads.
+// CHANNEL: the asserts, under the suite's leak gate.
+// ARMED: none beyond `falsify.sh`'s own `LOFT_NATIVE_LEAK_CHECK=1`, which reads the leaked pass copy.
+// HOLDS: the vector and the struct stay readable after the loop, and nothing leaks.
+
+struct Rec { n: integer, t: text }
+struct Inner { n: integer, t: text }
+struct Box { inner: Inner, items: vector<Rec> }
+
+fn names(v: vector<Rec>) -> text {
+  r = "";
+  for e in v { if r != "" { r += " "; } r += "{e.t}:{e.n}"; }
+  r
+}
+
+fn mk() -> vector<Rec> {
+  [Rec { n: 1, t: "one" }, Rec { n: 2, t: "two" }, Rec { n: 3, t: "three" }, Rec { n: 4, t: "four" }]
+}
+
+fn mb() -> Box { Box { inner: Inner { n: 7, t: "in" }, items: mk() } }
+
+fn test_a_loop_variable_captured_in_one_pass() {
+  v = mk();
+  f = fn() -> text { "none" };
+  for e in v {
+    if e.n == 2 { e.n = 20; f = fn() -> text { "{e.t}:{e.n}" }; }
+  }
+  assert_eq(f(), "two:20", "the closure reads its element");
+  assert_eq(names(v), "one:1 two:20 three:3 four:4", "the vector outlives the loop");
+}
+
+fn test_a_loop_variable_captured_in_every_pass() {
+  v = mk();
+  f = fn() -> text { "none" };
+  for e in v { f = fn() -> text { "{e.t}:{e.n}" }; }
+  assert_eq(f(), "four:4", "the last pass's closure");
+  assert_eq(names(v), "one:1 two:2 three:3 four:4", "the vector outlives the loop");
+}
+
+fn test_a_walk_over_a_field_captured() {
+  b = mb();
+  f = fn() -> text { "none" };
+  for e in b.items {
+    if e.n == 3 { f = fn() -> text { "{e.t}:{e.n}" }; }
+  }
+  assert_eq(f(), "three:3", "the closure reads its element");
+  assert_eq(names(b.items), "one:1 two:2 three:3 four:4", "the field outlives the loop");
+}
+
+fn test_a_projection_bound_in_a_loop_captured() {
+  b = mb();
+  f = fn() -> text { "none" };
+  for i in 0..3 {
+    x = b.inner;
+    if i == 1 { f = fn() -> text { "{x.t}:{x.n}" }; }
+  }
+  assert_eq(f(), "in:7", "the closure reads the projection");
+  assert_eq(b.inner.n, 7, "the struct keeps its field");
+  assert_eq(names(b.items), "one:1 two:2 three:3 four:4", "and its vector");
+}
+
+fn test_a_vector_literal_bound_in_a_loop_captured() {
+  f = fn() -> integer { 0 };
+  for i in 0..3 {
+    x = [i * 10, i];
+    if i == 1 { f = fn() -> integer { x[0] }; }
+  }
+  assert_eq(f(), 10, "the closure keeps its pass's vector");
+}
+
+fn grab(v: vector<Rec>) -> text {
+  f = fn() -> text { "none" };
+  for e in v {
+    if e.n == 4 { f = fn() -> text { "{e.t}:{e.n}" }; }
+  }
+  f()
+}
+
+fn test_a_closure_called_in_the_function_that_built_it() {
+  v = mk();
+  assert_eq(grab(v), "four:4", "the callee's closure reads the caller's element");
+  assert_eq(names(v), "one:1 two:2 three:3 four:4", "the caller's vector is untouched");
+}
+
+fn test_the_loop_variables_copy_captured() {
+  v = mk();
+  f = fn() -> text { "none" };
+  for e in v {
+    if e.n == 2 { v.remove(0); e.n = 20; f = fn() -> text { "{e.t}:{e.n}" }; }
+  }
+  assert_eq(f(), "two:20", "the closure holds the copy it was built over");
+  assert_eq(names(v), "two:2 three:3 four:4", "a write through the copy stays in the copy");
+}
+
+fn test_the_loop_variables_copy_captured_after_its_own_removal() {
+  v = mk();
+  f = fn() -> text { "none" };
+  for e in v {
+    if e.n == 2 { e#remove; e.n = 20; f = fn() -> text { "{e.t}:{e.n}" }; }
+  }
+  assert_eq(f(), "two:20", "the closure holds the removed element");
+  assert_eq(names(v), "one:1 three:3 four:4", "it left the vector");
+}
+
+fn test_a_copy_bound_first_control() {
+  v = mk();
+  f = fn() -> text { "none" };
+  for e in v {
+    if e.n == 2 { e.n = 20; c = e; f = fn() -> text { "{c.t}:{c.n}" }; }
+  }
+  assert_eq(f(), "two:20", "the closure reads its copy");
+  assert_eq(names(v), "one:1 two:20 three:3 four:4", "the write before the copy landed");
+}

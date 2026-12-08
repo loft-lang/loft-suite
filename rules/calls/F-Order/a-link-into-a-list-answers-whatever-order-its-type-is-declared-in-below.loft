@@ -1,0 +1,118 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// @FR-F-Order (@C168), @FR-B-Ref-Write — A LINK INTO A LIST ANSWERS AS IT DOES WITH THE LIST'S
+// TYPE DECLARED ABOVE.
+//
+// Pass 1 decides what a `&` link is (a link to a field, which a whole write lands in, or to
+// something else) and which linked locals live in a head node, and it decided that from the
+// binds as it parsed them: with `L` or the function that builds the list declared below, the
+// field `l.next` had no type yet, and `cur = null` through the link wrote nothing, a stepped
+// link's whole write was refused and `cur = &l` with `l: L?` was refused as a retype.
+//
+// Axes it MOVES: the root (a literal, an annotated `L?` and `L`, a call of a function declared
+//   above or below, a by-value and a `&` parameter), the link (to the local, to a field, stepped,
+//   stepped in a loop), the write (`null`, a record, a field, `#remove`).
+// Values by hand: the list is 0 → 10 → 20; each assertion names what it compares.
+//
+// This file declares `struct L` and `mk_below` AFTER every use, and `mk_above` before them, so its
+// return names `L` while `L` is not declared yet.  Its twin
+// `a-link-into-a-list-answers-whatever-order-its-type-is-declared-in-above.loft` holds the same
+// bodies in the other order; both must pass on both backends.
+// @falsified-by: tests/falsified/a-link-into-a-list-answers-whatever-order-its-type-is-declared-in-below.patch — interpret exit 1 -> 0, native exit 1 -> 0
+// (scored with `LOFT_POISON=1` armed.)
+fn show(l: L?) -> text { if l == null { return "."; } "{l.v},{show(l.next)}" }
+fn mk_above() -> L { L { v: 0, next: L { v: 10, next: L { v: 20 } } } }
+
+fn run_step_word(l: L) -> text {
+  cur = &l.next;
+  cur = &cur.next;
+  cur#remove;
+  show(l)
+}
+
+fn remove_second(l: &L) {
+  cur = &l.next;
+  cur#remove;
+}
+
+fn test_a_null_through_a_field_link_empties_the_field() {
+  l = L { v: 0, next: L { v: 10, next: L { v: 20 } } };
+  cur = &l.next;
+  cur = null;
+  assert_eq(show(l), "0,.", "the first node's next is gone");
+}
+
+fn test_a_record_through_a_stepped_link_replaces_the_tail() {
+  l = L { v: 0, next: L { v: 10, next: L { v: 20 } } };
+  cur = &l.next;
+  cur = &cur.next;
+  cur = L { v: 5 };
+  assert_eq(show(l), "0,10,5,.", "the third node is replaced");
+}
+
+fn test_a_link_to_a_nullable_local_writes_its_field() {
+  l: L? = L { v: 0, next: L { v: 10, next: L { v: 20 } } };
+  cur = &l;
+  cur.v = 9;
+  assert_eq(show(l), "9,10,20,.", "the head's value");
+}
+
+fn test_a_field_link_off_a_nullable_local_replaces_the_field() {
+  l: L? = L { v: 0, next: L { v: 10, next: L { v: 20 } } };
+  cur = &l.next;
+  cur = L { v: 5 };
+  assert_eq(show(l), "0,5,.", "the second node is replaced");
+}
+
+fn test_a_link_to_the_local_removes_its_head() {
+  l = L { v: 0, next: L { v: 10, next: L { v: 20 } } };
+  cur = &l;
+  cur#remove;
+  assert_eq(show(l), "10,20,.", "the head is removed");
+}
+
+fn test_a_walk_from_the_local_removes_the_last_node() {
+  l = L { v: 0, next: L { v: 10, next: L { v: 20 } } };
+  cur = &l;
+  while cur.next != null { cur = &cur.next; }
+  cur#remove;
+  assert_eq(show(l), "0,10,.", "the last node is removed");
+}
+
+fn test_a_dense_local_walked_takes_a_field_write() {
+  l: L = L { v: 0, next: L { v: 10, next: L { v: 20 } } };
+  cur = &l;
+  while cur.next != null { cur = &cur.next; }
+  cur.v = 9;
+  assert_eq(show(l), "0,10,9,.", "the last node's value");
+}
+
+fn test_a_list_from_a_function_above_steps_and_empties() {
+  l = mk_above();
+  cur = &l.next;
+  cur = &cur.next;
+  cur = null;
+  assert_eq(show(l), "0,10,.", "the second node's next is gone");
+}
+
+fn test_a_list_from_a_function_below_walks_and_replaces() {
+  l = mk_below();
+  cur = &l;
+  while cur.next != null { cur = &cur.next; }
+  cur = L { v: 5 };
+  assert_eq(show(l), "0,10,5,.", "the last node is replaced");
+}
+
+fn test_a_by_value_parameter_steps_and_removes() {
+  assert_eq(run_step_word(mk_below()), "0,10,.", "the third node is removed in the copy");
+}
+
+fn test_a_link_parameter_removes_in_the_callers_list() {
+  m = mk_above();
+  remove_second(m);
+  assert_eq(show(m), "0,20,.", "the second node is removed");
+}
+
+fn mk_below() -> L { L { v: 0, next: L { v: 10, next: L { v: 20 } } } }
+struct L { v: integer, next: L? }

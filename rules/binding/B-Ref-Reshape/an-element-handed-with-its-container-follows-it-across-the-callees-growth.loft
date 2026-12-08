@@ -1,0 +1,345 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-B-Ref-Reshape`, `@FR-B-Disturb`, `@FR-F-ParamHeap` — AN ELEMENT HANDED WITH ITS CONTAINER
+// FOLLOWS IT ACROSS THE CALLEE'S GROWTH (@C193, @PLN236 C13 step 2).
+//
+// @catches: LOFT_NO_BY_INDEX — the switch keeps every call handed an element and the container
+//   the callee grows as the refusal it was, so the program no longer compiles.
+// @catches: LOFT_NO_CALLEE_DISTURB — without the callee's disturbance no call is read as a hazard,
+//   so none takes the by-index form and the write through the element is lost (loft#2161's call:
+//   a field grown by a whole vector, `test_a_field_grown_by_a_whole_vector`).
+// @falsified-by: tests/falsified/an-element-handed-with-its-container-follows-it-across-the-callees-growth.patch — interpret exit 1 -> 0, native exit 1 -> 0
+// @falsified-by: tests/falsified/a-link-follows-its-element-across-a-callee-that-appends.patch — interpret exit 1 -> 0, native exit 1 -> 0
+// @falsified-by: tests/falsified/a-link-to-a-linked-record-follows-the-events-an-in-line-one-does.patch — interpret exit 1 -> 0, native exit 1 -> 0
+// (scored with `LOFT_POISON=1` armed.)
+//
+// @falsified-by: tests/falsified/a-callee-that-calls-a-function-value-disturbs-what-it-hands-it.patch — interpret exit 1 -> 0, interpret 2 assertion failures -> 0, native exit 1 -> 0, native 4 assertion failures -> 0
+// (scored with `LOFT_POISON=1` armed.)
+//
+// A growth changes no position: the element handed at index 1 is at index 1 after the callee
+// appended.  So `spawn(v[1], v)`, with `spawn` growing `all` and then writing `e`, names the
+// callee's BY-INDEX form: a copy that takes the index where it took the element and binds the
+// link `e = &all[i]` on entry, which the in-frame re-aim (@C191) binds again after each growth.
+// A callee that only appends keeps every position at any depth, so a link open across a call of
+// one names its element again after the call as well.  Nothing is kept or tested at run time:
+// the call names one compiled body.  Each was refused before (`(B-Ref-Reshape)`: *where it
+// cannot honour the write it declines the program*); the use case — an entity that spawns
+// another and then updates itself — was refused in every round (@PLN236 P3 `element-link/c2a`).
+//
+// Axes: the parameter (`&R`, a plain record), the callee's write (whole, one field, a read
+// after), the growth (one append, a whole vector, a thousand that reallocate, at two depths,
+// through a call the callee makes, recursively), the element (of a local, a field path, an
+// element of an element), the index (a constant, a loop's, one the callee changes the source
+// of), the element type (in line, or LINKED — held by a keyed collection somewhere, so a vector
+// stores it by pointer), the container parameter (by value, `&vector`), the call (once, in a loop, two shapes of one callee, the link handed on to a second
+// callee, through a function value that holds one named function, a callee that calls a
+// function value holding one function or a lambda growing a captured parameter), and an
+// element of ANOTHER
+// vector, which keeps the plain call.  What stays refused — an insert, a removal, a lambda with
+// captures, a link the caller bound itself, a keyed element, a container the callee gives a new
+// value — is
+// `an-element-handed-with-its-container-to-a-callee-it-cannot-follow-is-refused`.
+// Crossed with @PLN239 P4 S4's moved form: a recursive callee whose answer the caller stores
+// back is by index and moved where the store-back place lies outside the element, and by index
+// and shared where it lies inside it (`p4-variant-registry.md`, cells A and B).
+// Values by hand: each assertion names what it compares; `mk()` is one:1 two:2 three:3.
+
+struct Rec { n: integer, t: text }
+struct Addr { n: integer, t: text }
+struct Team { name: text, hq: Addr, parts: vector<Rec> }
+struct Club { teams: vector<Team>, m: integer }
+struct Pos { i: integer }
+struct Wrap { tag: integer, a: vector<Rec> }
+struct Node { key: integer, left: Node?, right: Node? }
+struct Slot { hits: integer, tree: Node? }
+struct Yard { slots: vector<Slot>, spare: Node? }
+struct Lk { n: integer, t: text }
+struct Reg { by: index<Lk[t]> }
+
+fn mk() -> vector<Rec> { [Rec { n: 1, t: "one" }, Rec { n: 2, t: "two" }, Rec { n: 3, t: "three" }] }
+
+fn names(v: vector<Rec>) -> text {
+  r = "";
+  for e in v { if r != "" { r += " "; } r += "{e.t}:{e.n}"; }
+  r
+}
+
+fn club() -> Club {
+  Club { m: 0, teams: [Team { name: "a", hq: Addr { n: 7, t: "x" }, parts: mk() },
+                       Team { name: "b", hq: Addr { n: 8, t: "y" }, parts: mk() }] }
+}
+
+fn team() -> Team { Team { name: "z", hq: Addr { n: 0, t: "q" }, parts: [] } }
+
+fn spawn_replace(e: &Rec, all: vector<Rec>) {
+  all += [Rec { n: 4, t: "four" }];
+  e = Rec { n: 20, t: "TWO" };
+}
+
+fn spawn_field(e: &Rec, all: vector<Rec>) {
+  all += [Rec { n: 4, t: "four" }];
+  e.n = 20;
+}
+
+fn spawn_many_read(e: &Rec, all: vector<Rec>) -> text {
+  for i in 0..1000 { all += [Rec { n: i, t: "x" }]; }
+  e.n = 20;
+  "{e.t}:{e.n}"
+}
+
+fn plain_many_read(e: Rec, all: vector<Rec>) -> text {
+  for i in 0..1000 { all += [Rec { n: i, t: "x" }]; }
+  e.n = 20;
+  "{e.t}:{e.n}"
+}
+
+fn plain_whole_vector(e: Rec, w: Wrap) -> integer {
+  more: vector<Rec> = [Rec { n: 5, t: "five" }, Rec { n: 6, t: "six" }];
+  w.a += more;
+  e.n += 100;
+  e.n
+}
+
+fn grow_both(e: Rec, c: Club) {
+  c.teams += [team()];
+  c.teams[1].parts += [Rec { n: 4, t: "four" }];
+  e.n = 20;
+}
+
+fn both(c: Club) {
+  c.teams += [team()];
+  c.teams[1].parts += [Rec { n: 4, t: "four" }];
+}
+
+fn both_then_write(e: Rec, c: Club) {
+  both(c);
+  e.n = 20;
+}
+
+fn inner(e: Rec, all: vector<Rec>) {
+  all += [Rec { n: 5, t: "five" }];
+  e.n += 1;
+}
+
+fn outer(e: &Rec, all: vector<Rec>) {
+  all += [Rec { n: 4, t: "four" }];
+  e = Rec { n: 20, t: "TWO" };
+  inner(e, all);
+}
+
+fn moves_index(e: &Rec, all: vector<Rec>, p: Pos) {
+  all += [Rec { n: 4, t: "four" }];
+  p.i = 2;
+  e = Rec { n: 20, t: "TWO" };
+}
+
+fn bump(e: &Rec, all: vector<Rec>) {
+  all += [Rec { n: 0, t: "x" }];
+  e.n += 100;
+}
+
+fn rec(e: &Rec, all: vector<Rec>, k: integer) {
+  all += [Rec { n: k, t: "r" }];
+  if k > 0 { rec(e, all, k - 1); }
+  e.n += 1;
+}
+
+fn test_a_link_parameter_written_whole() {
+  v = mk();
+  spawn_replace(v[1], v);
+  assert_eq(names(v), "one:1 TWO:20 three:3 four:4", "the whole write lands in element 1");
+}
+
+fn test_a_link_parameter_written_one_field() {
+  v = mk();
+  spawn_field(v[1], v);
+  assert_eq(names(v), "one:1 two:20 three:3 four:4", "the field write lands in element 1");
+}
+
+fn test_a_thousand_appends_then_a_write_and_a_read() {
+  v = mk();
+  r = spawn_many_read(v[1], v);
+  assert_eq("{r} {v[1].t}:{v[1].n} {len(v)}", "two:20 two:20 1003", "the callee reads its write");
+}
+
+fn test_a_plain_record_parameter() {
+  v = mk();
+  r = plain_many_read(v[1], v);
+  assert_eq("{r} {v[1].t}:{v[1].n} {len(v)}", "two:20 two:20 1003", "a plain parameter aliases the element");
+}
+
+fn test_a_field_grown_by_a_whole_vector() {
+  w = Wrap { tag: 1, a: mk() };
+  assert_eq(plain_whole_vector(w.a[0], w), 101, "1 + 100");
+  assert_eq("{names(w.a)}", "one:101 two:2 three:3 five:5 six:6", "the write lands in element 0");
+}
+
+fn test_an_element_of_an_element_grown_at_two_depths() {
+  c = club();
+  grow_both(c.teams[1].parts[1], c);
+  assert_eq("{names(c.teams[1].parts)} {len(c.teams)}", "one:1 two:20 three:3 four:4 3", "both growths followed");
+}
+
+fn test_a_growth_through_a_call_the_callee_makes() {
+  c = club();
+  both_then_write(c.teams[1].parts[1], c);
+  assert_eq("{c.teams[1].parts[1].n} {len(c.teams)}", "20 3", "the callee's own callee appends only");
+}
+
+fn test_a_link_open_across_a_call_that_appends() {
+  c = club();
+  e = &c.teams[1].parts[1];
+  both(c);
+  e.n = 20;
+  assert_eq("{c.teams[1].parts[1].n} {len(c.teams[1].parts)}", "20 4", "the link names its element after the call");
+}
+
+fn test_the_link_handed_on_to_a_second_callee() {
+  v = mk();
+  outer(v[1], v);
+  assert_eq(names(v), "one:1 TWO:21 three:3 four:4 five:5", "20 + 1 after two growths");
+}
+
+fn test_the_callee_changes_the_record_the_index_was_read_from() {
+  v = mk();
+  p = Pos { i: 1 };
+  moves_index(v[p.i], v, p);
+  assert_eq("{names(v)} i={p.i}", "one:1 TWO:20 three:3 four:4 i=2", "the element was chosen at the call");
+}
+
+fn test_a_call_in_a_loop() {
+  v = mk();
+  for i in 0..3 { bump(v[i], v); }
+  assert_eq(names(v), "one:101 two:102 three:103 x:0 x:0 x:0", "each element once");
+}
+
+fn test_two_containers_one_shape() {
+  c = club();
+  bump(c.teams[0].parts[1], c.teams[0].parts);
+  w = mk();
+  bump(w[2], w);
+  assert_eq("{names(c.teams[0].parts)} | {names(w)}", "one:1 two:102 three:3 x:0 | one:1 two:2 three:103 x:0", "a field path and a local");
+}
+
+fn test_an_element_of_another_vector_keeps_the_plain_call() {
+  u = mk();
+  z = mk();
+  bump(u[0], z);
+  assert_eq("{names(u)} | {len(z)}", "one:101 two:2 three:3 | 4", "no hazard, no form");
+}
+
+fn test_a_recursive_callee() {
+  r = mk();
+  rec(r[1], r, 2);
+  assert_eq(names(r), "one:1 two:5 three:3 r:2 r:1 r:0", "2 + 1 at each of three depths");
+}
+
+fn test_through_a_function_value_that_holds_one_function() {
+  v = mk();
+  g = spawn_replace;
+  g(v[1], v);
+  assert_eq(names(v), "one:1 TWO:20 three:3 four:4", "the value's one function, by name");
+}
+
+fn show(t: Node?) -> text {
+  if t == null { return "."; }
+  "{t.key}({show(t.left)} {show(t.right)})"
+}
+
+fn plant(s: &Slot, all: &vector<Slot>, t: Node?, k: integer) -> Node? {
+  s.hits += 1;
+  if s.tree != null { s.hits += 1000; }
+  if t == null {
+    all += [Slot { hits: k, tree: null }];
+    s.hits += 100;
+    return Node { key: k, left: null, right: null };
+  }
+  if k < t.key {
+    t.left = plant(s, all, t.left, k);
+  } else {
+    t.right = plant(s, all, t.right, k);
+  }
+  t
+}
+
+fn yard() -> Yard {
+  Yard { slots: [Slot { hits: 1, tree: null }, Slot { hits: 2, tree: null }, Slot { hits: 3, tree: null }], spare: null }
+}
+
+fn total(y: Yard) -> integer {
+  sum = 0;
+  for s in y.slots { sum += s.hits; }
+  sum
+}
+
+fn test_a_store_back_outside_the_element() {
+  a = yard();
+  for k in [50, 20, 70, 60] { a.spare = plant(a.slots[1], a.slots, a.spare, k); }
+  // hits: 2 + 1+2+2+3 visits + 4 * 100 at the leaves = 410; 3 slots + 4 appended; 1 + 410 + 3 + 50+20+70+60 = 614
+  assert_eq("{a.slots[1].hits} {len(a.slots)} {total(a)} {show(a.spare)}", "410 7 614 50(20(. .) 70(60(. .) .))", "by index, the tree moved");
+}
+
+fn test_a_store_back_inside_the_element() {
+  b = yard();
+  for k in [50, 20, 70, 60] { b.slots[1].tree = plant(b.slots[1], b.slots, b.slots[1].tree, k); }
+  // as A, and + 1000 on each of the 7 visits made once the slot holds its tree: 7410, 7614
+  assert_eq("{b.slots[1].hits} {len(b.slots)} {total(b)} {show(b.slots[1].tree)}", "7410 7 7614 50(20(. .) 70(60(. .) .))", "by index, the tree shared");
+}
+
+fn spawn_lk(e: &Lk, all: vector<Lk>) {
+  for i in 0..100 { all += [Lk { n: i, t: "x" }]; }
+  e.n = 20;
+}
+
+fn test_a_linked_record_element() {
+  v: vector<Lk> = [Lk { n: 1, t: "one" }, Lk { n: 2, t: "two" }, Lk { n: 3, t: "three" }];
+  spawn_lk(v[1], v);
+  r = Reg { by: [] };
+  r.by += [Lk { n: 9, t: "nine" }];
+  assert_eq("{v[1].t}:{v[1].n} {len(v)} {r.by["nine"].n}", "two:20 103 9", "the write lands in element 1");
+}
+
+fn via_local(e: &Rec, all: vector<Rec>) {
+  g = spawn_field_grow;
+  g(all);
+  e.n = 20;
+}
+
+fn spawn_field_grow(all: vector<Rec>) { all += [Rec { n: 4, t: "four" }]; }
+
+fn via_capture(e: &Rec, all: vector<Rec>) {
+  g = fn() { all += [Rec { n: 4, t: "four" }]; };
+  g();
+  e.n = 20;
+}
+
+fn via_count(e: &Rec, all: vector<Rec>, f: fn(integer) -> integer) { e.n = f(len(all)) * 10 - 10; }
+
+fn twice(x: integer) -> integer { x * 2 }
+
+fn via_hands(all: vector<Rec>, f: fn(vector<Rec>)) { f(all); }
+
+fn test_a_callee_calling_a_function_value_that_holds_one_function() {
+  v = mk();
+  via_local(v[1], v);
+  assert_eq(names(v), "one:1 two:20 three:3 four:4", "the one function's growth is followed");
+}
+
+fn test_a_callee_calling_a_lambda_that_grows_a_captured_parameter() {
+  v = mk();
+  via_capture(v[1], v);
+  assert_eq(names(v), "one:1 two:20 three:3 four:4", "the capture is the parameter");
+}
+
+fn test_a_function_value_handed_only_a_scalar_disturbs_nothing() {
+  v = mk();
+  via_count(v[1], v, twice);
+  assert_eq(names(v), "one:1 two:50 three:3", "3 * 2 * 10 - 10");
+}
+
+fn test_a_hand_over_with_no_element_beside_it_is_no_hazard() {
+  v = mk();
+  via_hands(v, spawn_field_grow);
+  assert_eq(names(v), "one:1 two:2 three:3 four:4", "nothing named an element");
+}

@@ -1,0 +1,72 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// AN OUTER LOOP VARIABLE UNDER AN INNER WALK'S REMOVAL KEEPS ITS COPY (`@FR-I-Item`,
+// `@FR-I-Index`).  Two walks of one vector, one inside the other: a removal the inner walk
+// makes is followed by the INNER loop variable, which is read again at its index beside it.
+// Nothing reads the outer one again, so the outer loop variable is not followed: it keeps the
+// value it had when it was bound, and a write through it after the removal reaches its own
+// copy, not the vector (`(I-Item)`: x follows only where the move re-reads it).  Read as
+// followed, the outer write landed on the element AFTER its own: `three:203 four:104`.
+//
+// Axes this file MOVES:  which walk the removal reaches (the outer through the inner, the inner
+//   itself, another vector), a write through the outer variable after it, a single walk.
+// Axes it HOLDS FIXED:   one record type, in line; forward walks; a removal by index.
+// Values by hand: mk() is one:1 two:2 three:3 four:4; each message names the cell.
+//
+// CHANNEL: the asserts, under the suite's leak gate.
+// ARMED: `LOFT_LEAK_CHECK=1` (the suite arms it on every run).
+// WITNESS: each assert prints the vector after the walk.
+// HOLDS: every cell on both backends.
+//
+// @falsified-by: tests/falsified/an-outer-loop-variable-under-an-inner-walks-removal-keeps-its-copy.patch — interpret exit 1 -> 0, interpret 2 assertion failures -> 0, native exit 1 -> 0, native 4 assertion failures -> 0
+// (scored with `LOFT_POISON=1` armed.)
+
+struct Rec { n: integer, t: text }
+
+fn mk() -> vector<Rec> {
+  [Rec { n: 1, t: "one" }, Rec { n: 2, t: "two" }, Rec { n: 3, t: "three" }, Rec { n: 4, t: "four" }]
+}
+
+fn names(v: vector<Rec>) -> text {
+  r = "";
+  for e in v { if r != "" { r += " "; } r += "{e.t}:{e.n}"; }
+  r
+}
+
+fn test_the_outer_variable_keeps_its_copy() {
+  v = mk();
+  seen = "";
+  for a in v {
+    for b in v { if b.t == "one" && a.t == "two" { v.remove(b#index); } }
+    a.n += 100;
+    seen += "{a.n} ";
+  }
+  assert_eq(names(v), "two:2 three:3 four:4", "no write reaches the vector, none lands on a neighbour");
+  assert_eq(seen, "101 102 103 104 ", "each copy takes its write");
+}
+
+fn test_the_removal_alone() {
+  v = mk();
+  for a in v { for b in v { if b.t == "one" && a.t == "two" { v.remove(b#index); } } }
+  assert_eq(names(v), "two:2 three:3 four:4", "one removal, every element kept once");
+}
+
+fn test_the_inner_variable_follows() {
+  v = mk();
+  for a in v { if a.t == "one" { for b in v { if b.t == "two" { v.remove(0); } b.n += 10; } } }
+  assert_eq(names(v), "two:12 three:13 four:14", "the inner write lands on its element");
+}
+
+fn test_an_inner_walk_of_another_vector() {
+  v = mk();
+  w = [Rec { n: 1, t: "x" }, Rec { n: 2, t: "y" }];
+  for a in v { for b in w { if b.t == "y" && a.t == "two" { w.remove(b#index); } } a.n += 100; }
+  assert_eq("{names(v)} / {names(w)}", "one:101 two:102 three:103 four:104 / x:1", "the outer walk is not moved");
+}
+
+fn test_a_single_walk_follows() {
+  v = mk();
+  for a in v { if a.t == "two" { v.remove(0); } a.n += 100; }
+  assert_eq(names(v), "two:102 three:103 four:104", "its own removal before it is followed");
+}

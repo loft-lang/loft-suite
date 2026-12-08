@@ -1,0 +1,157 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-R-WalkPlain`, `@FR-I-Position`, `@C195` — A WALK THAT MOVES ITS OWN VECTOR FOLLOWS EACH MOVE
+// WITHOUT THE TABLE (@PLN241 P1b).
+//
+// A walk whose own body removes from or inserts into the vector it walks keeps its plain
+// step: beside each move the compiler writes the fix-up of the walk's index.  A removal
+// before the current element moves the index down one, an insert before it moves it up
+// one, and a move behind it changes nothing.  The removal of the current element itself
+// leaves the index where it is, and the next step stays there.  Each move is followed as it
+// is made: two in one step, a number of them only an inner loop knows, the same move under
+// two walks of one vector, a reverse walk, and a walk whose holder grows as well (the walk
+// then also reads its vector again past the growth).
+//
+// CHANNEL: interpret and native asserts (`loft --tests`).
+// WITNESS: `test_one_removal_before_on_or_after_the_element`, `test_two_moves_in_one_step`,
+//   `test_moves_an_inner_loop_makes` and `test_the_same_removal_under_two_walks` skip the
+//   element after a removal, on a build that takes the walk off the table without writing
+//   its fix-ups.
+// HOLDS: every walk gives each element that stays in its vector once, in order.
+// @falsified-by: tests/falsified/a-walk-that-moves-its-own-vector-follows-each-move-without-the-table.patch — interpret exit 1 -> 0, interpret 7 assertion failures -> 0, native exit 1 -> 0, native 14 assertion failures -> 0
+
+fn forward(j: integer) -> text {
+  v = [1, 2, 3, 4, 5];
+  out = "";
+  for n in v {
+    if n == 3 {
+      v.remove(j);
+    }
+    out += "{n} ";
+  }
+  "{out}| {v}"
+}
+
+fn backward(j: integer) -> text {
+  v = [1, 2, 3, 4, 5];
+  out = "";
+  for n in rev(v) {
+    if n == 3 {
+      v.remove(j);
+    }
+    out += "{n} ";
+  }
+  "{out}| {v}"
+}
+
+fn test_one_removal_before_on_or_after_the_element() {
+  assert_eq(forward(0), "1 2 3 4 5 | [2,3,4,5]", "a removal before the element");
+  assert_eq(forward(2), "1 2 3 4 5 | [1,2,4,5]", "the element's own removal");
+  assert_eq(forward(4), "1 2 3 4 | [1,2,3,4]", "a removal ahead of the walk");
+}
+
+fn test_a_reverse_walk() {
+  assert_eq(backward(0), "5 4 3 2 | [2,3,4,5]", "a removal ahead of the walk");
+  assert_eq(backward(2), "5 4 3 2 1 | [1,2,4,5]", "the element's own removal");
+  assert_eq(backward(4), "5 4 3 2 1 | [1,2,3,4]", "a removal behind the walk");
+}
+
+fn test_two_moves_in_one_step() {
+  a = [1, 2, 3, 4, 5];
+  out = "";
+  for n in a {
+    if n == 3 {
+      a.remove(0);
+      a.remove(0);
+    }
+    out += "{n} ";
+  }
+  // On 3 the index goes 2 -> 1 -> 0: the walk goes on with 4.
+  assert_eq("{out}| {a}", "1 2 3 4 5 | [3,4,5]", "two removals");
+  b = [1, 2, 3, 4, 5];
+  out = "";
+  for n in b {
+    if n == 3 {
+      b.remove(0);
+      b.insert(0, 9);
+    }
+    out += "{n} ";
+  }
+  assert_eq("{out}| {b}", "1 2 3 4 5 | [9,2,3,4,5]", "a removal and an insert");
+}
+
+fn test_moves_an_inner_loop_makes() {
+  v = [1, 2, 3, 4, 5, 6];
+  out = "";
+  for n in v {
+    if n == 4 {
+      k = 0;
+      while k < 2 {
+        v.remove(0);
+        k += 1;
+      }
+    }
+    out += "{n} ";
+  }
+  assert_eq("{out}| {v}", "1 2 3 4 5 6 | [3,4,5,6]", "two removals by an inner loop");
+}
+
+fn test_the_same_removal_under_two_walks() {
+  v = [1, 2, 3, 4];
+  out = "";
+  for a in v {
+    for b in v {
+      if a == 2 && b == 3 {
+        v.remove(0);
+      }
+      out += "{a}{b} ";
+    }
+    out += "| ";
+  }
+  // Both indices move down one: the inner walk goes on with 4, the outer with 3.
+  assert_eq("{out}{v}", "11 12 13 14 | 21 22 23 24 | 32 33 34 | 42 43 44 | [2,3,4]", "before both");
+  w = [1, 2, 3, 4];
+  out = "";
+  for a in w {
+    for b in w {
+      if a == 1 && b == 3 {
+        w.remove(1);
+      }
+      out += "{a}{b} ";
+    }
+    out += "| ";
+  }
+  // The removal is before the inner walk's element and after the outer one's.
+  assert_eq("{out}{w}", "11 12 13 14 | 31 33 34 | 41 43 44 | [1,3,4]", "between the two");
+}
+
+fn test_a_text_walk_removes_its_own_element() {
+  v = ["a", "b", "c", "d"];
+  out = "";
+  for t in v {
+    if t == "b" {
+      v.remove(1);
+      out += "[{t}]";
+    }
+    out += "{t} ";
+  }
+  assert_eq(out, "a [b]b c d ", "the variable keeps its text, the walk goes on with c");
+  assert_eq(len(v), 3, "the length");
+}
+
+fn test_the_holder_grows_while_the_walk_removes() {
+  vv = [[1, 2, 3, 4]];
+  out = "";
+  for n in vv[0] {
+    if n == 2 {
+      for i in 0..20 {
+        vv += [[i]];
+      }
+      vv[0].remove(0);
+    }
+    out += "{n} ";
+  }
+  assert_eq("{out}| {vv[0]}", "1 2 3 4 | [2,3,4]", "the walk over vv[0]");
+  assert_eq(len(vv), 21, "the holder's length");
+}

@@ -1,0 +1,153 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-R-WalkPlain`, `@FR-I-Position` — A MOVE AFTER WHICH EVERY PATH LEAVES THE WALK REACHES NO
+// STEP (@PLN241 P1b).
+//
+// A statement after which each path reaches a `return` before any `break` or `continue` runs
+// just before the function leaves, so a move it makes meets no next step of the walk, and the
+// walk keeps its plain step: a removal, `return []` into the return buffer the walk reads, a
+// `clear` through the library, an insert in an `if` before a `return`, and nested walks of one
+// vector.  A move the walk can still step over keeps it followed: one before `continue`, before
+// a `return` that may not run, before an inner loop that may finish, before `break`.  Those
+// walks stand on 2 when 1 is removed and go on with 3.
+//
+// @falsified-by: tests/falsified/a-move-after-which-every-path-leaves-the-walk-reaches-no-step.patch — interpret exit 1 -> 0, interpret 3 assertion failures -> 0, native exit 1 -> 0, native 6 assertion failures -> 0
+// CHANNEL: interpret and native asserts (`loft --tests`).
+// WITNESS: `test_a_move_before_continue`, `test_a_return_that_may_not_run` and
+//   `test_an_inner_loop_that_may_finish` lose 3 on a build that counts a `break`, a
+//   `continue`, a loop whose body leaves and an `if` with one leaving branch as leaving, and
+//   reads no jump as one.
+// HOLDS: every walk that steps after its move sees every element once.
+
+struct Alt { vars: vector<integer> }
+
+fn remove_then_return(v: vector<integer>, x: integer) -> text {
+  seen = "";
+  for y in v { seen += "{y}"; if y == x { v.remove(y#index); return seen; } }
+  seen
+}
+
+fn test_a_removal_before_return() {
+  a = [1, 2, 3, 4];
+  assert_eq(remove_then_return(a, 3), "123", "the walk up to the removal");
+  assert_eq("{a}", "[1,2,4]", "3 removed");
+}
+
+// `keep` is built here and returned, so it is the return buffer: `return []` clears and
+// refills the vector the second walk reads.
+fn kept_unless_long(alts: vector<Alt>) -> vector<Alt> {
+  keep: vector<Alt> = [];
+  for a in alts { if len(a.vars) > 0 { keep += [a]; } }
+  for a in keep { if len(a.vars) > 2 { return []; } }
+  keep
+}
+
+fn test_a_return_into_the_buffer_the_walk_reads() {
+  k = [Alt { vars: [1] }, Alt { vars: [] }, Alt { vars: [2, 3, 4] }];
+  assert_eq(len(kept_unless_long(k)), 0, "the empty answer");
+  m = [Alt { vars: [1] }, Alt { vars: [] }, Alt { vars: [2] }];
+  assert_eq(len(kept_unless_long(m)), 2, "the two that are not empty");
+}
+
+fn statements_then_return(v: vector<integer>, log: vector<integer>) -> integer {
+  for y in v { if y == 2 { v.remove(0); log += [len(v)]; n = len(log); return n * 10; } }
+  -1
+}
+
+fn test_statements_between_the_move_and_the_return() {
+  b = [1, 2, 3];
+  lg: vector<integer> = [];
+  assert_eq(statements_then_return(b, lg), 10, "one log entry");
+  assert_eq("{b}", "[2,3]", "1 removed");
+  assert_eq("{lg}", "[2]", "the length after the removal");
+}
+
+fn clear_then_return(v: vector<integer>) -> text {
+  out = "";
+  for y in v { out += "{y}"; if y == 3 { v.clear(); return out; } }
+  out
+}
+
+fn test_a_clear_through_the_library() {
+  c = [1, 2, 3, 4];
+  assert_eq(clear_then_return(c), "123", "the walk up to the clear");
+  assert_eq(len(c), 0, "cleared");
+}
+
+fn insert_then_return(v: vector<integer>) -> text {
+  out = "";
+  for y in v {
+    out += "{y}";
+    if y == 1 { v.insert(0, 9); }
+    return out;
+  }
+  out
+}
+
+fn test_a_move_in_an_if_before_a_return() {
+  d = [1, 2];
+  assert_eq(insert_then_return(d), "1", "one step");
+  assert_eq("{d}", "[9,1,2]", "9 inserted");
+}
+
+fn nested(v: vector<integer>) -> text {
+  out = "";
+  for y in v { for z in v { out += "{y}{z} "; if z == 2 { v.remove(0); return out; } } }
+  out
+}
+
+fn test_nested_walks_of_one_vector() {
+  e = [1, 2, 3];
+  assert_eq(nested(e), "11 12 ", "both walks up to the removal");
+  assert_eq("{e}", "[2,3]", "1 removed");
+}
+
+fn remove_then_continue(v: vector<integer>) -> text {
+  out = "";
+  for y in v { if y == 2 { v.remove(0); continue; } out += "{y}"; }
+  out
+}
+
+fn test_a_move_before_continue() {
+  assert_eq(remove_then_continue([1, 2, 3, 4]), "134", "the walk goes on with 3");
+}
+
+fn remove_then_maybe_return(v: vector<integer>, stop: boolean) -> text {
+  out = "";
+  for y in v { out += "{y}"; if y == 2 { v.remove(0); if stop { return out; } } }
+  out
+}
+
+fn test_a_return_that_may_not_run() {
+  assert_eq(remove_then_maybe_return([1, 2, 3, 4], false), "1234", "the walk goes on with 3");
+  assert_eq(remove_then_maybe_return([1, 2, 3, 4], true), "12", "the walk left at 2");
+}
+
+fn remove_then_inner_loop(v: vector<integer>, w: vector<integer>) -> text {
+  out = "";
+  for y in v {
+    out += "{y}";
+    if y == 2 {
+      v.remove(0);
+      for z in w { if z == 99 { return out; } }
+    }
+  }
+  out
+}
+
+fn test_an_inner_loop_that_may_finish() {
+  assert_eq(remove_then_inner_loop([1, 2, 3, 4], [5]), "1234", "the walk goes on with 3");
+}
+
+fn remove_then_break(v: vector<integer>) -> text {
+  out = "";
+  for y in v { out += "{y}"; if y == 2 { v.remove(0); break; } }
+  out
+}
+
+fn test_a_move_before_break() {
+  f = [1, 2, 3, 4];
+  assert_eq(remove_then_break(f), "12", "the walk left at 2");
+  assert_eq("{f}", "[2,3,4]", "1 removed");
+}

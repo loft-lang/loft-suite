@@ -1,0 +1,73 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @catches: LOFT_NO_FN_PARAM_TARGETS — the switch reads each parameter as one that may hold any, so each refusal below names an unseen function value instead of the growth or removal.
+//
+// `@FR-B-Ref-Reshape` — A FUNCTION PARAMETER HANDED A WRITER ANYWHERE IS REFUSED BY WHAT THE
+// WRITER DOES (@C187).
+//
+// A function-value parameter holds every function the calls of its function hand it, so one
+// call handing a remover or a grower, directly, around a forwarding cycle or forwarded from a
+// caller's parameter, makes a call through it grow or remove from what it is handed.  An element
+// handed beside its container, and a `&` link held across the call, are refused, naming the
+// growth or the removal.  The parameter answers for EVERY call of its function: `via(a.els[0],
+// a, count)` hands a reader, and is refused all the same because another call of `via` hands
+// `add_one`; `mixed` likewise, with the grower handed to `walk_b` by `grows_elsewhere`.
+//
+// CHANNEL: the expected diagnostics (`@EXPECT_ERROR` matched in stderr; a `main`, since under
+//   `--tests` a later expectation can be credited without matching, loft#1261).
+// HOLDS: each refusal was also checked alone.
+// @falsified-by: tests/falsified/a-function-parameter-handed-a-writer-anywhere-is-refused.patch — interpret exit 1 -> 0, interpret expectations FAIL/5 -> 0/5 (the suite's verdict, not a count of matches), native exit 1 -> 0, native expectations FAIL/5 -> 0/5 (the suite's verdict, not a count of matches)
+// (scored with `LOFT_POISON=1` armed.)
+//
+// @EXPECT_ERROR: cannot pass both `a` and a reference into it to `only` — `only` removes from `h`
+// @EXPECT_ERROR: cannot pass both `a` and a reference into it to `mixed` — `mixed` grows `h`
+// @EXPECT_ERROR: cannot pass both `a` and a reference into it to `cycle` — `cycle` removes from `h`
+// @EXPECT_ERROR: cannot pass both `a` and a reference into it to `via` — `via` grows `h`
+// @EXPECT_ERROR: cannot call `walk_d` while `e` references a place inside `h` — `walk_d` would remove from `h`
+
+struct El { v: integer, t: text }
+struct Hold { els: vector<El> }
+
+fn mk() -> Hold { Hold { els: [El { v: 1, t: "one" }, El { v: 2, t: "two" }] } }
+
+fn count(h: Hold, k: integer) -> integer { len(h.els) + k }
+fn drop_first(h: Hold, k: integer) -> integer { h.els.remove(0); k }
+fn add_one(h: Hold, k: integer) -> integer { h.els += [El { v: k, t: "new" }]; k }
+
+// Every call hands the remover.
+fn walk_a(h: Hold, k: integer, visit: fn(Hold, integer) -> integer) -> integer {
+  if k > 0 { walk_a(h, k - 1, visit) } else { visit(h, 1) }
+}
+fn only(e: El, h: Hold) -> integer { r = walk_a(h, 2, drop_first); e.v += 1; r }
+
+// A reader here, the grower in another caller: the parameter may hold either.
+fn walk_b(h: Hold, visit: fn(Hold, integer) -> integer) -> integer { visit(h, 1) }
+fn mixed(e: El, h: Hold) -> integer { r = walk_b(h, count); e.v += 1; r }
+fn grows_elsewhere(h: Hold) -> integer { walk_b(h, add_one) }
+
+// A forwarding cycle with the remover handed into it once.
+fn around(h: Hold, k: integer, visit: fn(Hold, integer) -> integer) -> integer {
+  if k > 0 { back(h, k - 1, visit) } else { visit(h, 2) }
+}
+fn back(h: Hold, k: integer, visit: fn(Hold, integer) -> integer) -> integer { around(h, k, visit) }
+fn cycle(e: El, h: Hold) -> integer { r = back(h, 3, count); e.v += 1; r }
+fn cycle_removes(h: Hold) -> integer { around(h, 0, drop_first) }
+
+// Forwarded from the caller's parameter, a caller handing the grower.
+fn walk_c(h: Hold, visit: fn(Hold, integer) -> integer) -> integer { visit(h, 3) }
+fn via(e: El, h: Hold, visit: fn(Hold, integer) -> integer) -> integer { r = walk_c(h, visit); e.v += 1; r }
+
+// A `&` link in the frame across a call through a parameter handed the remover.
+fn walk_d(h: Hold, visit: fn(Hold, integer) -> integer) -> integer { visit(h, 4) }
+fn in_frame(h: Hold, visit: fn(Hold, integer) -> integer) -> integer {
+  e = &h.els[1];
+  r = walk_d(h, visit);
+  e.v = 77;
+  r
+}
+
+fn main() {
+  a = mk();
+  println("{only(a.els[0], a)} {grows_elsewhere(mk())} {mixed(a.els[0], a)} {cycle(a.els[0], a)} {cycle_removes(mk())}");
+  println("{via(a.els[0], a, count)} {via(El { v: 0, t: \"\" }, mk(), add_one)} {in_frame(mk(), drop_first)}");
+}
