@@ -1,0 +1,71 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A GENERIC LOCAL WRITTEN WHOLE MORE THAN ONCE IS RETURNED AS A COPY (`@FR-F-Ret`, `@FR-H-Read`).
+// A `-> vector<T>` instance has no return buffer: it hands its returned local's store to the
+// caller and frees the rest.  A local written whole twice — a bind before a loop or a branch and
+// a rebind inside it — holds at the return the store of whichever write ran last on the path
+// taken, so the instance returns a copy and frees every store the local held.  Its concrete twin
+// writes each bind into its return buffer; both answer the same value, and each argument keeps
+// its own.
+//
+// Axes this file MOVES:  the second write (in a `for` body, in an `if` arm, in a `while` body,
+//   before an early `return`); whether it ran (no round, one, three; the arm taken or not);
+//   the element (integer, text, a record); the call repeated in a loop.
+// Axes it HOLDS FIXED:   the local is a plain `vector<T>` declared in the body; the instance is
+//   called directly.
+// Values by hand: `rev` reverses; `pick(a, b, k)` answers `a` for k > 0, `b` for k < 0, else
+//   `[]`; `grow(v, n)` answers `v` repeated n + 1 times; `early(v, 1)` answers the first element
+//   alone, `early(v, 0)` the reverse.
+//
+// CHANNEL: the asserts, under the suite's leak gate and the store records' scan.
+// ARMED: `LOFT_LEAK_CHECK=1` (the suite arms it on every run).
+// WITNESS: each assert prints the answer and the arguments after the call.
+// HOLDS: every cell on both backends.
+//
+// @falsified-by: tests/falsified/a-generic-local-written-whole-more-than-once-is-returned-as-a-copy.patch — interpret exit 1 -> 0, native exit 1 -> 0
+// (scored with `LOFT_POISON=1` armed.)
+
+struct P { n: integer, t: text }
+
+fn rev<T>(v: vector<T>) -> vector<T> { r: vector<T> = []; for x in v { r = [x] + r; } r }
+fn pick<T>(a: vector<T>, b: vector<T>, k: integer) -> vector<T> {
+  r: vector<T> = [];
+  if k > 0 { r = a; } else if k < 0 { r = b; }
+  r
+}
+fn grow<T>(v: vector<T>, n: integer) -> vector<T> { r = v; i = 0; while i < n { r = r + v; i += 1; } r }
+fn early<T>(v: vector<T>, k: integer) -> vector<T> {
+  r: vector<T> = [];
+  for x in v { r = [x] + r; if k == 1 { return r; } }
+  r
+}
+
+fn test_a_loop_rebind_whether_the_loop_ran() {
+  e: vector<integer> = [];
+  assert_eq("{rev(e)} {rev([5])} {rev([1, 2, 3])}", "[] [5] [3,2,1]", "integer");
+  t: vector<text> = [];
+  assert_eq("{rev(t)} {rev([\"a\", \"b\"])}", "[] [\"b\",\"a\"]", "text");
+}
+
+fn test_a_branch_rebind_whichever_arm_ran() {
+  a = [1, 2];
+  b = [3];
+  assert_eq("{pick(a, b, 1)} {pick(a, b, -1)} {pick(a, b, 0)} | {a} {b}", "[1,2] [3] [] | [1,2] [3]", "arms");
+}
+
+fn test_a_while_rebind_and_an_early_return() {
+  v = [1, 2];
+  assert_eq("{grow(v, 0)} {grow(v, 2)} | {v}", "[1,2] [1,2,1,2,1,2] | [1,2]", "while");
+  assert_eq("{early([1, 2, 3], 1)} {early([1, 2, 3], 0)}", "[1] [3,2,1]", "early return");
+}
+
+fn test_a_record_element_and_a_repeated_call() {
+  ps = [P { n: 1, t: "a" }, P { n: 2, t: "b" }];
+  r = rev(ps);
+  r[0].n = 9;
+  assert_eq("{r[0].n}{r[0].t} {r[1].n}{r[1].t} | {ps[0].n} {ps[1].n}", "9b 1a | 1 2", "records");
+  s = 0;
+  for i in 0..20 { s += len(rev([i, i])) + len(pick([i], [i, i], i % 3 - 1)); }
+  assert_eq(s, 60, "repeated");
+}
