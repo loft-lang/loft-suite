@@ -1,0 +1,106 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-I-Snapshot` — A GENERIC LOOP THAT WRITES THE FIELD IT WALKS WALKS WHAT THE FIELD HELD
+// BEFORE ITS FIRST ROUND, as the concrete twin does.  `for x in q.items { q.items = [x]; }` in a
+// generic body walked the live field, and each round's write grew it: it never ended.  A slice
+// walk answered a wrong count.
+//
+// Axes this file MOVES:  the write (a whole new vector, an empty one, a longer one); where the
+//   write is made (the body, through a `&` parameter, in a generic callee, in a generic callee
+//   from a concrete caller); the walked place (a copy's field, a parameter's field, a field of
+//   a field, a slice of the field); the element (an integer, a text, a struct); a filter; two
+//   instances of one template.
+// Axes it HOLDS FIXED:   the field is a vector (a keyed field's whole write in a generic body
+//   is @PLN236 P4-D16).
+// Values by hand: the rounds are the field's length before the loop (3, or 2 for the slice and
+//   the filter), and the field after is the last write.  Each loop stops after 9 rounds, so a
+//   walk over the live field answers a count over 3, not a hang.
+//
+// CHANNEL: the asserts, under the suite's leak gate.
+// ARMED: `LOFT_LEAK_CHECK=1` (the suite arms it on every run).
+// WITNESS: each assert prints the rounds and the field after.
+// HOLDS: every cell on both backends.
+//
+// @falsified-by: tests/falsified/a-generic-loop-that-writes-the-field-it-walks-walks-what-it-held.patch — interpret exit 1 -> 0, interpret 4 assertion failures -> 0, native exit 1 -> 0, native 8 assertion failures -> 0
+// (scored with `LOFT_POISON=1` armed.)
+
+struct P { x: integer, s: text }
+struct Bag<T> { items: vector<T>, n: integer }
+struct Box<T> { bag: Bag<T>, k: integer }
+
+fn whole<T>(b: Bag<T>) -> text {
+  q = b; s = 0;
+  for x in q.items { q.items = [x]; s += 1; if s > 9 { break; } }
+  "{s} {len(q.items)}"
+}
+fn empty<T>(b: Bag<T>) -> text {
+  q = b; s = 0;
+  for x in q.items { q.items = []; s += 1; if s > 9 { break; } }
+  "{s} {len(q.items)}"
+}
+fn longer<T>(b: Bag<T>) -> text {
+  q = b; s = 0;
+  for x in q.items { q.items = [x, x, x, x]; s += 1; if s > 9 { break; } }
+  "{s} {len(q.items)}"
+}
+fn through<T>(b: &Bag<T>) -> integer {
+  s = 0;
+  for x in b.items { b.items = [x, x]; s += 1; if s > 9 { break; } }
+  s
+}
+fn reset<T>(b: &Bag<T>) { b.items = []; }
+fn by_callee<T>(b: Bag<T>) -> text {
+  q = b; s = 0;
+  for x in q.items { reset(q); s += 1; if s > 9 { break; } }
+  "{s} {len(q.items)}"
+}
+fn concrete_caller(b: Bag<integer>) -> text {
+  q = b; s = 0;
+  for x in q.items { reset(q); s += 1; if s > 9 { break; } }
+  "{s} {len(q.items)}"
+}
+fn nested<T>(b: Box<T>) -> text {
+  q = b; s = 0;
+  for x in q.bag.items { q.bag.items = [x]; s += 1; if s > 9 { break; } }
+  "{s} {len(q.bag.items)}"
+}
+fn sliced<T>(b: Bag<T>) -> text {
+  q = b; s = 0;
+  for x in q.items[0..2] { q.items = [x]; s += 1; if s > 9 { break; } }
+  "{s} {len(q.items)}"
+}
+fn filtered<T>(b: Bag<T>) -> text {
+  q = b; s = 0;
+  for x in q.items if s < 2 { q.items = [x]; s += 1; if s > 9 { break; } }
+  "{s} {len(q.items)}"
+}
+
+fn test_the_write() {
+  b = Bag { items: [1, 2, 3], n: 0 };
+  assert_eq("{whole(b)} | {empty(b)} | {longer(b)} | {b.items}", "3 1 | 3 0 | 3 4 | [1,2,3]",
+    "a whole new vector, an empty one, a longer one");
+}
+
+fn test_where_the_write_is_made() {
+  b = Bag { items: [1, 2, 3], n: 0 };
+  assert_eq("{by_callee(b)} | {concrete_caller(b)}", "3 0 | 3 0", "a generic callee, from either caller");
+  r = Bag { items: [1, 2, 3], n: 0 };
+  n = through(r);
+  assert_eq("{n} {r.items}", "3 [3,3]", "through a `&` parameter");
+}
+
+fn test_the_walked_place() {
+  x = Box { bag: Bag { items: [1, 2, 3], n: 0 }, k: 0 };
+  b = Bag { items: [1, 2, 3], n: 0 };
+  assert_eq("{nested(x)} | {sliced(b)} | {filtered(b)}", "3 1 | 2 1 | 2 1",
+    "a field of a field, a slice, a filter");
+}
+
+fn test_the_element_and_two_instances() {
+  t = Bag { items: ["x", "y", "z"], n: 0 };
+  p = Bag { items: [P { x: 1, s: "a" }, P { x: 2, s: "b" }, P { x: 3, s: "c" }], n: 0 };
+  i = Bag { items: [1, 2, 3], n: 0 };
+  assert_eq("{whole(t)} | {whole(p)} | {whole(i)} | {p.items[2].s}", "3 1 | 3 1 | 3 1 | c",
+    "a text, a struct and an integer instance");
+}

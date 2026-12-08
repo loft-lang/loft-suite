@@ -1,0 +1,74 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A RECORD UPDATE RETURNS ITS FIELDS IN REGISTERS (`@FR-R-ValueRecord` over `(E-Record)`).
+// A function returning `P { n: 1, ..base }` of a flat record returns the tuple of its fields as
+// a literal does: each field the update names reads its value, every other field reads the
+// base's, in the order the program wrote them.  The interpreter keeps the record and is the
+// VALUES oracle: every cell asserts a hand-computed value, so a native answer that differs, or
+// a function the C backend refuses ("does not carry this test yet"), fails here on native.
+//
+// Axes this file MOVES:  the base (a field of a parameter, a local, a parameter, an element, a
+//   call's result); the fields named (one of two, the middle of three, both reading the base,
+//   swapped); the field kinds (integer, float, a sub-record and an integer beside it); the
+//   call repeated in a loop and its result fed back in.
+// Axes it HOLDS FIXED:   flat records (no text, no collection); one maker per cell family, so a
+//   consumer that declines a maker declines only its own.
+// Values by hand: each maker's base is `5, 6` (`a: 5, b: 6, c: 7`; `x: 2.5, n: 6`).
+//
+// @falsified-by: tests/falsified/a-record-update-returns-its-fields-in-registers.patch — native exit 1 -> 0; interpret INERT (expected for a backend-divergence guard — only one side can move)
+// (scored with `LOFT_POISON=1` armed.)
+// CHANNEL: the asserts; a refused function fails the file's every test on native.
+// ARMED: `LOFT_LEAK_CHECK=1` (the suite arms it on every run).
+// WITNESS: the C backend refused each maker here with "a tuple expected, a Ref found", and the
+//   one whose base is a call with "a value record field written twice".
+// HOLDS: the interpreter's output, and the cells whose maker names every field.
+
+struct Pair { n: integer, m: integer }
+struct Hold { p: Pair, k: integer }
+struct T3 { a: integer, b: integer, c: integer }
+struct Fp { x: float, n: integer }
+struct Hf { p: Fp, k: integer }
+
+fn u_field(h: Hold) -> Pair { Pair { n: 1, ..h.p } }
+fn u_local(h: Hold) -> Pair { q = h.p; Pair { n: 1, ..q } }
+fn u_param(p: Pair) -> Pair { Pair { m: 2, ..p } }
+fn u_elem(v: vector<Pair>) -> Pair { Pair { n: 1, ..v[0] } }
+fn mk(k: integer) -> Pair { Pair { n: k, m: k + 1 } }
+fn u_call(k: integer) -> Pair { Pair { n: 1, ..mk(k) } }
+fn u_three(t: T3) -> T3 { q = t; T3 { b: 9, ..q } }
+fn u_float(h: Hf) -> Fp { Fp { x: 1.5, ..h.p } }
+fn u_outer_k(h: Hold) -> Hold { q = h; Hold { k: 9, ..q } }
+fn u_outer_p(h: Hold) -> Hold { q = h; Hold { p: Pair { n: 1, m: 2 }, ..q } }
+fn u_reads(h: Hold) -> Pair { q = h.p; Pair { n: q.m + 1, ..q } }
+fn u_swap(h: Hold) -> Pair { q = h.p; Pair { n: q.m, m: q.n, ..q } }
+fn u_loop(p: Pair, i: integer) -> Pair { Pair { n: i, ..p } }
+fn u_again(h: Hold) -> Pair { Pair { m: 3, ..h.p } }
+
+fn test_the_base() {
+  h = Hold { p: Pair { n: 5, m: 6 }, k: 0 };
+  a = u_field(h);
+  b = u_local(h);
+  c = u_param(Pair { n: 5, m: 6 });
+  v = [Pair { n: 5, m: 6 }];
+  d = u_elem(v);
+  e = u_call(5);
+  assert_eq("{a.n} {a.m} | {b.n} {b.m} | {c.n} {c.m} | {d.n} {d.m} {v[0].n} | {e.n} {e.m}",
+    "1 6 | 1 6 | 5 2 | 1 6 5 | 1 6", "each base");
+}
+
+fn test_the_fields() {
+  h = Hold { p: Pair { n: 5, m: 6 }, k: 3 };
+  t = u_three(T3 { a: 5, b: 6, c: 7 });
+  f = u_float(Hf { p: Fp { x: 2.5, n: 6 }, k: 0 });
+  o = u_outer_k(h);
+  p = u_outer_p(h);
+  r = u_reads(h);
+  s = u_swap(h);
+  assert_eq("{t.a} {t.b} {t.c} | {f.x} {f.n} | {o.p.n} {o.p.m} {o.k} | {p.p.n} {p.p.m} {p.k} | {r.n} {r.m} | {s.n} {s.m} | {h.p.n} {h.k}",
+    "5 9 7 | 1.5 6 | 5 6 9 | 1 2 3 | 7 6 | 6 5 | 5 3", "each field");
+  sum = 0;
+  for i in 0..5 { x = u_loop(Pair { n: 5, m: 1 }, i); sum += x.n + x.m; }
+  y = u_again(Hold { p: u_again(h), k: 1 });
+  assert_eq("{sum} {y.n} {y.m}", "15 5 3", "repeated and fed back");
+}
