@@ -1,0 +1,62 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A LOCAL BOUND TO A VECTOR FIELD OF A GENERIC INSTANCE IS A COPY (`@FR-B-Copy`,
+// `@FR-I-Snapshot`).  `v = b.items` in a generic body, `b` a `Bag<T>`, gives `v` a vector of its
+// own, as the concrete twin's bind does.  A write to `v` — a rebind inside its own walk, an
+// append, an element write — leaves the field as it was, and the walk of `v` walks what `v`
+// held when it began.
+//
+// Axes this file MOVES:  the write to the local (a whole rebind inside its walk, an append, an
+//   element write, an element's field write); the bind (direct, through an `if` arm, a nested
+//   field `b.inner.items`, a `&Bag<T>` parameter written back); the element (integer, text, a
+//   record); the collection (a vector, a hash).
+// Axes it HOLDS FIXED:   the instance is called directly; the field is read by name.
+// Values by hand: the walk of a three-element field runs three rounds and leaves `v` as the
+//   last one-element vector (`s * 10 + len(v)` = 31); the field reads its literal afterwards,
+//   except where `&Bag<T>` writes `v` back (`[3]`).
+//
+// CHANNEL: the asserts, under the suite's leak gate.
+// ARMED: `LOFT_LEAK_CHECK=1` (the suite arms it on every run).
+// WITNESS: each assert prints the answer and the field after the call.
+// HOLDS: every cell on both backends.
+//
+// @falsified-by: tests/falsified/a-local-bound-to-a-vector-field-of-a-generic-instance-is-a-copy.patch — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0
+// (scored with `LOFT_POISON=1` armed.)
+
+struct P { x: integer, t: text }
+struct E { k: text, v: integer }
+struct Bag<T> { items: vector<T>, n: integer }
+struct In<T> { items: vector<T> }
+struct Nest<T> { inner: In<T>, n: integer }
+struct Keyed<T> { m: hash<E[k]>, n: T }
+struct Recs<T> { items: vector<P>, n: T }
+
+fn walk<T>(b: Bag<T>) -> integer { v = b.items; s = 0; for x in v { v = [x]; s += 1; } s * 10 + len(v) }
+fn walk_nested<T>(b: Nest<T>) -> integer { v = b.inner.items; s = 0; for x in v { v = [x]; s += 1; } s * 10 + len(v) }
+fn walk_back<T>(b: &Bag<T>) -> integer { v = b.items; s = 0; for x in v { v = [x]; s += 1; } b.items = v; s * 10 + len(v) }
+fn append<T>(b: Bag<T>) -> integer { v = b.items; v += [b.items[0]]; len(v) }
+fn elem<T>(b: Bag<T>) -> text { v = b.items; v[0] = v[2]; "{v}" }
+fn branch<T>(b: Bag<T>) -> integer { v = if b.n == 0 { b.items } else { [] }; v += [b.items[1]]; len(v) - 1 }
+fn field<T>(b: Recs<T>) -> integer { v = b.items; v[0].x = 99; v[0].x }
+fn keyed<T>(b: Keyed<T>) -> integer { h = b.m; h += [E { k: "z", v: 9 }]; len(h) }
+
+fn test_a_local_rewritten_in_its_own_walk() {
+  b = Bag { items: [1, 2, 3], n: 0 };
+  assert_eq("{walk(b)} {b.items}", "31 [1,2,3]", "integer");
+  t = Bag { items: ["a", "b"], n: 0 };
+  assert_eq("{walk(t)} {t.items}", "21 [\"a\",\"b\"]", "text");
+  c = Nest { inner: In { items: [1, 2, 3] }, n: 0 };
+  assert_eq("{walk_nested(c)} {c.inner.items}", "31 [1,2,3]", "nested");
+  d = Bag { items: [1, 2, 3], n: 0 };
+  assert_eq("{walk_back(d)} {d.items}", "31 [3]", "written back through &");
+}
+
+fn test_a_write_to_the_local_leaves_the_field() {
+  b = Bag { items: [1, 2, 3], n: 0 };
+  assert_eq("{append(b)} {elem(b)} {branch(b)} {b.items}", "4 [3,2,3] 3 [1,2,3]", "integer");
+  p = Recs { items: [P { x: 1, t: "a" }, P { x: 2, t: "b" }], n: 0 };
+  assert_eq("{field(p)} {p.items[0].x}", "99 1", "a record element");
+  k = Keyed { m: [E { k: "a", v: 1 }, E { k: "b", v: 2 }, E { k: "c", v: 3 }], n: 0 };
+  assert_eq("{keyed(k)} {len(k.m)}", "4 3", "a hash");
+}
