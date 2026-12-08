@@ -1,0 +1,71 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A SLICE WRITTEN TO A GENERIC STRUCT'S VECTOR FIELD IS A FRESH VECTOR (`@FR-Slice-Value`,
+// `@FR-E-Asgn`).  Inside a generic function, `q.items = q.items[1..]` on a vector field of the
+// function's own `Bag<T>` replaces the field with the slice, in every instance, as the concrete
+// twin's write does.  It was refused: *"Cannot assign iterator<T> to a field of type vector<T>"*.
+//
+// Axes this file MOVES:  the slice's subject (the field itself, a parameter, another record's
+//   field); its bounds (open at either end, closed, reversed); the element (an integer, a text, a
+//   struct through `T`, a field typed `vector<integer>`); the place (a field of a local copy, a
+//   field of a field, a field through a `&` parameter); a loop slicing the field each pass.
+// Axes it HOLDS FIXED:   the field is a plain vector (a `vector<T>?` field is refused in the
+//   concrete twin too, P4-D11).
+// Values by hand: each message names the cell.
+//
+// CHANNEL: the asserts, under the suite's leak gate.
+// ARMED: `LOFT_LEAK_CHECK=1` (the suite arms it on every run).
+// WITNESS: each assert prints the field after the write and the source after the call.
+// HOLDS: every cell on both backends.
+//
+// @falsified-by: tests/falsified/a-slice-written-to-a-generic-structs-vector-field-is-a-fresh-vector.patch — interpret exit 1 -> 0, native exit 1 -> 0
+// (scored with `LOFT_POISON=1` armed.)
+
+struct P { x: integer, s: text }
+struct Bag<T> { items: vector<T>, n: integer }
+struct Box<T> { bag: Bag<T>, k: integer }
+struct Fixed<T> { items: vector<integer>, t: T }
+
+fn tl<T>(b: Bag<T>) -> Bag<T> { q = b; q.items = q.items[1..]; q }
+fn hd<T>(b: Bag<T>) -> Bag<T> { q = b; q.items = q.items[..2]; q }
+fn rv<T>(b: Bag<T>) -> Bag<T> { q = b; q.items = q.items[rev(1..3)]; q }
+fn put<T>(b: Bag<T>, v: vector<T>) -> Bag<T> { q = b; q.items = v[1..]; q }
+fn take<T>(b: Bag<T>, o: Bag<T>) -> Bag<T> { q = b; q.items = o.items[0..1]; q }
+fn ftl<T>(b: Fixed<T>) -> Fixed<T> { q = b; q.items = q.items[1..]; q }
+fn drop1<T>(b: &Bag<T>) { b.items = b.items[1..]; }
+fn deep<T>(b: Box<T>) -> Box<T> { q = b; q.bag.items = q.bag.items[1..]; q }
+fn shrink<T>(b: Bag<T>, n: integer) -> Bag<T> { q = b; for _ in 0..n { q.items = q.items[1..]; } q }
+
+fn test_the_fields_own_slice() {
+  b = Bag { items: [1, 2, 3], n: 1 };
+  t = Bag { items: ["a", "b"], n: 1 };
+  assert_eq("{tl(b).items} {b.items} | {tl(t).items}", "[2,3] [1,2,3] | [\"b\"]", "open at the end");
+  assert_eq("{hd(b).items} {rv(b).items}", "[1,2] [3,2]", "open at the start, reversed");
+  f = Fixed { items: [1, 2, 3], t: "x" };
+  assert_eq("{ftl(f).items} {ftl(f).t}", "[2,3] x", "a field the template types itself");
+}
+
+fn test_another_subject() {
+  b = Bag { items: [1], n: 1 };
+  assert_eq("{put(b, [7, 8, 9]).items} {b.items}", "[8,9] [1]", "a parameter");
+  o = Bag { items: [5, 6], n: 0 };
+  assert_eq("{take(b, o).items} {o.items}", "[5] [5,6]", "another record's field");
+}
+
+fn test_struct_elements() {
+  p = Bag { items: [P { x: 1, s: "a" }, P { x: 2, s: "b" }], n: 0 };
+  c = tl(p);
+  assert_eq("{c.items[0].x}{c.items[0].s} {len(c.items)} {len(p.items)}", "2b 1 2", "a struct through `T`");
+}
+
+fn test_a_ref_parameter_a_field_of_a_field_and_a_loop() {
+  b = Bag { items: [1, 2, 3], n: 0 };
+  drop1(b);
+  drop1(b);
+  assert_eq("{b.items}", "[3]", "through a `&` parameter");
+  x = Box { bag: Bag { items: [1, 2, 3], n: 0 }, k: 0 };
+  assert_eq("{deep(x).bag.items} {x.bag.items}", "[2,3] [1,2,3]", "a field of a field");
+  s = Bag { items: [7, 8, 9], n: 0 };
+  assert_eq("{shrink(s, 2).items}", "[9]", "each pass");
+}
