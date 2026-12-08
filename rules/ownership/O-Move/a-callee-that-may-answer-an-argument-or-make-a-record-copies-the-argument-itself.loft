@@ -1,0 +1,127 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-O-Move`, `@FR-B-Copy` — a callee that answers an argument on some exits and a record it
+// made on others hands the caller a store of the caller's own either way: the exits answering
+// an argument copy it into the call's buffer (@PLN239 P4 S6b, the copy variant `f@cp<mask>`).
+// The caller binds the answer as it binds a fresh one and the copy frees no source, so no
+// run-time bracket keeps the arguments from that free.  The shapes:
+//
+//   * one of several parameters, or a record made (`pick2`);
+//   * a field or a checked element of a parameter, or a record made (`inner_or_new`,
+//     `elem_or_new`);
+//   * a nullable parameter, null, or a record made (`maybe`);
+//   * a self tail call answering either parameter (`swap_pick`), which reads as a fresh
+//     answer but answers an argument: it stays copied by the caller.
+//
+// Each test binds in a loop, so a buffer the caller made live is reused, and writes through
+// the answer: a write that reached an argument, a freed argument (strict stores + poison) or a
+// record made and never freed (LOFT_LEAK_CHECK=1) each show.
+//
+// CHANNEL: the assertions (the answers, and the arguments left alone); LOFT_LEAK_CHECK=1 and
+// strict stores + poison for the frees.  A sabotage of the copy variant moves no answer (a
+// variant exit left uncopied reads as a borrow, and the caller copies it again): its shape is
+// pinned by tests/answer_guards.rs `a_bracketed_bind_takes_the_copy_variant`.  This cell
+// falsifies on the bracket the self tail call still needs.
+//
+// @falsified-by: tests/falsified/a-callee-that-may-answer-an-argument-or-make-a-record-copies-the-argument-itself.patch — interpret exit 1 -> 0, native exit 1 -> 0 (scored with LOFT_STRICT_STORES=1 LOFT_POISON=1 LOFT_LEAK_CHECK=1)
+// HOLDS: the answers on both trees for every shape but `swap_pick`.
+
+struct R { n: integer, tag: text }
+struct Box { r: R }
+struct Hold { rs: vector<R> }
+
+fn pick2(a: R, b: R, k: integer) -> R {
+  if k == 0 { return a; }
+  if k == 1 { return b; }
+  R { n: k, tag: "new" }
+}
+fn inner_or_new(b: Box, k: integer) -> R {
+  if k == 0 { return b.r; }
+  R { n: 40 + k, tag: "new" }
+}
+fn elem_or_new(h: Hold, k: integer) -> R {
+  if k < 2 { return h.rs[k]!; }
+  R { n: 50 + k, tag: "new" }
+}
+fn maybe(a: R?, k: integer) -> R? {
+  if k == 0 { return a; }
+  if k == 1 { return null; }
+  R { n: 60 + k, tag: "m" }
+}
+fn swap_pick(a: R, b: R, n: integer) -> R {
+  if n == 0 { return a; }
+  swap_pick(b, a, n - 1)
+}
+
+fn test_one_of_several_parameters_or_a_record_made() {
+  p = R { n: 1, tag: "p" };
+  q = R { n: 2, tag: "q" };
+  s = 0;
+  for k in 0..6 {
+    x = pick2(p, q, k % 3);
+    s += x.n;
+    x.n += 100;
+    x.tag += "!";
+    s += x.n + len(x.tag);
+  }
+  assert(s == 636, "s {s}");
+  assert(p.n == 1 && p.tag == "p", "p {p.n} {p.tag}");
+  assert(q.n == 2 && q.tag == "q", "q {q.n} {q.tag}");
+}
+
+fn test_a_field_or_an_element_or_a_record_made() {
+  b = Box { r: R { n: 7, tag: "in" } };
+  s = 0;
+  for k in 0..4 {
+    x = inner_or_new(b, k % 2);
+    s += x.n;
+    x.n = 0;
+    s += x.n;
+  }
+  assert(s == 96, "s {s}");
+  assert(b.r.n == 7 && b.r.tag == "in", "b.r {b.r.n} {b.r.tag}");
+  h = Hold { rs: [R { n: 8, tag: "e0" }, R { n: 9, tag: "e1" }] };
+  t = 0;
+  for k in 0..3 {
+    y = elem_or_new(h, k);
+    t += y.n;
+    y.tag += "x";
+    t += len(y.tag);
+  }
+  assert(t == 79, "t {t}");
+  assert(h.rs[0].tag == "e0" && h.rs[1].tag == "e1" && h.rs[1].n == 9, "h changed");
+}
+
+fn test_a_nullable_parameter_null_or_a_record_made() {
+  r = R { n: 5, tag: "r" };
+  c = 0;
+  for k in 0..3 {
+    x = maybe(r, k);
+    if x == null { c += 1000; } else { c += x.n; x.n = 0; c += x.n; }
+  }
+  assert(c == 1067, "c {c}");
+  assert(r.n == 5, "r {r.n}");
+  z: R? = null;
+  d = 0;
+  for k in 0..3 {
+    y = maybe(z, k);
+    if y == null { d += 1; } else { d += y.n; }
+  }
+  assert(d == 64, "d {d}");
+  assert(z == null, "z not null");
+}
+
+fn test_a_self_tail_call_answering_either_parameter() {
+  a = R { n: 3, tag: "a" };
+  b = R { n: 4, tag: "b" };
+  s = 0;
+  for n in 0..5 {
+    x = swap_pick(a, b, n);
+    s += x.n;
+    x.n += 10;
+    s += x.n;
+  }
+  assert(s == 84, "s {s}");
+  assert(a.n == 3 && b.n == 4, "a {a.n} b {b.n}");
+}
