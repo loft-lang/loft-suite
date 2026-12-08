@@ -1,0 +1,172 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-I-Index`, `@FR-I-Position`, `@FR-Col-Group`, `@FR-R-WalkPlain` — A WALK FOLLOWS A RECORD
+// LEAVING ITS LINKED GROUP THROUGH A KEYED MEMBER (loft#2851).
+//
+// A `vector` and a `hash` (or an `index`) over one element type in one struct are one record
+// set.  `g.by_id[k] = null` takes the record out of every member, the walked vector included,
+// at a place only the store knows.  A walk over the vector goes on with the elements it had:
+// `x#index` is x's position after the removal, the removed element is not given again, and
+// one behind the walk is not missed.  On a walk still on the run-time table (a slice, a body
+// that also calls a function moving the vector), `x#index` stayed where it was.
+//
+// Axes: where the removed record lies against the walk's element (before, after, the element
+// itself); forward or `rev`; how many removals; the key absent; after `x#remove`; a slice; the
+// vector declared after the hash; an `index` member; the group in an element of an outer
+// vector; another struct's group; a removal through the vector; a walk on the table.
+//
+// Expected, hand-computed: each walk is over ids 1, 2, 3, 4 (named a to d) unless it says
+// otherwise; each message prints what the walk gave, as `id@x#index`.
+//
+// @falsified-at: dc17c73ce8 — interpret exit 1 -> 0, interpret 4 assertion failures -> 0, native exit 1 -> 0, native 8 assertion failures -> 0
+// CHANNEL: the asserts, on `--interpret` and `--native`.
+// ARMED: no instrument.
+// WITNESS: each message prints the walk and the lengths.
+// HOLDS: every walk on both backends; only the slices and the walks that call `grow` are on
+//   the run-time table (`LOFT_WALK_LOUD`).
+
+struct GNode { id: integer, name: text }
+struct GBox { items: vector<GNode>, by_id: hash<GNode[id]> }
+struct HNode { id: integer, name: text }
+struct HBox { by_id: hash<HNode[id]>, items: vector<HNode> }
+struct INode { id: integer, name: text }
+struct IBox { items: vector<INode>, by_id: index<INode[id]> }
+struct RNode { id: integer, name: text }
+struct Room { items: vector<RNode>, by_id: hash<RNode[id]> }
+struct World { rooms: vector<Room> }
+
+fn mk() -> GBox {
+  GBox { items: [GNode { id: 1, name: "a" }, GNode { id: 2, name: "b" }, GNode { id: 3, name: "c" }, GNode { id: 4, name: "d" }] }
+}
+
+// A callee that moves the vector, so a walk that calls it is on the table.
+fn grow(g: GBox) { g.items += [GNode { id: 9, name: "z" }]; g.by_id[9] = null; }
+fn test_before() {
+  g = mk(); s = "";
+  for n in g.items { s += "{n.id}@{n#index} "; if n.id == 2 { g.by_id[1] = null; } }
+  assert(s == "1@0 2@1 3@1 4@2 " && len(g.items) == 3, "before: {s}");
+}
+fn test_after() {
+  g = mk(); s = "";
+  for n in g.items { s += "{n.id} "; if n.id == 2 { g.by_id[3] = null; } }
+  assert(s == "1 2 4 " && len(g.items) == 3, "after: {s}");
+}
+fn test_own_read_after() {
+  g = mk(); s = "";
+  for n in g.items { if n.id == 2 { g.by_id[2] = null; } s += "{n.id}{n.name}@{n#index} "; }
+  assert(s == "1a@0 2b@1 3c@1 4d@2 " && len(g.items) == 3 && len(g.by_id) == 3, "own: {s}");
+}
+fn test_rev_before() {
+  g = mk(); s = "";
+  for n in rev(g.items) { s += "{n.id}@{n#index} "; if n.id == 3 { g.by_id[1] = null; } }
+  assert(s == "4@3 3@2 2@0 " && len(g.items) == 3, "rev before: {s}");
+}
+fn test_rev_after() {
+  g = mk(); s = "";
+  for n in rev(g.items) { s += "{n.id}@{n#index} "; if n.id == 2 { g.by_id[4] = null; } }
+  assert(s == "4@3 3@2 2@1 1@0 " && len(g.items) == 3, "rev after: {s}");
+}
+fn test_rev_own() {
+  g = mk(); s = "";
+  for n in rev(g.items) { if n.id == 3 { g.by_id[3] = null; } s += "{n.id}{n.name}@{n#index} "; }
+  assert(s == "4d@3 3c@2 2b@1 1a@0 " && len(g.items) == 3, "rev own: {s}");
+}
+fn test_absent_key() {
+  g = mk(); s = "";
+  for n in g.items { s += "{n.id} "; if n.id == 2 { g.by_id[99] = null; } }
+  assert(s == "1 2 3 4 " && len(g.items) == 4, "absent: {s}");
+}
+fn test_two_removals() {
+  g = mk(); s = "";
+  for n in g.items { s += "{n.id}@{n#index} "; if n.id == 2 { g.by_id[1] = null; g.by_id[4] = null; } }
+  assert(s == "1@0 2@1 3@1 " && len(g.items) == 2, "two: {s}");
+}
+fn test_at_the_last() {
+  g = mk(); s = "";
+  for n in g.items { if n.id == 4 { g.by_id[1] = null; } s += "{n.id}@{n#index} "; }
+  assert(s == "1@0 2@1 3@2 4@2 " && len(g.items) == 3, "last: {s}");
+}
+fn test_own_remove_then_ahead() {
+  g = mk(); s = "";
+  for n in g.items { s += "{n.id} "; if n.id == 2 { n#remove; g.by_id[3] = null; } }
+  assert(s == "1 2 4 " && len(g.items) == 2 && len(g.by_id) == 2, "own then ahead: {s}");
+}
+fn test_own_remove_then_before() {
+  g = mk(); s = "";
+  for n in g.items { s += "{n.id} "; if n.id == 2 { n#remove; g.by_id[1] = null; } }
+  assert(s == "1 2 3 4 " && len(g.items) == 2 && len(g.by_id) == 2, "own then before: {s}");
+}
+fn test_rev_own_remove_then_before() {
+  g = mk(); s = "";
+  for n in rev(g.items) { s += "{n.id} "; if n.id == 3 { n#remove; g.by_id[1] = null; } }
+  assert(s == "4 3 2 " && len(g.items) == 2, "rev own then before: {s}");
+}
+fn test_slice() {
+  g = mk(); s = "";
+  for n in g.items[1..4] { s += "{n.id} "; if n.id == 2 { g.by_id[1] = null; } }
+  assert(s == "2 3 4 " && len(g.items) == 3, "slice: {s}");
+}
+fn test_hash_remove_own_read_after() {
+  g = mk(); s = "";
+  for n in g.items { if n.id == 2 { n#remove; } s += "{n.id}{n.name}@{n#index} "; }
+  assert(s == "1a@0 2b@1 3c@1 4d@2 " && len(g.by_id) == 3, "e#remove: {s}");
+}
+fn test_vector_declared_second() {
+  h = HBox { items: [HNode { id: 1, name: "a" }, HNode { id: 2, name: "b" }, HNode { id: 3, name: "c" }] };
+  s = "";
+  for n in h.items { s += "{n.id} "; if n.id == 2 { h.by_id[1] = null; h.by_id[3] = null; } }
+  assert(s == "1 2 " && len(h.items) == 1 && len(h.by_id) == 1, "second: {s}");
+}
+fn test_index_sibling() {
+  b = IBox { items: [INode { id: 1, name: "a" }, INode { id: 2, name: "b" }, INode { id: 3, name: "c" }] };
+  s = "";
+  for n in b.items { s += "{n.id}@{n#index} "; if n.id == 2 { b.by_id[1] = null; } }
+  assert(s == "1@0 2@1 3@1 " && len(b.items) == 2, "index: {s}");
+}
+fn test_nested() {
+  w = World { rooms: [Room { items: [RNode { id: 1, name: "a" }, RNode { id: 2, name: "b" }, RNode { id: 3, name: "c" }] }] };
+  s = "";
+  for n in w.rooms[0].items { s += "{n.id}@{n#index} "; if n.id == 2 { w.rooms[0].by_id[1] = null; } }
+  assert(s == "1@0 2@1 3@1 " && len(w.rooms[0].items) == 2, "nested: {s}");
+}
+fn test_another_box() {
+  g = mk(); h = mk(); s = "";
+  for n in g.items { s += "{n.id}@{n#index} "; if n.id == 2 { h.by_id[1] = null; } }
+  assert(s == "1@0 2@1 3@2 4@3 " && len(g.items) == 4 && len(h.items) == 3, "another: {s}");
+}
+fn test_vector_remove() {
+  g = mk(); s = "";
+  for n in g.items { s += "{n.id}@{n#index} "; if n.id == 2 { g.items.remove(0); } }
+  assert(s == "1@0 2@1 3@1 4@2 " && len(g.by_id) == 3, "vector remove: {s}");
+}
+fn test_slice_index_after() {
+  g = mk(); s = "";
+  for n in g.items[1..4] { if n.id == 3 { g.by_id[1] = null; } s += "{n.id}@{n#index} "; }
+  assert(s == "2@1 3@1 4@2 " && len(g.items) == 3, "slice: {s}");
+}
+fn test_registered_index_after() {
+  g = mk(); s = "";
+  for n in g.items { if n.id == 3 { grow(g); g.by_id[1] = null; } s += "{n.id}@{n#index} "; }
+  assert(s == "1@0 2@1 3@1 4@2 " && len(g.items) == 3, "registered: {s}");
+}
+fn test_registered_own_read_after() {
+  g = mk(); s = "";
+  for n in g.items { if n.id == 2 { grow(g); g.by_id[2] = null; } s += "{n.id}{n.name}@{n#index} "; }
+  assert(s == "1a@0 2b@1 3c@1 4d@2 " && len(g.items) == 3 && len(g.by_id) == 3, "registered own: {s}");
+}
+fn test_registered_after() {
+  g = mk(); s = "";
+  for n in g.items { if n.id == 2 { grow(g); g.by_id[3] = null; } s += "{n.id}@{n#index} "; }
+  assert(s == "1@0 2@1 4@2 " && len(g.items) == 3, "registered after: {s}");
+}
+fn test_rev_slice_before() {
+  g = mk(); s = "";
+  for n in rev(g.items[1..4]) { if n.id == 3 { g.by_id[1] = null; } s += "{n.id}@{n#index} "; }
+  assert(s == "4@3 3@1 2@0 " && len(g.items) == 3, "rev slice: {s}");
+}
+fn test_slice_after_inside() {
+  g = mk(); s = "";
+  for n in g.items[0..3] { if n.id == 1 { g.by_id[2] = null; } s += "{n.id}@{n#index} "; }
+  assert(s == "1@0 3@1 " && len(g.items) == 3, "slice inside: {s}");
+}
