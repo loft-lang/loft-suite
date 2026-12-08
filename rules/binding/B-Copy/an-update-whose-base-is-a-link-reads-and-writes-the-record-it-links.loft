@@ -1,0 +1,81 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @catches: LOFT_NO_UPDATE_THROUGH_LINK — the switch judges the base as declared, so every update below whose base is a `&` parameter is refused ("the base after `..` must be a `Unit` … got &Unit").
+//
+// AN UPDATE WHOSE BASE IS A LINK READS AND WRITES THE RECORD IT LINKS (`@FR-B-Copy`,
+// `@FR-C-Ref`, `@FR-B-Ref-Write`; @C194).  A `&τ` is accepted wherever a `τ` is, so
+// `u = Unit { hp: u.hp + 1, ..u }` in a function handed `u: &Unit` is the update of the record
+// `u` links: the caller's.  Only a `&` name writes its place, so this is the form a function that
+// changes its caller's record writes.  A local bound from such a base is a copy of its own.
+//
+// Axes this file MOVES:  the update's fields (reading the base, constant, a text, a vector, the
+//   children of a tree exchanged); the caller's place (a local, a vector element, a field of a
+//   record); the call (direct, forwarded through another `&` parameter, repeated in a loop); the
+//   destination (the `&` parameter, a local).
+// Axes it HOLDS FIXED:   a dense record base; a `&τ?` base is refused as any `τ?` base is
+//   (`an-update-refuses-what-a-copy-cannot-carry`).
+// Values by hand: each message names the cell.
+//
+// CHANNEL: the asserts, under the suite's leak gate.
+// ARMED: `LOFT_LEAK_CHECK=1` (the suite arms it on every run).
+// WITNESS: each assert prints the caller's record after the call.
+// HOLDS: every cell on both backends.
+//
+// @falsified-by: tests/falsified/an-update-whose-base-is-a-link-reads-and-writes-the-record-it-links.patch — interpret exit 1 -> 0, native exit 1 -> 0
+// (scored with `LOFT_POISON=1` armed.)
+
+struct Unit { hp: integer, name: text, items: vector<integer> }
+struct H { d: vector<Unit> }
+struct P { u: Unit, n: integer }
+struct T { k: integer, l: T?, r: T? }
+
+fn show(u: Unit) -> text { "{u.hp} {u.name} {u.items}" }
+
+fn up(u: &Unit) { u = Unit { hp: u.hp + 1, ..u }; }
+fn set_hp(u: &Unit) { u = Unit { hp: 1, ..u }; }
+fn rename(u: &Unit) { up(u); u = Unit { name: "{u.name}x", ..u }; }
+fn grow(u: &Unit) { u = Unit { hp: u.hp + 1, items: [u.hp], ..u }; }
+fn three(u: &Unit) { for i in 0..3 { u = Unit { hp: u.hp + i, name: "{u.name}{i}", ..u }; } }
+fn swap(t: &T) { t = T { l: t.r, r: t.l, ..t }; }
+fn copied(u: &Unit) -> text {
+  w = Unit { hp: 5, ..u };
+  u.hp += 100;
+  w.items += [9];
+  w.name = "w";
+  show(w)
+}
+
+fn test_the_callers_local() {
+  u = Unit { hp: 7, name: "orc", items: [1, 2, 3] };
+  up(u);
+  assert_eq(show(u), "8 orc [1,2,3]", "a field reading the base");
+  set_hp(u);
+  assert_eq(show(u), "1 orc [1,2,3]", "a constant field");
+  rename(u);
+  assert_eq(show(u), "2 orcx [1,2,3]", "forwarded, then a text");
+  three(u);
+  assert_eq(show(u), "5 orcx012 [1,2,3]", "in a loop");
+}
+
+fn test_an_element_and_a_field() {
+  h = H { d: [Unit { hp: 7, name: "a", items: [1] }, Unit { hp: 20, name: "b", items: [] }] };
+  grow(h.d[0]);
+  grow(h.d[1]);
+  grow(h.d[1]);
+  assert_eq("{show(h.d[0])} / {show(h.d[1])}", "8 a [7] / 22 b [21]", "each element its own");
+  p = P { u: Unit { hp: 7, name: "orc", items: [4] }, n: 1 };
+  up(p.u);
+  assert_eq("{show(p.u)} {p.n}", "8 orc [4] 1", "a field of a record");
+}
+
+fn test_a_tree_exchanges_its_children() {
+  t = T { k: 1, l: T { k: 2 }, r: T { k: 3 } };
+  swap(t);
+  assert_eq("{t.k} {t.l!.k} {t.r!.k}", "1 3 2", "the children exchanged");
+}
+
+fn test_a_local_bound_from_the_link_is_a_copy() {
+  u = Unit { hp: 7, name: "orc", items: [1, 2, 3] };
+  r = copied(u);
+  assert_eq("{r} | {show(u)}", "5 w [1,2,3,9] | 107 orc [1,2,3]", "the copy and the place apart");
+}
