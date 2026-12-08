@@ -1,0 +1,104 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#2840, `@FR-I-Position`, `@FR-L-Cap` — A WALK FOLLOWS A MOVE A CLOSURE OVER THE WALKED VECTOR MAKES.
+//
+// A closure that captured the walked vector moves the caller's vector when the body calls it,
+// so the walk follows the move as it follows one the body makes.  Two routes hid the move: the
+// closure records a walk's function builds were read off the function's definition while its
+// body was taken out of it, so a capture named no caller place; and a function that calls a
+// function value (`run(f: fn()) { f() }`, a closure calling another) moved nothing the maps
+// could say: such a function now runs what its caller hands it, mapped at the call.  Both read as "no move", the walk stayed plain, and it skipped
+// the element after a removal (`1 2 4`) or never ended after an insert.
+//
+// Axes: where the closure is built (before the loop, in the pass), what it returns, which
+// place it captured (a local, a struct's field), how it is called (directly, through a copy of
+// the function value, through a named function, through another closure), a closure that moves
+// its own parameter handed to a function that applies it to the walked vector, and the move (a
+// removal before the place, an insert before it).
+//
+// Expected, hand-computed: each walk is over [1, 2, 3, 4] and moves at 2 (index 1).  Removing
+// index 0 leaves 3 next: `1 2 3 4`, the vector `2,3,4`.  Inserting 9 at index 0 puts it behind
+// the walk: `1 2 3 4`, the vector `9,1,2,3,4`.
+//
+// CHANNEL: the asserts, on `--interpret` and `--native`.
+// ARMED: no instrument.
+// WITNESS: each message prints the walk and the vector.
+// HOLDS: every route on both backends.
+
+struct Bag { items: vector<integer> }
+
+fn show(v: vector<integer>) -> text {
+  r = "";
+  for n in v { if r != "" { r += ","; } r += "{n}"; }
+  r
+}
+
+fn run(f: fn()) { f(); }
+
+fn test_a_closure_built_before_the_loop() {
+  v = [1, 2, 3, 4]; out = "";
+  drop = fn() { v.remove(0); };
+  for e in v { out += "{e} "; if e == 2 { drop(); } }
+  assert(out == "1 2 3 4 " && show(v) == "2,3,4", "built before: got {out}| {show(v)}");
+}
+
+fn test_a_closure_built_in_the_pass() {
+  v = [1, 2, 3, 4]; out = "";
+  for e in v { out += "{e} "; if e == 2 { drop = fn() { v.remove(0); }; drop(); } }
+  assert(out == "1 2 3 4 " && show(v) == "2,3,4", "built in the pass: got {out}| {show(v)}");
+}
+
+fn test_a_closure_that_answers_a_value() {
+  v = [1, 2, 3, 4]; out = "";
+  drop = fn() -> integer { v.remove(0); 1 };
+  k = 0;
+  for e in v { out += "{e} "; if e == 2 { k += drop(); } }
+  assert(out == "1 2 3 4 " && show(v) == "2,3,4" && k == 1, "a value: got {out}| {show(v)}");
+}
+
+fn test_a_closure_over_a_structs_field() {
+  b = Bag { items: [1, 2, 3, 4] }; out = "";
+  drop = fn() { b.items.remove(0); };
+  for e in b.items { out += "{e} "; if e == 2 { drop(); } }
+  assert(out == "1 2 3 4 " && show(b.items) == "2,3,4", "a field: got {out}| {show(b.items)}");
+}
+
+fn test_a_copy_of_the_function_value() {
+  v = [1, 2, 3, 4]; out = "";
+  drop = fn() { v.remove(0); };
+  d2 = drop;
+  for e in v { out += "{e} "; if e == 2 { d2(); } }
+  assert(out == "1 2 3 4 " && show(v) == "2,3,4", "a copy: got {out}| {show(v)}");
+}
+
+fn test_a_named_function_that_runs_the_closure() {
+  v = [1, 2, 3, 4]; out = "";
+  drop = fn() { v.remove(0); };
+  for e in v { out += "{e} "; if e == 2 { run(drop); } }
+  assert(out == "1 2 3 4 " && show(v) == "2,3,4", "through run: got {out}| {show(v)}");
+}
+
+fn test_a_closure_that_calls_the_closure() {
+  v = [1, 2, 3, 4]; out = "";
+  drop = fn() { v.remove(0); };
+  outer = fn() { drop(); };
+  for e in v { out += "{e} "; if e == 2 { outer(); } }
+  assert(out == "1 2 3 4 " && show(v) == "2,3,4", "closure in a closure: got {out}| {show(v)}");
+}
+
+fn apply(v: vector<integer>, f: fn(vector<integer>)) { f(v); }
+
+fn test_a_closure_that_moves_its_parameter_handed_to_a_function_that_applies_it() {
+  v = [1, 2, 3, 4]; out = "";
+  for e in v { out += "{e} "; if e == 2 { apply(v, fn(w: vector<integer>) { w.remove(0); }); } }
+  assert(out == "1 2 3 4 " && show(v) == "2,3,4", "applied: got {out}| {show(v)}");
+}
+
+fn test_an_insert_before_the_place() {
+  v = [1, 2, 3, 4]; out = "";
+  add = fn() { v.insert(0, 9); };
+  rounds = 0;
+  for e in v { rounds += 1; if rounds > 10 { break } out += "{e} "; if e == 2 { add(); } }
+  assert(out == "1 2 3 4 " && show(v) == "9,1,2,3,4", "insert before: got {out}| {show(v)}");
+}
