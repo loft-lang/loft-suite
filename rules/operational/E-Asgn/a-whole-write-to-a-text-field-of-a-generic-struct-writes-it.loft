@@ -1,0 +1,76 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A WHOLE WRITE TO A TEXT FIELD OF A GENERIC STRUCT WRITES IT (`@FR-E-Asgn`).  Inside a generic
+// function, `q.t = "zz"` on a text field of the function's own `Bag<T>` writes the field in
+// every instance, as the concrete twin's write does.  It was refused with the message for a
+// file-scope constant (*"the left side of this assignment is a value, not a variable"*), and so
+// was a text field of a record reached through the struct's field (`q.ps[0].s = …`).
+//
+// Axes this file MOVES:  the value (a literal, a call, a local, another record's field, one that
+//   reads the field, a format string); the place (a field of a local copy, a field of a field, a
+//   `text?` field, a record element's field reached through the struct's field, a field
+//   through a `&` parameter); the control (an `if` arm, a `match` arm, a loop); the instance
+//   (integer, text, float).
+// Axes it HOLDS FIXED:   the field is declared `text` (a field typed `T` was right before).
+// Values by hand: each message names the cell.
+//
+// CHANNEL: the asserts, under the suite's leak gate.
+// ARMED: `LOFT_LEAK_CHECK=1` (the suite arms it on every run).
+// WITNESS: each assert prints the field after the write and the source after the call.
+// HOLDS: every cell on both backends.
+//
+// @falsified-by: tests/falsified/a-whole-write-to-a-text-field-of-a-generic-struct-writes-it.patch — interpret exit 1 -> 0, native exit 1 -> 0
+// @falsified-by: tests/falsified/a-whole-write-to-a-generic-structs-text-field-is-deferred-to-each-instance.patch — interpret exit 1 -> 0, native exit 1 -> 0
+// (scored with `LOFT_POISON=1` armed.)
+
+struct P { x: integer, s: text }
+struct Bag<T> { v: T, t: text }
+struct Box<T> { bag: Bag<T>, k: integer }
+struct Opt<T> { v: T, t: text? }
+struct Ps<T> { ps: vector<P>, v: T }
+
+fn lab(n: integer) -> text { "k-{n}" }
+fn name<T>(b: Bag<T>) -> Bag<T> { q = b; q.t = "zz"; q }
+fn bycall<T>(b: Bag<T>) -> Bag<T> { q = b; q.t = lab(1); q }
+fn byvar<T>(b: Bag<T>, s: text) -> Bag<T> { q = b; q.t = s; q }
+fn byfield<T>(b: Bag<T>, o: Bag<T>) -> Bag<T> { q = b; q.t = o.t; q }
+fn tail<T>(b: Bag<T>) -> Bag<T> { q = b; q.t = q.t + "!"; q }
+fn head<T>(b: Bag<T>) -> Bag<T> { q = b; q.t = "!{q.t}"; q }
+fn deep<T>(b: Box<T>) -> Box<T> { q = b; q.bag.t = "n"; q }
+fn oname<T>(b: Opt<T>) -> Opt<T> { q = b; q.t = "z"; q }
+fn owipe<T>(b: Opt<T>) -> Opt<T> { q = b; q.t = null; q }
+fn first<T>(b: Ps<T>) -> Ps<T> { q = b; q.ps[0].s = "z"; q }
+fn setr<T>(b: &Bag<T>, k: integer) { b.t = "r{k}"; }
+fn tag<T>(b: Bag<T>, n: integer) -> Bag<T> { q = b; if n > 5 { q.t = "big"; } else { q.t = "small"; } q }
+fn sgn<T>(b: Bag<T>, n: integer) -> Bag<T> { q = b; match n >= 0 { true => q.t = "pos", false => q.t = "neg" } q }
+fn loop1<T>(b: Bag<T>) -> Bag<T> { q = b; for i in 0..3 { q.t = "x{i}"; } q }
+
+fn test_the_values() {
+  b = Bag { v: 1, t: "a" };
+  s = Bag { v: "x", t: "b" };
+  assert_eq("{name(b).t} {name(s).t} {b.t} {s.t}", "zz zz a b", "a literal, two instances");
+  o = Bag { v: 2, t: "c" };
+  assert_eq("{bycall(b).t} {byvar(b, "hi").t} {byfield(b, o).t}", "k-1 hi c", "a call, a local, a field");
+  assert_eq("{tail(b).t} {head(b).t} {b.t}", "a! !a a", "a value that reads the field");
+}
+
+fn test_the_places() {
+  x = Box { bag: Bag { v: 1, t: "a" }, k: 0 };
+  assert_eq("{deep(x).bag.t} {x.bag.t}", "n a", "a field of a field");
+  o = Opt { v: 1, t: "a" };
+  assert_eq("{oname(o).t} {owipe(o).t == null} {o.t}", "z true a", "a `text?` field");
+  p = Ps { ps: [P { x: 1, s: "a" }], v: 0 };
+  assert_eq("{first(p).ps[0].s} {p.ps[0].s}", "z a", "an element's field through the struct's field");
+  a = Bag { v: 1, t: "" };
+  c = Bag { v: 2.5, t: "" };
+  setr(a, 1);
+  setr(c, 3);
+  assert_eq("{a.t} {c.t}", "r1 r3", "through a `&` parameter");
+}
+
+fn test_the_control() {
+  b = Bag { v: 1.5, t: "" };
+  assert_eq("{tag(b, 9).t} {tag(b, 1).t} {sgn(b, 3).t} {sgn(b, -3).t}", "big small pos neg", "the arms");
+  assert_eq("{loop1(b).t}", "x2", "each pass");
+}
