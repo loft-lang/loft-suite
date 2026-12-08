@@ -1,0 +1,80 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @catches: LOFT_NO_FN_PARAM_TARGETS — the switch reads every function-value parameter as one that may hold any, which refuses each call below.
+//
+// `@FR-B-Ref-Reshape` — A FUNCTION PARAMETER HANDED ONLY READERS ANSWERS WITH THEM (@C187).
+//
+// A function-value PARAMETER holds what the calls of its function hand it.  Here every call hands
+// `visit` a named function that only reads, directly (`walk(h, 2, count)`), through the
+// function's own recursion, around a forwarding cycle (`around` ↔ `back`), or forwarded from a
+// caller's parameter that was itself handed a reader (`via(c.els[0], c, first)`).  So the call
+// through `visit` neither grows nor removes, and an element handed beside its container, or a
+// `&` link held across the call, keeps its place: every write lands.
+//
+// CHANNEL: assertions + store leak check on both backends (`--interpret` and `--native`).
+// HOLDS: each case was also checked alone; leak and free-refusal are clean on both backends.
+// @falsified-by: tests/falsified/a-function-parameter-handed-only-readers-answers-with-them.patch — interpret exit 1 -> 0, native exit 1 -> 0
+// (scored with `LOFT_POISON=1` armed.)
+//
+struct El { v: integer, t: text }
+struct Hold { els: vector<El> }
+
+fn mk() -> Hold { Hold { els: [El { v: 1, t: "one" }, El { v: 2, t: "two" }] } }
+
+// Two readers: the only functions any call hands `visit`.
+fn count(h: Hold, k: integer) -> integer { len(h.els) + k }
+fn first(h: Hold, k: integer) -> integer { h.els[0].v * 10 + k }
+
+// Handed by name, and forwarded by its own recursion.
+fn walk(h: Hold, k: integer, visit: fn(Hold, integer) -> integer) -> integer {
+  if k > 0 { walk(h, k - 1, visit) } else { visit(h, 1) }
+}
+fn named(e: El, h: Hold) -> integer { r = walk(h, 2, count) + walk(h, 0, first); e.v += 100; r }
+
+// A forwarding cycle: `around` and `back` hand each other `visit`.
+fn around(h: Hold, k: integer, visit: fn(Hold, integer) -> integer) -> integer {
+  if k > 0 { back(h, k - 1, visit) } else { visit(h, 2) }
+}
+fn back(h: Hold, k: integer, visit: fn(Hold, integer) -> integer) -> integer { around(h, k, visit) }
+fn cycle(e: El, h: Hold) -> integer { r = back(h, 3, count); e.v += 200; r }
+
+// A parameter forwarded from the caller's own parameter, the caller handed a reader.
+fn via(e: El, h: Hold, visit: fn(Hold, integer) -> integer) -> integer { r = walk(h, 1, visit); e.v += 300; r }
+
+// A `&` link in the frame across the call.
+fn in_frame(h: Hold, visit: fn(Hold, integer) -> integer) -> integer {
+  e = &h.els[1];
+  r = walk(h, 0, visit);
+  e.v = 77;
+  e.t += "!";
+  r
+}
+
+fn test_named_readers_answer() {
+  a = mk();
+  assert_eq(named(a.els[0], a), 14, "count gives 3, first gives 11");
+  assert_eq(a.els[0].v, 101, "the write through the element lands");
+  assert_eq(len(a.els), 2, "nothing grew or went");
+}
+
+fn test_a_forwarding_cycle_answers() {
+  b = mk();
+  assert_eq(cycle(b.els[1], b), 4, "count at the end of the cycle");
+  assert_eq(b.els[1].v, 202, "the write through the element lands");
+  assert_eq(len(b.els), 2, "nothing grew or went");
+}
+
+fn test_a_forwarded_parameter_answers() {
+  c = mk();
+  assert_eq(via(c.els[0], c, first), 11, "first reads the first element");
+  assert_eq(c.els[0].v, 301, "the write through the element lands");
+  assert_eq(len(c.els), 2, "nothing grew or went");
+}
+
+fn test_a_link_in_the_frame_keeps_its_place() {
+  d = mk();
+  assert_eq(in_frame(d, count), 3, "count reads the length");
+  assert_eq(d.els[1].v, 77, "the write through the link lands");
+  assert_eq(d.els[1].t, "two!", "the text write through the link lands");
+  assert_eq(len(d.els), 2, "nothing grew or went");
+}
