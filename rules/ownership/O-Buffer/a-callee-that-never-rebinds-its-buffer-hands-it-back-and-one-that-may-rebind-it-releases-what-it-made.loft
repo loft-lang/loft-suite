@@ -1,0 +1,79 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A CALLEE THAT NEVER REBINDS ITS BUFFER HANDS IT BACK; ONE THAT MAY REBIND IT RELEASES WHAT IT
+// MADE (`@FR-O-Buffer`).  `fwd` hands the buffer it was handed on to `g` and rebinds it nowhere,
+// so the buffer names the caller's store at every free the frame emits, and each declines —
+// statically, with no compare against the entry witness; so do `fwd2` (a forward of a forward)
+// and `w1` (a forward whose argument is lifted).  `c3` promotes its local onto the buffer and
+// mints into it when the caller handed none, and `c4` builds into it through a chain: each may
+// rebind its buffer, so its exit free still asks — it releases the store the callee minted and
+// declines on the caller's.  `c3` mints only when handed no store, so it is called once before
+// the loop as well; in the loop a pooled buffer is refilled.  Every value is hand-computed.
+//
+// @falsified-by: tests/falsified/a-callee-that-never-rebinds-its-buffer-hands-it-back-and-one-that-may-rebind-it-releases-what-it-made.patch — interpret exit 1 -> 0, interpret leaked kt=102 S×1 -> clean, native exit 1 -> 0, native leaked kt=102 S×1 -> clean
+//   — the fold without its "never rebound" check.  Score it with
+//   `LOFT_STRICT_STORES=1 scripts/falsify.sh <this file> --patch <that patch>`.
+// CHANNEL: the assertion, and the suite's leak check (a store never freed) on --interpret and
+//   --native.
+// ARMED: no instrument; `LOFT_STRICT_STORES=1` names the leak.
+// WITNESS: a build that answers `c3`'s compare as statically as `fwd`'s leaves the store `c3`
+//   minted for its first call unreleased (NEVER FREED: S×1).
+// HOLDS: a forward, a forward of a forward, a forward of a lifted argument, a promoted local and
+//   a building chain — on both backends.
+
+struct S { a: integer, v: vector<integer> }
+
+fn g(n: integer) -> S { S { a: n, v: [n] } }
+
+fn fwd(n: integer) -> S { g(n + 1) }
+
+fn fwd2(n: integer) -> S { fwd(n * 2) }
+
+fn id2(p: S) -> S { p }
+
+fn w1(k: integer) -> S? {
+  if k > 0 {
+    return id2(g(k));
+  }
+  null
+}
+
+fn mk(p: S) -> S { S { a: p.a + 1, v: [] } }
+
+fn c3(k: integer) -> S? {
+  x = S { a: k, v: [k] };
+  if k > 0 {
+    return id2(x);
+  }
+  null
+}
+
+fn c4(k: integer) -> S? {
+  if k > 0 {
+    return mk(g(k));
+  }
+  null
+}
+
+fn main() {
+  s = 0;
+  // Called once with no buffer of the caller's: `c3` mints its own and answers null.
+  z3 = c3(0);
+  if z3 == null { s += 7; }
+  z4 = c4(1);
+  if z4 != null { s += z4.a * 100000; }
+  for i in 0..6 {
+    a = fwd(i);
+    s += a.a + len(a.v);
+    b = fwd2(i);
+    s += b.a;
+    c = w1(i - 2);
+    if c != null { s += c.a * 100; }
+    d = c3(i - 3);
+    if d != null { s += d.a * 1000; }
+    e = c4(i - 1);
+    if e != null { s += e.a * 10000; }
+  }
+  assert_eq(s, 343670, "first calls 7 + 200000; forwards 27 + 36, w1 1+2+3, c3 1+2, c4 2+3+4+5");
+}
