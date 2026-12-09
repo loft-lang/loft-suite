@@ -1,0 +1,81 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-F-ParamRef`, `@FR-F-ParamHeap` — a whole write through a `&` keyed parameter replaces the
+// contents of the place the argument names, as a `&vector`'s does: a local, a field, an
+// element's field.  A sibling parameter handed the same place reads the new contents, `const`
+// or not (`@FR-F-ParamHeap`: the two share the place's store).  Where the write installed a
+// store of its own instead and the caller released the one it displaced, a FIELD place had no
+// store of its own to displace: the release freed the holding record (loft#2857).
+//
+// CHANNEL: the asserts (hand-computed), the leak gate and the strict store checks.
+// Axes this file MOVES:  the right-hand side (a literal, `[]`, a call, a call that may answer
+//                        its argument, a variable, a value read from the parameter, a literal
+//                        reading it); the place (a local, a field, an element's field); the
+//                        kind (hash, sorted); a sibling handed the same place or another; the
+//                        call in a loop; a `&` forwarder.
+// Axes it HOLDS FIXED:   one record type with an integer key.
+//
+// @ARMED: LOFT_STRICT_STORES=1
+// @falsified-at: 3a1ff6f654 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 4 assertion failures -> 0, native leaked kt=104 hash<E[k]>×1 -> clean
+//   CHANNEL: the asserts — the field rows read 2:3 (main installed a store of its own and
+//   released the holding record), the same-place sibling reads 2.
+//   ARMED: LOFT_STRICT_STORES=1, which reports the field rows' use after free.
+//   HOLDS: the other rows answer the same on both trees.
+
+struct E { k: integer, v: integer }
+struct W { h: hash<E[k]>, n: integer }
+fn tot(h: hash<E[k]>) -> text { s = 0; for e in h { s += e.v; } "{len(h)}:{s}" }
+fn tots(h: sorted<E[k]>) -> text { s = 0; for e in h { s += e.v; } "{len(h)}:{s}" }
+fn mk(v: integer) -> hash<E[k]> { r: hash<E[k]> = []; r += [E { k: 1, v: v }]; r }
+fn mks(v: integer) -> sorted<E[k]> { r: sorted<E[k]> = []; r += [E { k: 1, v: v }]; r }
+fn pick(x: hash<E[k]>, p: boolean) -> hash<E[k]> { if p { x } else { mk(9) } }
+fn add(x: hash<E[k]>, d: integer) -> hash<E[k]> { r: hash<E[k]> = []; for e in x { r += [E { k: e.k, v: e.v + d }]; } r }
+fn base() -> hash<E[k]> { [E { k: 1, v: 1 }, E { k: 2, v: 2 }] }
+
+fn w_lit(h: &hash<E[k]>) { h = [E { k: 1, v: 10 }, E { k: 2, v: 20 }]; }
+fn w_empty(h: &hash<E[k]>) { h = []; }
+fn w_call(h: &hash<E[k]>) { h = mk(7); }
+fn w_join(h: &hash<E[k]>, p: boolean) { h = pick(h, p); }
+fn w_var(h: &hash<E[k]>, o: hash<E[k]>) { h = o; }
+fn w_reads(h: &hash<E[k]>) { h = add(h, 5); }
+fn w_lit_reads(h: &hash<E[k]>) { h = [E { k: 9, v: len(h) }]; }
+fn w_sib(h: &hash<E[k]>, c: const hash<E[k]>) -> integer { h = [E { k: 4, v: 4 }]; len(c) }
+fn w_sorted(h: &sorted<E[k]>) { h = mks(6); }
+fn w_sorted_lit(h: &sorted<E[k]>) { h = [E { k: 3, v: 30 }]; }
+fn fwd_amp(h: &hash<E[k]>) { w_lit(h); }
+
+fn test_the_right_hand_side() {
+  a = base(); w_lit(a); assert(tot(a) == "2:30", "literal: {tot(a)}");
+  a = base(); w_empty(a); assert(tot(a) == "0:0", "empty: {tot(a)}");
+  a = base(); w_call(a); assert(tot(a) == "1:7", "call: {tot(a)}");
+  a = base(); w_join(a, true); assert(tot(a) == "2:3", "the argument answered: {tot(a)}");
+  a = base(); w_join(a, false); assert(tot(a) == "1:9", "a collection built: {tot(a)}");
+  a = base(); o = mk(8); w_var(a, o); o += [E { k: 2, v: 100 }];
+  assert(tot(a) == "1:8" && tot(o) == "2:108", "a variable, copied: {tot(a)} {tot(o)}");
+  a = base(); w_reads(a); assert(tot(a) == "2:13", "a value read from the place: {tot(a)}");
+  a = base(); w_lit_reads(a); assert(tot(a) == "1:2", "a literal reading the place: {tot(a)}");
+}
+
+fn test_the_place() {
+  w = W { h: base(), n: 1 };
+  w_lit(w.h);
+  assert(tot(w.h) == "2:30" && w.n == 1, "a field: {tot(w.h)} {w.n}");
+  ws: vector<W> = [W { h: base(), n: 1 }];
+  w_call(ws[0].h);
+  assert(tot(ws[0].h) == "1:7", "an element's field: {tot(ws[0].h)}");
+  a = base(); fwd_amp(a); assert(tot(a) == "2:30", "a `&` forwarder: {tot(a)}");
+  a = base();
+  for i in 0..3 { w_call(a); w_join(a, i == 1); }
+  // The last pass: 1:7 written, then a collection built (i == 2).
+  assert(tot(a) == "1:9", "in a loop: {tot(a)}");
+}
+
+fn test_the_kind_and_a_sibling() {
+  s = mks(1); w_sorted(s); assert(tots(s) == "1:6", "sorted, a call: {tots(s)}");
+  s = mks(1); w_sorted_lit(s); assert(tots(s) == "1:30", "sorted, a literal: {tots(s)}");
+  // The sibling shares the place: it reads what the write left there.
+  a = base(); n = w_sib(a, a); assert(n == 1 && tot(a) == "1:4", "the same place: {n} {tot(a)}");
+  a = base(); b = base(); n = w_sib(a, b);
+  assert(n == 2 && tot(a) == "1:4", "another place: {n} {tot(a)}");
+}
