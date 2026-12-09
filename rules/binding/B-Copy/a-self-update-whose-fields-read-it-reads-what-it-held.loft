@@ -6,17 +6,22 @@
 // stored (`(E-Asgn)`), so a value naming `u` reads the record before the update.  Written in
 // place (each value bound first, then each field written), that still holds: an exchange
 // of two fields, a value computed from several, a value read through a link to `u`, a call or
-// a closure reading `u`.  Where the binding would not hold what `u` held — a record or a vector
-// read from `u`, which a temporary only views, or a value that may WRITE `u` — the update keeps
-// the copy, and reads the same.
+// a closure reading `u`.  A record or a vector read from `u` is bound as `s = u.j` is: copied
+// where a field write would change what it views (an exchange of two children).  A value that
+// may WRITE `u` (a call, a block, a closure) keeps the whole copy.  Each reads the same.
 //
 // Axes this file MOVES:  the field type (integer, text, enum, nullable, record, vector), how
 //   the value reads the base (direct, through a link, a call, a closure), whether it writes it.
-// Axes it HOLDS FIXED:   the base is the destination, a local; one update per statement.
+// Axes it HOLDS FIXED:   the base is the destination, a local; one update per statement; a
+//   function value is called directly (handed to a call, or read from a field, is not here).
 //
 // @falsified-by: tests/falsified/a-self-update-whose-fields-read-it-reads-what-it-held.patch — interpret exit 1 -> 0, interpret 3 assertion failures -> 0, native exit 1 -> 0, native 6 assertion failures -> 0
 //   (the patch stages a record value and a value that writes the base: the exchange of two
 //   children reads `4 4`, the call and the block that write the base reach `u`).
+// @falsified-by: tests/falsified/a-self-update-whose-fields-read-it-reads-what-it-held-child.patch — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 2 assertion failures -> 0
+//   (the copy rule leaves the staged temporaries out: a child bound as a view is overwritten).
+// @falsified-by: tests/falsified/a-self-update-whose-fields-read-it-reads-what-it-held-closure.patch — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 2 assertion failures -> 0
+//   (a value calling a closure is staged: the closure's writes through its capture reach `u`).
 // CHANNEL: assert — every field read back.
 // ARMED: none.
 // WITNESS: each assert names the values it read.
@@ -71,6 +76,23 @@ fn test_a_nullable_and_an_enum_field_read_the_old_values() {
   u = U { o: (u.o ?? 0) + u.hp, m: if u.m == Calm { Angry } else { Calm }, ..u };
   u = U { o: u.o! * 3, ..u };
   assert(u.o! == 3 && u.m == Angry, "{u.o ?? -1} {u.m}");
+}
+
+struct T { k: integer, l: T?, r: T? }
+
+fn test_an_exchange_of_nullable_children_reads_the_old_children() {
+  t = T { k: 1, l: T { k: 2 }, r: T { k: 3 } };
+  t = T { l: t.r, r: t.l, k: t.k * 10, ..t };
+  assert(t.k == 10 && t.l!.k == 3 && t.r!.k == 2, "children swapped: {t.k} {t.l!.k} {t.r!.k}");
+  t.l!.k = 30;
+  assert(t.r!.k == 2, "the children are apart: {t.r!.k}");
+}
+
+fn test_a_closure_writing_the_base_does_not_reach_the_update() {
+  u = mk();
+  g = fn(k: integer) -> integer { u.v += [k]; u.name = "changed"; k };
+  u = U { hp: g(4) + g(5), ..u };
+  assert(u.hp == 9 && u.name == "orc" && "{u.v}" == "[5,6]", "the base before the calls: {u.hp} {u.name} {u.v}");
 }
 
 fn test_a_closure_reading_the_base_reads_the_old_record() {
