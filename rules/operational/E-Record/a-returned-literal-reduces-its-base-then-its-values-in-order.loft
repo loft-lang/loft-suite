@@ -1,0 +1,79 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A RETURNED LITERAL REDUCES ITS BASE, THEN ITS VALUES IN ORDER (`@FR-E-Record`).  A literal a
+// function returns is built in the caller's buffer, and the values that read a parameter of
+// the same type may be computed into temporaries before the first write, so the buffer can be
+// that parameter's own record (`@FR-R-Rebind`).  Moving a value is allowed only where nothing
+// can tell: `St { tick: bump(s), ..s }` still reads the base before `bump` writes `s`, and in
+// `P { name: touch(p), a: p.a + 1, .. }` the read of `p.a` still follows `touch`'s write.
+// Both hold at a plain call and at a rebind site (`s = up(s)`); a reducer whose values only
+// compute still writes its own record.
+//
+// Axes this file MOVES:  where the effect is (a value that writes the parameter, a value
+//   written before a read of what it writes, none); the call (a plain call, a rebind).
+// Axes it HOLDS FIXED:   a by-value parameter of the returned type, written through.
+//
+// @falsified-by: tests/falsified/a-returned-literal-reduces-its-base-then-its-values-in-order.patch — interpret exit 1 -> 0, interpret 3 assertion failures -> 0, native exit 1 -> 0, native 6 assertion failures -> 0
+//   (every literal's values staged, whatever their effects).
+// CHANNEL: the asserts.
+// ARMED: nothing.
+// WITNESS: each assert's message names the fields it read.
+// HOLDS: every cell on both backends.
+
+struct St { tick: integer, score: integer, log: vector<integer> }
+struct P { a: integer, b: integer, name: text }
+
+fn mk() -> St {
+  St { tick: 0, score: 0, log: [5, 6, 7] }
+}
+
+fn bump(s: St) -> integer {
+  s.score += 100;
+  1
+}
+
+fn up(s: St) -> St {
+  St { tick: bump(s), ..s }
+}
+
+fn touch(p: P) -> text {
+  p.a = 50;
+  "t"
+}
+
+fn lit(p: P) -> P {
+  P { name: touch(p), a: p.a + 1, b: p.b }
+}
+
+fn step(s: St) -> St {
+  St { tick: s.tick + 1, score: s.score + s.tick, ..s }
+}
+
+fn test_the_base_is_read_before_a_value_writes_it() {
+  s = mk();
+  t = up(s);
+  assert(s.score == 100 && t.tick == 1 && t.score == 0, "{s.score} {t.tick} {t.score}");
+}
+
+fn test_the_base_is_read_before_a_value_writes_it_at_a_rebind() {
+  s = mk();
+  s = up(s);
+  assert(s.tick == 1 && s.score == 0 && len(s.log) == 3, "{s.tick} {s.score} {len(s.log)}");
+}
+
+fn test_a_read_follows_the_write_of_a_value_before_it() {
+  p = P { a: 1, b: 2, name: "p" };
+  q = lit(p);
+  assert(p.a == 50 && q.a == 51 && q.name == "t", "{p.a} {q.a} {q.name}");
+  p = lit(p);
+  assert(p.a == 51 && p.b == 2, "{p.a} {p.b}");
+}
+
+fn test_a_reducer_that_only_computes_writes_its_own_record() {
+  s = mk();
+  for _k in 0..4 {
+    s = step(s);
+  }
+  assert(s.tick == 4 && s.score == 6 && "{s.log}" == "[5,6,7]", "{s.tick} {s.score} {s.log}");
+}
