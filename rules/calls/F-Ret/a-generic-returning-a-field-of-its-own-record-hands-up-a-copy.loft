@@ -1,0 +1,78 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A GENERIC RETURNING A FIELD OF ITS OWN RECORD HANDS UP A COPY (`@FR-F-Ret`, `@FR-B-Copy`).
+// `q = g` copies a record, so `q.a` is a field of the instance's own record, which its scope end
+// frees: the answer is owned, and the instance copies the field into it as the concrete twin
+// copies it into its return buffer.  So does every other leaf beside it that views a store — a
+// field of the parameter on a path where another leaf mints — so the answer has one owner on
+// every path.  A return that views the parameter on EVERY path (`g.a`) is still a borrow, which
+// the caller copies.
+//
+// Axes this file MOVES:  the leaf (a field, a field of a field, a field of a copy of the copy, a
+//   slice written over the field first, a field after another field's write); the collection
+//   returned (a vector, a hash); the paths (one, an early return beside a tail of the
+//   parameter's field, a parameter's field beside a minted vector).
+// Axes it HOLDS FIXED:   the instance's type argument (`integer`); one call per test.
+// Values by hand: `g.a` is `[11, 22, 33, 44]`, `g.b.a` is `[77, 88]`, `g.h` holds `E { k: 5,
+//   v: 55 }`.  After each call the caller allocates two vectors, `[99, 98, 97, 96, 95]` and
+//   `[91, 92]`, which reuse a freed store, so an answer left viewing one reads them.
+//
+// @falsified-at: e7890598f4 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 2 assertion failures -> 0
+// @falsified-by: tests/falsified/a-generic-returning-a-field-of-its-own-record-hands-up-a-copy.patch — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 2 assertion failures -> 0
+//   (scored with `LOFT_POISON=1` armed.)
+// @catches: LOFT_NO_VIEW_RETURN_COPY — the instance hands up a view of the record it frees, or
+//   of its parameter's field as an owned answer that the caller frees a second time.
+// CHANNEL: the asserts, under the suite's leak gate.
+// ARMED: `LOFT_LEAK_CHECK=1` (the suite arms it on every run).
+// WITNESS: each assert prints the answers and the argument after the call.
+// HOLDS: every cell on both backends.
+
+struct In { a: vector<integer> }
+struct E { k: integer, v: integer }
+struct G<T> { a: vector<T>, n: integer, h: hash<E[k]>, b: In }
+
+fn field<T>(g: G<T>) -> vector<T> { q = g; q.a }
+fn nested<T>(g: G<T>) -> vector<integer> { q = g; q.b.a }
+fn chained<T>(g: G<T>) -> vector<T> { q = g; p = q; p.a }
+fn sliced<T>(g: G<T>) -> vector<T> { q = g; q.a = q.a[1..]; q.a }
+fn written<T>(g: G<T>) -> vector<T> { q = g; q.n = 5; q.a }
+fn keyed<T>(g: G<T>) -> hash<E[k]> { q = g; q.h }
+fn early<T>(g: G<T>) -> vector<T> { q = g; if g.n > 0 { return q.a; } g.a }
+fn joined<T>(g: G<T>) -> vector<T> { if g.n > 0 { return g.a; } [g.a[0]] }
+fn borrowed<T>(g: G<T>) -> vector<T> { g.a }
+
+fn made() -> G<integer> {
+  G { a: [11, 22, 33, 44], n: 1, h: [E { k: 5, v: 55 }], b: In { a: [77, 88] } }
+}
+
+fn test_a_field_of_the_own_record() {
+  g = made();
+  f = field(g);
+  n = nested(g);
+  c = chained(g);
+  s = sliced(g);
+  w = written(g);
+  x = [99, 98, 97, 96, 95];
+  y = [91, 92];
+  assert_eq("{f} {n} {c} {s} {w} | {g.a} {g.b.a} {len(x)} {len(y)}",
+    "[11,22,33,44] [77,88] [11,22,33,44] [22,33,44] [11,22,33,44] | [11,22,33,44] [77,88] 5 2", "fields");
+}
+
+fn test_a_keyed_field_of_the_own_record() {
+  g = made();
+  h = keyed(g);
+  x = [99, 98, 97, 96, 95];
+  assert_eq("{len(h)} {h[5].v} {len(g.h)} {g.h[5].v} {len(x)}", "1 55 1 55 5", "keyed");
+}
+
+fn test_every_path_has_one_owner() {
+  g = made();
+  e = early(g);
+  j = joined(g);
+  b = borrowed(g);
+  x = [99, 98, 97, 96, 95];
+  y = [91, 92];
+  assert_eq("{e} {j} {b} | {g.a} {len(x)} {len(y)}",
+    "[11,22,33,44] [11,22,33,44] [11,22,33,44] | [11,22,33,44] 5 2", "paths");
+}
