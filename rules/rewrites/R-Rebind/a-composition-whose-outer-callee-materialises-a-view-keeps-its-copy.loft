@@ -1,0 +1,93 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-R-Rebind` — A COMPOSITION WHOSE OUTER CALLEE MATERIALISES A VIEW KEEPS ITS COPY.
+// `fn two(t: Ty, …) -> Ty { ren(ren(t, a, b), b, a) }` would hand the inner `ren` the buffer
+// `two` was given and the outer `ren` that buffer as its parameter and as its own buffer.  But
+// `ren` answers a `match` over a struct enum whose last arm is the parameter itself
+// (`_ => t`): the answer is a view, materialised into the buffer behind a bare mint, then a
+// copy of the `match`'s value.  Handed its parameter's record as its buffer, that mint empties
+// the record before the `match` reads it.  So the outer callee is not safe with its parameter
+// as its buffer, and the inner call keeps its own record: every answer is the copy's, at a plain
+// call, as a comprehension's element (whose buffer is a record the loop clears and offers
+// again), three calls deep, and for every variant (a literal arm, a nested arm, the view arm).
+// A callee whose view exit is the parameter copied onto itself behind the guarded mint stays
+// safe and is still written in place (`a-rebind-whose-callee-answers-its-parameter-…`).
+//
+// Axes this file MOVES:  the variant handed in (a literal arm, a recursive arm, the view arm);
+//   the depth (two calls, three); the call (a plain call, a comprehension element, a vector
+//   element read back).
+// Axes it HOLDS FIXED:   one struct enum with a vector field and a recursive field; one callee
+//   that materialises its view exit.
+
+enum Ty {
+  Txt { dep: vector<integer> },
+  Num { n: integer },
+  Bare { k: integer },
+  Opt { inner: Ty },
+  Vec { inner: Ty, dep: vector<integer> }
+}
+
+fn moved(dep: vector<integer>, from: integer, to: integer) -> vector<integer> {
+  [for d in dep { if d == from { to } else { d } }]
+}
+
+fn ren(t: Ty, from: integer, to: integer) -> Ty {
+  match t {
+    Txt { dep } => Txt { dep: moved(dep, from, to) },
+    Opt { inner } => Opt { inner: ren(inner, from, to) },
+    Vec { inner, dep } => Vec { inner: ren(inner, from, to), dep: moved(dep, from, to) },
+    _ => t
+  }
+}
+
+fn two(t: Ty, a: integer, b: integer) -> Ty {
+  ren(ren(t, a, b), b, a)
+}
+
+fn swap(t: Ty, a: integer, b: integer) -> Ty {
+  ren(ren(ren(t, a, -2), b, a), -2, b)
+}
+
+fn show(t: Ty) -> text {
+  match t {
+    Txt { dep } => "txt{dep}",
+    Num { n } => "num{n}",
+    Bare { k } => "bare{k}",
+    Opt { inner } => "opt({show(inner)})",
+    Vec { inner, dep } => "vec({show(inner)}){dep}"
+  }
+}
+
+fn src() -> vector<Ty> {
+  [Txt { dep: [1, 2, 3] }, Bare { k: 4 }, Opt { inner: Txt { dep: [2, 9] } }, Vec { inner: Opt { inner: Num { n: 5 } }, dep: [2, 5, 1] }]
+}
+
+fn joined(ts: vector<Ty>) -> text {
+  out = "";
+  for t in ts {
+    out += "{show(t)};";
+  }
+  out
+}
+
+fn test_a_plain_call_answers_the_copy() {
+  assert(show(two(Txt { dep: [1, 2, 3] }, 1, 2)) == "txt[1,1,3]", "two over a literal arm");
+  assert(show(swap(Txt { dep: [1, 2, 3] }, 1, 2)) == "txt[2,1,3]", "swap over a literal arm");
+  assert(show(swap(Bare { k: 4 }, 1, 2)) == "bare4", "swap over the view arm");
+  assert(show(swap(Opt { inner: Bare { k: 8 } }, 1, 2)) == "opt(bare8)", "swap over a recursive arm holding the view arm");
+}
+
+fn test_a_comprehension_element_answers_the_copy() {
+  ts = [for t in src() { two(t, 1, 2) }];
+  assert(len(ts) == 4, "four elements: {len(ts)}");
+  assert(joined(ts) == "txt[1,1,3];bare4;opt(txt[1,9]);vec(opt(num5))[1,5,1];", "two, element by element: {joined(ts)}");
+}
+
+fn test_three_deep_as_an_element_answers_the_copy() {
+  ts = [for t in src() { swap(t, 1, 2) }];
+  assert(joined(ts) == "txt[2,1,3];bare4;opt(txt[1,9]);vec(opt(num5))[1,5,2];", "swap, element by element: {joined(ts)}");
+  v = [for t in src() { swap(t, 2, 9) }];
+  assert(show(v[2]) == "opt(txt[9,2])", "an element read back: {show(v[2])}");
+  assert(show(v[0]) == "txt[1,9,3]", "the first element read back: {show(v[0])}");
+}
