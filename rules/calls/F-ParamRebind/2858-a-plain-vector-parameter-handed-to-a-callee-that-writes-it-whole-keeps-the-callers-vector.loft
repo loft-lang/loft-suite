@@ -1,0 +1,74 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @catches: LOFT_NO_PARAM_HANDOFF_COPY — the callee's whole write lands in the caller's vector
+//
+// loft#2858, `@FR-F-ParamRebind`, `@FR-F-ParamGrow`, `@FR-F-ParamRef` — a plain vector parameter
+// handed to a `&vector` parameter the callee writes whole is rebound in the FORWARDER only
+// (@C188): the caller two frames up keeps its vector, and the forwarder reads the callee's for
+// the rest of its body.  A whole write through `&` fills the place the link names, which for a
+// plain parameter is the caller's vector, so the forwarder copies the parameter first.  A
+// MUTATION handed on the same way — `h.clear()`, `h += […]` — is the caller's, as it is
+// through the plain parameter itself (`@FR-F-ParamGrow`): the clear and the whole write
+// `h = []` lower alike, so the parser marks the whole write.
+//
+// CHANNEL: the asserts (hand-computed), the leak gate and the strict store checks.
+// Axes this file MOVES:  the right-hand side (a literal, `[]`, a call, a literal reading the
+//                        parameter); the element (a struct, an integer, a text, a vector); a
+//                        hand-on through a `&` forwarder; a generic `&T`; the forwarder's call in
+//                        a loop; the mutation controls (a clear, an append).
+// Axes it HOLDS FIXED:   the callee's whole write first on every path (a write on some paths is
+//                        refused: the sibling cell).
+//
+// @ARMED: LOFT_STRICT_STORES=1
+// @falsified-at: 3a1ff6f654 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 2 assertion failures -> 0
+// @falsified-by: tests/falsified/2858-a-plain-vector-parameter-handed-to-a-callee-that-writes-it-whole-keeps-the-callers-vector.patch — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 2 assertion failures -> 0
+//   CHANNEL: the asserts — the caller reads the callee's write (main: "2:30 2:30").
+//   HOLDS: leak, panic and free-refusal are equal on both trees.
+
+struct E { k: integer, v: integer }
+fn tot(h: const vector<E>) -> text { s = 0; for e in h { s += e.v; } "{len(h)}:{s}" }
+fn base() -> vector<E> { [E { k: 1, v: 1 }, E { k: 2, v: 2 }] }
+fn mkv() -> vector<E> { [E { k: 7, v: 7 }] }
+
+fn v_lit(h: &vector<E>) { h = [E { k: 1, v: 10 }, E { k: 2, v: 20 }]; }
+fn v_empty(h: &vector<E>) { h = []; }
+fn v_call(h: &vector<E>) { h = mkv(); }
+fn v_reads(h: &vector<E>) { h = [E { k: 9, v: len(h) }]; }
+fn v_clear(h: &vector<E>) { h.clear(); }
+fn v_append(h: &vector<E>) { h += [E { k: 3, v: 30 }]; }
+fn v_on(h: &vector<E>) { v_lit(h); }
+fn v_gen<T>(a: &T, b: T) { a = b; }
+fn ints(h: &vector<integer>) { h = [7, 8, 9]; }
+fn texts(h: &vector<text>) { h = ["x", "y"]; }
+fn nested(h: &vector<vector<integer>>) { h = [[1], [2, 3]]; }
+
+fn f_lit(h: vector<E>) -> text { v_lit(h); tot(h) }
+fn f_empty(h: vector<E>) -> text { v_empty(h); tot(h) }
+fn f_call(h: vector<E>) -> text { v_call(h); tot(h) }
+fn f_reads(h: vector<E>) -> text { v_reads(h); tot(h) }
+fn f_clear(h: vector<E>) -> text { v_clear(h); tot(h) }
+fn f_append(h: vector<E>) -> text { v_append(h); tot(h) }
+fn f_on(h: vector<E>) -> text { v_on(h); tot(h) }
+fn f_gen(h: vector<E>) -> text { v_gen(h, mkv()); tot(h) }
+fn f_loop(h: vector<E>) -> text { r = ""; for _i in 0..2 { v_call(h); r += tot(h); } r }
+fn f_ints(h: vector<integer>) -> text { ints(h); "{h}" }
+fn f_texts(h: vector<text>) -> text { texts(h); "{h}" }
+fn f_nested(h: vector<vector<integer>>) -> text { nested(h); "{h}" }
+
+fn test_a_whole_write_stays_in_the_forwarder() {
+  a = base(); r = f_lit(a); assert(r == "2:30" && tot(a) == "2:3", "literal: {r} {tot(a)}");
+  a = base(); r = f_empty(a); assert(r == "0:0" && tot(a) == "2:3", "empty: {r} {tot(a)}");
+  a = base(); r = f_call(a); assert(r == "1:7" && tot(a) == "2:3", "call: {r} {tot(a)}");
+  a = base(); r = f_reads(a); assert(r == "1:2" && tot(a) == "2:3", "reads it: {r} {tot(a)}");
+  a = base(); r = f_on(a); assert(r == "2:30" && tot(a) == "2:3", "a hand-on: {r} {tot(a)}");
+  a = base(); r = f_gen(a); assert(r == "1:7" && tot(a) == "2:3", "a generic: {r} {tot(a)}");
+  a = base(); r = f_loop(a); assert(r == "1:71:7" && tot(a) == "2:3", "in a loop: {r} {tot(a)}");
+  i = [1, 2]; r = f_ints(i); assert(r == "[7,8,9]" && "{i}" == "[1,2]", "integers: {r} {i}");
+  t = ["p"]; r = f_texts(t); assert(r == "[\"x\",\"y\"]" && "{t}" == "[\"p\"]", "texts: {r} {t}");
+  n = [[5]]; r = f_nested(n); assert(r == "[[1],[2,3]]" && "{n}" == "[[5]]", "vectors: {r} {n}");
+}
+
+fn test_a_mutation_reaches_the_caller() {
+  a = base(); r = f_clear(a); assert(r == "0:0" && tot(a) == "0:0", "a clear: {r} {tot(a)}");
+  a = base(); r = f_append(a); assert(r == "3:33" && tot(a) == "3:33", "an append: {r} {tot(a)}");
+}
