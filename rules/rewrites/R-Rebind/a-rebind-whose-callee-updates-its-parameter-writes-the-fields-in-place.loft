@@ -1,0 +1,123 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-R-Rebind` — A REBIND WHOSE CALLEE UPDATES ITS PARAMETER WRITES THE FIELDS IN PLACE.
+// `s = step(s)` with `step` answering `St { tick: s.tick + 1, ..s }` hands `s`'s own record in
+// as the buffer: the update's base copy is a record copied onto itself, which leaves it as it
+// is, and the named fields are written into it, each value computed before the first write
+// (@PLN236 C17 U4).  Every answer is the copy's: two exits, an exchange of two fields, a write
+// to the parameter before the update, a view of a field taken before the call.  A plain call
+// leaves its argument alone, and an element target, a text value, a child exchange, a vector
+// built from the parameter and a value with an effect keep the copy and answer the same.
+//
+// Axes this file MOVES:  the callee's exits (one update, two, an update after a write); what
+//   the values read (scalars, an exchange, a text, a child, a vector); the call (a rebind of a
+//   local, of an element, a plain call); a view held across the call.
+// Axes it HOLDS FIXED:   one by-value parameter of the returned type.
+//
+// @falsified-by: tests/falsified/a-rebind-whose-callee-updates-its-parameter-writes-the-fields-in-place.patch — interpret exit 1 -> 0, interpret 3 assertion failures -> 0, native exit 1 -> 0, native 6 assertion failures -> 0
+//   (a record copied onto itself is copied, on both backends: the premise the admission rests on).
+// CHANNEL: the asserts.
+// ARMED: nothing.
+// WITNESS: each assert's message names the fields it read.
+// HOLDS: `a-returned-literal-reduces-its-base-then-its-values-in-order` (`@FR-E-Record`).
+
+struct In { a: integer }
+struct St { tick: integer, score: integer, name: text, i: In, j: In, log: vector<integer> }
+
+fn mk() -> St {
+  St { tick: 0, score: 0, name: "orc", i: In { a: 3 }, j: In { a: 4 }, log: [5, 6, 7] }
+}
+
+fn sh(s: St) -> text {
+  "{s.tick} {s.score} {s.name} {s.i.a} {s.j.a} {s.log}"
+}
+
+fn step(s: St) -> St {
+  St { tick: s.tick + 1, score: s.score + s.tick, ..s }
+}
+
+fn flip(s: St) -> St {
+  St { tick: s.score, score: s.tick, ..s }
+}
+
+fn clamp(s: St) -> St {
+  if s.tick > 1 { St { tick: 0, ..s } } else { St { tick: s.tick + 1, ..s } }
+}
+
+fn first(s: St) -> St {
+  s.score = 7;
+  St { tick: s.score + 1, ..s }
+}
+
+fn rename(s: St) -> St {
+  St { name: "{s.name}!", ..s }
+}
+
+fn swap(s: St) -> St {
+  St { i: s.j, j: s.i, ..s }
+}
+
+fn grow(s: St, n: integer) -> St {
+  St { tick: s.tick + n, log: s.log + [n], ..s }
+}
+
+fn bump(s: St) -> integer {
+  s.score += 100;
+  1
+}
+
+fn up(s: St) -> St {
+  St { tick: bump(s), ..s }
+}
+
+fn test_a_reducer_and_an_exchange() {
+  s = mk();
+  for _k in 0..4 {
+    s = step(s);
+  }
+  assert(sh(s) == "4 6 orc 3 4 [5,6,7]", sh(s));
+  s.score = 9;
+  s = flip(s);
+  assert(sh(s) == "9 4 orc 3 4 [5,6,7]", sh(s));
+}
+
+fn test_two_exits_and_a_write_before_the_update() {
+  s = mk();
+  for _k in 0..4 {
+    s = clamp(s);
+  }
+  assert(s.tick == 1, "{s.tick}");
+  s = first(s);
+  assert(sh(s) == "8 7 orc 3 4 [5,6,7]", sh(s));
+}
+
+fn test_a_view_taken_before_the_call_keeps_its_value() {
+  s = mk();
+  v = s.log;
+  s = step(s);
+  s.log += [8];
+  assert("{v}" == "[5,6,7]" && sh(s) == "1 0 orc 3 4 [5,6,7,8]", "{v} | {sh(s)}");
+}
+
+fn test_a_plain_call_and_an_element_leave_the_rest_alone() {
+  s = mk();
+  t = step(s);
+  t.log += [8];
+  assert(sh(s) == "0 0 orc 3 4 [5,6,7]" && sh(t) == "1 0 orc 3 4 [5,6,7,8]", "{sh(s)} | {sh(t)}");
+  h = [mk(), mk()];
+  h[1] = step(h[1]);
+  assert(sh(h[0]) == "0 0 orc 3 4 [5,6,7]" && sh(h[1]) == "1 0 orc 3 4 [5,6,7]", "{sh(h[0])} | {sh(h[1])}");
+}
+
+fn test_the_copies_it_keeps_answer_the_same() {
+  s = mk();
+  s = rename(s);
+  s = rename(s);
+  s = swap(s);
+  s.i.a = 40;
+  s = grow(s, 2);
+  assert(sh(s) == "2 0 orc!! 40 3 [5,6,7,2]", sh(s));
+  s = up(s);
+  assert(s.tick == 1 && s.score == 0, "{s.tick} {s.score}");
+}
