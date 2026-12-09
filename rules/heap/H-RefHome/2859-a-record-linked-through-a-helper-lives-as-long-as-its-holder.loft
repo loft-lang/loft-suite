@@ -1,0 +1,82 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// @FR-H-RefHome, @FR-H-Drop: a record a stored `reference<T>` names lives as long as its
+// holder however the reference got there, so a window made in an inner block and linked
+// into a mesh that leaves the block closes once, after the mesh's last draw.  The compiler
+// learns that a callee links one argument into another from the callee's summary; the
+// summary named the PARAMETER'S VARIABLE where the call site read an ARGUMENT POSITION, and
+// a helper whose return buffer was renamed onto its hidden parameter has a local between
+// them, so the link was dropped and the window closed at its block's end, before the mesh
+// drew on it (loft#2859).  A `&` parameter's link went unseen as well: its type is a link
+// the summary did not peel (@FR-B-Ref-Uniform), and the call spells its argument as one.
+//
+// Axes this file MOVES:  how the reference reaches the holder (the method that stores it,
+//                        a helper answering its result, two helpers deep, a helper with a
+//                        leading scalar parameter, a `&` parameter written in the callee).
+// Axes it HOLDS FIXED:   the window is a named local of an inner block, the mesh outlives
+//                        it in the enclosing block; the drop writes into a log the test owns,
+//                        read after the scenario's function returned.
+// Controls: direct (the method called in the block, which the summary always saw).
+// Hand-computed: each scenario logs `drew1 close<id>/1 `: one draw, then one close that saw it.
+// @falsified-by: tests/falsified/2859-a-record-linked-through-a-helper-lives-as-long-as-its-holder.patch — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 1 assertion failures -> 0
+//   CHANNEL: the asserts on the drop log (the first that fails stops the run).
+//   WITNESS: `through a helper: got close2/0 drew1 , want drew1 close2/1 ` — the window
+//   closed at its block's end with no draw, and the mesh drew on it after.
+//   ARMED: no instrument.
+//   HOLDS: the direct control passes on BOTH trees; no leak, panic or refusal moves.
+struct Log { s: text }
+struct Win { id: integer, draws: integer, log: reference<Log> }
+fn OpDrop(self: Win) { self.log.s += "close{self.id}/{self.draws} "; }
+struct Mesh { n: integer, win: reference<Win> }
+fn mesh(self: Win, n: integer) -> Mesh { Mesh { n: n, win: self } }
+fn draw(self: Mesh) { self.win.draws += 1; }
+fn made(w: Win) -> Mesh { w.mesh(9) }
+fn made_twice(w: Win) -> Mesh { made(w) }
+fn made_at(n: integer, w: Win) -> Mesh { w.mesh(n) }
+fn attach(m: &Mesh, w: Win) { m.win = w; }
+
+fn direct(l: Log) {
+  m = { w = Win { id: 1, draws: 0, log: l }; w.mesh(9) };
+  m.draw();
+  l.s += "drew{m.win.draws} ";
+}
+fn through_a_helper(l: Log) {
+  m = { w = Win { id: 2, draws: 0, log: l }; made(w) };
+  m.draw();
+  l.s += "drew{m.win.draws} ";
+}
+fn two_helpers_deep(l: Log) {
+  m = { w = Win { id: 3, draws: 0, log: l }; made_twice(w) };
+  m.draw();
+  l.s += "drew{m.win.draws} ";
+}
+fn after_a_scalar(l: Log) {
+  m = { w = Win { id: 4, draws: 0, log: l }; made_at(7, w) };
+  m.draw();
+  l.s += "drew{m.win.draws} ";
+}
+fn through_a_ref_parameter(l: Log) {
+  m = { w0 = Win { id: 0, draws: 0, log: l }; w0.mesh(1) };
+  { w = Win { id: 5, draws: 0, log: l }; attach(m, w); }
+  m.draw();
+  l.s += "drew{m.win.draws} ";
+}
+
+fn main() {
+  l = Log { s: "" };
+  direct(l);
+  assert_eq(l.s, "drew1 close1/1 ", "direct");
+  l.s = "";
+  through_a_helper(l);
+  assert_eq(l.s, "drew1 close2/1 ", "through a helper");
+  l.s = "";
+  two_helpers_deep(l);
+  assert_eq(l.s, "drew1 close3/1 ", "two helpers deep");
+  l.s = "";
+  after_a_scalar(l);
+  assert_eq(l.s, "drew1 close4/1 ", "after a scalar");
+  l.s = "";
+  through_a_ref_parameter(l);
+  assert(l.s.starts_with("drew1 ") && l.s.contains("close5/1 ") && !l.s.contains("close5/0"), "through a & parameter: {l.s}");
+}
