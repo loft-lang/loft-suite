@@ -1,0 +1,113 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-B-Copy` — AN UPDATE INTO A PLACE WHOSE BASE IS IT READS WHAT IT HELD.
+// `v[i] = U { f: e, ..v[i] }` is the copy `d = v[i]`, the field writes `d.f = e` and the write
+// `v[i] = d`, every `e` computed before any field is stored (`(E-Asgn)`): a value naming the
+// place reads the record before the update, and the record written is the one the base was
+// read from.  Written into the place (each value bound first, then each field written), that
+// still holds for an element, a field, a field of an element, through a loop variable and a
+// capture; an exchange of two children leaves them apart.  A value that writes the index, grows
+// the container or calls a closure writing the element keeps the copy, and reads the same.
+//
+// Axes this file MOVES:  the place (element by a constant, by a tested index, by a loop index;
+//   a field; a field of an element; through a loop variable; through a capture), the field type
+//   (integer, text, record, vector), what a value writes (nothing, the index, the container,
+//   the element through a closure).
+// Axes it HOLDS FIXED:   the update is the assignment's whole value, its base that same place.
+//
+// @falsified-by: tests/falsified/an-update-into-a-place-whose-base-is-it-reads-what-it-held.patch — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 2 assertion failures -> 0
+//   (the place staged whatever its values write).
+// CHANNEL: assert — every field read back.
+// ARMED: none.
+// WITNESS: each assert names the values it read.
+// HOLDS: `a-self-update-whose-fields-read-it-reads-what-it-held` beside it (a local).
+
+struct In { a: integer }
+struct U { hp: integer, y: integer, name: text, i: In, j: In, v: vector<integer> }
+struct H { us: vector<U>, u: U, n: integer }
+
+fn mk() -> vector<U> {
+  [U { hp: 1, y: 2, name: "orc", i: In { a: 3 }, j: In { a: 4 }, v: [5, 6] },
+   U { hp: 10, y: 5, name: "elf", i: In { a: 30 }, j: In { a: 40 }, v: [50] }]
+}
+
+fn sh(u: U) -> text {
+  "{u.hp} {u.y} {u.name} {u.i.a} {u.j.a} {u.v}"
+}
+
+fn test_an_element_reads_its_old_fields() {
+  v = mk();
+  v[0] = U { hp: v[0].y, y: v[0].hp, name: "{v[0].name}!", ..v[0] };
+  assert(sh(v[0]) == "2 1 orc! 3 4 [5,6]" && sh(v[1]) == "10 5 elf 30 40 [50]", "{sh(v[0])} | {sh(v[1])}");
+}
+
+fn test_an_exchange_of_an_element_s_children_leaves_them_apart() {
+  v = mk();
+  v[0] = U { i: v[0].j, j: v[0].i, ..v[0] };
+  v[0].i.a = 40;
+  assert(sh(v[0]) == "1 2 orc 40 3 [5,6]", sh(v[0]));
+}
+
+fn test_a_vector_field_from_another_element_is_apart() {
+  v = mk();
+  v[0] = U { v: v[1].v + [7], hp: v[1].hp, ..v[0] };
+  v[1].v += [9];
+  assert(sh(v[0]) == "10 2 orc 3 4 [50,7]" && sh(v[1]) == "10 5 elf 30 40 [50,9]", "{sh(v[0])} | {sh(v[1])}");
+}
+
+fn test_a_field_and_a_field_of_an_element() {
+  h = H { us: mk(), u: mk()[0], n: 0 };
+  h.u = U { hp: h.u.hp + 10, i: h.u.j, j: h.u.i, ..h.u };
+  h.u.i.a = 99;
+  h.us[1] = U { y: h.us[1].y * 3, ..h.us[1] };
+  h.us[0].i = In { a: h.us[0].i.a + 1, ..h.us[0].i };
+  assert(sh(h.u) == "11 2 orc 99 3 [5,6]", sh(h.u));
+  assert(sh(h.us[0]) == "1 2 orc 4 4 [5,6]" && sh(h.us[1]) == "10 15 elf 30 40 [50]", "{sh(h.us[0])} | {sh(h.us[1])}");
+}
+
+fn test_an_index_tested_and_a_loop_index() {
+  v = mk();
+  i = 1;
+  if i < len(v) {
+    v[i] = U { hp: v[i].hp + i, ..v[i] };
+  }
+  for k in 0..len(v) {
+    v[k] = U { hp: v[k].hp * 2, ..v[k] };
+  }
+  assert(v[0].hp == 2 && v[1].hp == 22, "{v[0].hp} {v[1].hp}");
+}
+
+fn test_through_a_loop_variable_and_a_capture() {
+  hs = [H { us: [], u: mk()[0], n: 0 }, H { us: [], u: mk()[1], n: 1 }];
+  for e in hs {
+    e.u = U { hp: e.u.hp + 100, ..e.u };
+  }
+  h = H { us: [], u: mk()[0], n: 0 };
+  g = fn() { h.u = U { y: h.u.y + 1, ..h.u }; };
+  g();
+  g();
+  assert(hs[0].u.hp == 101 && hs[1].u.hp == 110 && h.u.y == 4, "{hs[0].u.hp} {hs[1].u.hp} {h.u.y}");
+}
+
+fn test_a_value_writing_the_index_writes_the_record_the_base_came_from() {
+  v = mk();
+  i = 0;
+  if i < len(v) {
+    v[i] = U { hp: { i = 1; 50 }, ..v[i] };
+  }
+  assert(sh(v[0]) == "50 2 orc 3 4 [5,6]" && sh(v[1]) == "10 5 elf 30 40 [50]", "{sh(v[0])} | {sh(v[1])}");
+}
+
+fn test_a_value_growing_the_container_does_not_reach_the_update() {
+  v = mk();
+  v[0] = U { hp: { v += [mk()[1]]; 7 }, ..v[0] };
+  assert(sh(v[0]) == "7 2 orc 3 4 [5,6]" && len(v) == 3, "{sh(v[0])} {len(v)}");
+}
+
+fn test_a_closure_writing_the_element_does_not_reach_the_update() {
+  v = mk();
+  g = fn() -> integer { v[0].name = "elf"; 1 };
+  v[0] = U { hp: g(), ..v[0] };
+  assert(sh(v[0]) == "1 2 orc 3 4 [5,6]", sh(v[0]));
+}
