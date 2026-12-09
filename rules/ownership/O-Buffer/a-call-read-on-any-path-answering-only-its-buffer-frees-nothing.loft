@@ -1,0 +1,71 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A CALL READ ON ANY PATH, ANSWERING ONLY ITS BUFFER, FREES NOTHING (`@FR-O-Buffer`).  A call
+// read only for a field gets a pooled buffer and a guard that frees the answer when it is not
+// that buffer.  `tok_at` answers its buffer on every exit, so wherever the call sits — a loop's
+// condition, the right side of `||` (run on some passes only), a `match` on it that leaves early
+// — the slot holding its answer holds null or the buffer's store, and the guard frees nothing:
+// the compiler drops it.  `moved` answers a store of its own on one exit (it rebinds its
+// buffer), so the same shapes over it keep their guards, which free that store.
+// Every value is hand-computed.
+//
+// @falsified-by: tests/falsified/a-call-read-on-any-path-answering-only-its-buffer-frees-nothing.patch — interpret exit 1 -> 0, interpret leaked kt=102 Tok×2 -> clean; native INERT (expected for a
+//   — the guards over `moved` dropped too.  Native is INERT: the C writer builds `moved`'s
+//   literal exit in its caller's buffer, so there every exit answers the buffer.  Score it
+//   with `LOFT_STRICT_STORES=1 scripts/falsify.sh <this file> --patch <that patch>`.
+// CHANNEL: the assertions, and the suite's leak check on --interpret and --native.
+// ARMED: no instrument; `LOFT_STRICT_STORES=1` names the leak.
+// WITNESS: a build that drops the guards over `moved` too leaves each store it answered
+//   unreleased (NEVER FREED: Tok×2 on the interpreter).
+// HOLDS: the loop condition, `||`'s right side on some passes, a `match` arm's early exit, the
+//   fall-through, over the deciding callee and the keeping one.
+
+struct Tok { kind: integer, tag: text }
+
+fn tok_at(v: const vector<Tok>, i: integer) -> Tok {
+  t = v[i] ?? Tok { kind: 0, tag: "end" };
+  t
+}
+
+fn moved(v: const vector<Tok>, i: integer) -> Tok {
+  d = tok_at(v, i);
+  if d.kind == 2 { return Tok { kind: 2, tag: "own" }; }
+  d
+}
+
+fn ones(v: const vector<Tok>) -> integer {
+  i = 0;
+  while tok_at(v, i).kind == 1 { i += 1; }
+  i
+}
+
+fn either(v: const vector<Tok>) -> integer {
+  i = 0;
+  while tok_at(v, i).kind == 1 || tok_at(v, i).kind == 2 { i += 1; }
+  i
+}
+
+fn either_moved(v: const vector<Tok>) -> integer {
+  i = 0;
+  while moved(v, i).kind == 1 || moved(v, i).kind == 2 { i += 1; }
+  i
+}
+
+fn kind_score(v: const vector<Tok>, i: integer) -> integer {
+  match tok_at(v, i).kind {
+    1 => { return 10; }
+    2 => { return 20; }
+    _ => {}
+  }
+  0
+}
+
+fn main() {
+  v = [Tok { kind: 1, tag: "a" }, Tok { kind: 1, tag: "b" }, Tok { kind: 2, tag: "c" },
+       Tok { kind: 1, tag: "d" }, Tok { kind: 3, tag: "e" }];
+  assert_eq(ones(v), 2, "two ones lead");
+  assert_eq(either(v), 4, "1, 1, 2, 1, then 3 stops it");
+  assert_eq(either_moved(v), 4, "the same over the callee that keeps its guards");
+  assert_eq(kind_score(v, 0) + kind_score(v, 2) + kind_score(v, 4), 30, "10 + 20 + 0");
+}
