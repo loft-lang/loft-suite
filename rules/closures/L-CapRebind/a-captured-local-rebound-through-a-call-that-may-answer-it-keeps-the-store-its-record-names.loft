@@ -1,0 +1,43 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// The rule this cell guards: `@FR-L-CapRebind`.
+// @falsified-by: tests/falsified/a-captured-local-rebound-through-a-call-that-may-answer-it-keeps-the-store-its-record-names.patch — interpret exit 1 -> 0, native exit 1 -> 0
+//   CHANNEL: store faults — the bad tree frees the store the closure's record still names.
+//   ARMED: LOFT_STRICT_STORES=1 on the interpreter; native reports the double free unarmed.
+//   WITNESS: interpret "2 store-lifetime violation(s)"; native "a store was freed twice".
+//   HOLDS: the values are equal on both trees wherever the run completes.
+//
+// A CAPTURED LOCAL REBOUND THROUGH A CALL THAT MAY ANSWER IT KEEPS THE STORE ITS RECORD NAMES.
+// `c = pick(c, p)` rebinds a keyed local a closure captured, through a callee that answers its
+// argument on one path and a collection it built on the other.  The rebind moves `c` onto a
+// fresh store first, because the closure's record still names the old one (`@FR-L-CapRebind`),
+// and then copies the answer in.  Whether the answer is given up is decided after the call by
+// comparing its store with the stores the arguments hold (`@FR-O-Move`); `c` no longer holds
+// the old store by then, so the compare reads the record's slot as well.  Without that, the
+// answer `pick(c, true)` hands back — the old store — is freed while the closure still reads it.
+//
+// Axes this file MOVES:  the path the callee takes (its argument, a collection it built); once
+//                        or on every pass of a loop, alternating.
+// Axes it HOLDS FIXED:   a keyed local captured by one closure; the callee's argument is the
+//                        local itself.
+
+struct E { k: integer, v: integer }
+fn mk(v: integer) -> hash<E[k]> { r: hash<E[k]> = []; r += [E { k: 1, v: v }]; r }
+fn tot(c: hash<E[k]>) -> integer { t = 0; for e in c { t += e.v; } t }
+fn pick(h: hash<E[k]>, p: boolean) -> hash<E[k]> { if p { h } else { mk(1) } }
+
+fn kept() -> integer { c = mk(5); f = fn() -> integer { tot(c) }; c = pick(c, true); f() * 100 + tot(c) }
+fn built() -> integer { c = mk(5); f = fn() -> integer { tot(c) }; c = pick(c, false); f() * 100 + tot(c) }
+fn every_pass() -> integer {
+  s = 0;
+  for i in 0..4 { c = mk(5); f = fn() -> integer { tot(c) }; c = pick(c, i % 2 == 0); s += f() * 100 + tot(c); }
+  s
+}
+
+fn test_a_captured_local_rebound_through_a_join_callee() {
+  // The record reads 5 throughout; `c` reads the answer: 5 kept, 1 built.
+  assert(kept() == 505, "the argument answered: {kept()}");
+  assert(built() == 501, "a collection built: {built()}");
+  // 505 + 501 + 505 + 501.
+  assert(every_pass() == 2012, "every pass: {every_pass()}");
+}
