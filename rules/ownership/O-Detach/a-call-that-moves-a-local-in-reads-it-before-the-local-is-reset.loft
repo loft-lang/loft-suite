@@ -1,0 +1,86 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @catches: LOFT_NO_ADOPT_FIRST_BIND+LOFT_NO_MOVED_FRESH — with the copy arm taken and the cure off, the local is reset before the call that moves it in: the callee is handed null, each answer of the parameter reads null, and the store the local held is never released.
+// @falsified-at: 0b97ed3440 with LOFT_NO_ADOPT_FIRST_BIND=1 LOFT_NO_MOVED_FRESH=1 — interpret exit 1 -> 0
+//   CHANNEL: the assertions — the callee is handed null, so each answer of the parameter reads
+//   null; LOFT_STRICT_STORES=1 also reports the store the local held as never freed.
+//   HOLDS: --native passes either way (the C writer makes its store after the call), and the
+//   controls pass on the interpreter too.
+//
+// `@FR-O-Detach` — A CALL THAT MOVES A LOCAL IN READS IT BEFORE THE LOCAL IS RESET.
+// `t = f(t)` calls f's moved variant (`@FR-F-ParamHeap`): the callee owns the store `t`
+// held and frees it on every exit that does not answer it.  Where the rebind copies the
+// answer instead of adopting it (`LOFT_NO_ADOPT_FIRST_BIND=1`), the local's detach — its
+// reset to the sentinel — comes after the call has read it, and the copy lands in a fresh
+// store whose source-free releases a moved store answered back.
+//
+// The moved variant is made for a callee with an early `return` and an exit answering a
+// call's fresh record (`early`, `bound`, `elsewhere`, `tail`).  Every test calls twice, so
+// a store freed in the first round and reused in the second shows.  The two controls
+// answer a literal (`literal`) or choose in a value `if` (`value_if`): no moved variant.
+// Every value is hand-computed; LOFT_STRICT_STORES=1 and LOFT_POISON=1 answer the same.
+//
+// Held FIXED, so NOT measured here: the record type (an integer and a nullable link), a
+// nullable local, one moved parameter.
+
+struct N { k: integer, left: N? }
+
+fn grow(t: N?, k: integer) -> N { N { k: k + (t.k ?? 0) } }
+
+fn early(t: N?, k: integer) -> N? { if k % 2 == 1 { return t; } grow(t, k) }
+fn bound(t: N?, k: integer) -> N? { if k % 2 == 1 { return t; } x = grow(t, k); x }
+fn elsewhere(t: N?, k: integer) -> N? { if k % 2 == 1 { return t; } grow(null, k) }
+fn tail(t: N?, k: integer) -> N? { if k % 2 == 0 { return grow(t, k); } t }
+fn literal(t: N?, k: integer) -> N? { if k % 2 == 1 { return t; } N { k: 9 } }
+fn value_if(t: N?, k: integer) -> N? { if k % 2 == 1 { t } else { grow(t, k) } }
+
+fn test_an_early_return_of_the_parameter_answers_it() {
+  for round in 0..2 {
+    // 1 keeps 1, 2 -> 3, 3 keeps 3, 4 -> 7
+    e: N? = N { k: 1 + round * 100 };
+    for k in [1, 2, 3, 4] { e = early(e, k); }
+    assert(e.k == 7 + round * 100, "early {e.k}");
+  }
+}
+
+fn test_a_bound_answer_beside_the_parameter() {
+  for round in 0..2 {
+    e: N? = N { k: 41 };
+    e = bound(e, 1);
+    assert(e.k == 41, "bound keeps {e.k}");
+    e = bound(e, 2);
+    assert(e.k == 43, "bound grows {e.k}");
+  }
+}
+
+fn test_a_call_not_handed_the_parameter() {
+  for round in 0..2 {
+    e: N? = N { k: 41 };
+    e = elsewhere(e, 1);
+    assert(e.k == 41, "elsewhere keeps {e.k}");
+    e = elsewhere(e, 2);
+    assert(e.k == 2, "elsewhere replaces {e.k}");
+  }
+}
+
+fn test_the_parameter_answered_at_the_tail() {
+  for round in 0..2 {
+    e: N? = N { k: 41 };
+    e = tail(e, 1);
+    assert(e.k == 41, "tail keeps {e.k}");
+    e = tail(e, 2);
+    assert(e.k == 43, "tail grows {e.k}");
+  }
+}
+
+fn test_the_controls_make_no_moved_variant() {
+  for round in 0..2 {
+    a: N? = N { k: 41 };
+    a = literal(a, 1);
+    a = literal(a, 2);
+    b: N? = N { k: 41 };
+    b = value_if(b, 1);
+    b = value_if(b, 2);
+    assert(a.k == 9 && b.k == 43, "controls {a.k} {b.k}");
+  }
+}

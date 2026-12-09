@@ -1,0 +1,47 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @catches: LOFT_NO_PARAM_HANDOFF_COPY — the callee's null write releases the caller's record
+//
+// `@FR-F-ParamRebind`, `@FR-F-ParamRef` — a plain `S?` parameter handed to a `&S?` parameter the
+// callee writes null (or points at another record) is rebound in the FORWARDER only (@C188): the
+// null write releases the record the place held, in the callee, so the forwarder hands it a copy
+// of its own, and the caller two frames up keeps its record.  A null argument stays null in the
+// copy: the callee may read it before, or instead of, writing it.
+//
+// CHANNEL: the asserts (hand-computed), the leak gate and the strict store checks.
+// Axes this file MOVES:  what the callee writes (null, a record); what the forwarder does before
+//                        the hand-off (nothing, a read, a rebind on every path, a rebind on some
+//                        paths); a null argument; a hand-on through a `&` forwarder.
+// Axes it HOLDS FIXED:   the callee's write first on every path (a write on some paths is
+//                        refused, as a record's is).
+//
+// @ARMED: LOFT_STRICT_STORES=1
+// @falsified-by: tests/falsified/a-plain-optional-parameter-handed-to-a-callee-that-writes-it-null-keeps-the-callers-record.patch — interpret exit 1 -> 0, native exit 1 -> 0
+//   CHANNEL: the asserts — the forwarder's copy gone, the caller's record is released.
+//   HOLDS: leak, panic and free-refusal are equal on both trees.
+
+struct S { n: integer, tag: text }
+fn shw(r: const S?) -> text { if r == null { "null" } else { "{(r?).n}" } }
+fn w_null(r: &S?) { r = null; }
+fn w_val(r: &S?) { r = S { n: 9, tag: "nine" }; }
+fn on(r: &S?) { w_null(r); }
+
+fn fw(x: S?) -> text { w_null(x); shw(x) }
+fn fw_read(x: S?) -> text { y = shw(x); w_null(x); "{y} {shw(x)}" }
+fn fw_rebound(x: S?) -> text { x = S { n: 8, tag: "eight" }; w_null(x); shw(x) }
+fn fw_some(x: S?, p: boolean) -> text { if p { x = S { n: 8, tag: "eight" }; } w_null(x); shw(x) }
+fn fw_val(x: S?) -> text { w_val(x); shw(x) }
+fn fw_on(x: S?) -> text { on(x); shw(x) }
+
+fn test_the_caller_keeps_its_record() {
+  t: S? = S { n: 5, tag: "t" };
+  r = fw(t); assert(r == "null" && shw(t) == "5", "a null write: {r} {shw(t)}");
+  r = fw_read(t); assert(r == "5 null" && shw(t) == "5", "read first: {r} {shw(t)}");
+  r = fw_rebound(t); assert(r == "null" && shw(t) == "5", "rebound first: {r} {shw(t)}");
+  r = fw_some(t, true); assert(r == "null" && shw(t) == "5", "rebound on this path: {r} {shw(t)}");
+  r = fw_some(t, false); assert(r == "null" && shw(t) == "5", "not rebound: {r} {shw(t)}");
+  r = fw_on(t); assert(r == "null" && shw(t) == "5", "a hand-on: {r} {shw(t)}");
+  u: S? = null;
+  r = fw(u); assert(r == "null" && u == null, "a null argument: {r}");
+  r = fw_val(u); assert(r == "9" && u == null, "a null argument written a record: {r}");
+}
