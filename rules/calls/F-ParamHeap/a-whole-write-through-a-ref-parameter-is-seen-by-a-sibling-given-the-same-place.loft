@@ -1,0 +1,111 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A WHOLE-VALUE WRITE THROUGH A `&` PARAMETER IS SEEN BY A SIBLING GIVEN THE SAME PLACE
+// (`@FR-F-ParamHeap`).  The write replaces the place's contents, so a sibling parameter handed the
+// same place — the same variable, a field of it, a parameter of a frame above — reads the new
+// value, as it reads a field write; `const` on the sibling restricts writes through its name only.
+// This holds for a record and a vector, on some paths and on all, in a loop, and through a plain
+// parameter forwarded to the `&` (`@FR-F-ParamRebind`: the caller of the forwarder keeps its own).
+// The cells are @PLN239's q5 analysis (`probes/p4q5/`), each value computed by hand.
+//
+// CHANNEL: assertion failures on --interpret and --native.
+// ARMED: no instrument; ordinary assertions plus the suite's leak check.
+// WITNESS: a sibling that keeps the value it was given reads the OLD record (`50` for `0`,
+//   `7/old/1` for `1/new/1`), and a write through a plain sibling after the replace is lost
+//   (`100 1` for `198 99`).
+// HOLDS: record, field projection, vector, conditional write, forwarded plain parameter, loop,
+//   writable sibling, a sibling one frame up, a forwarder that may share — on both backends.
+
+struct S { n: integer, tag: text }
+struct In { k: integer, s: text }
+struct T { inner: In, m: integer }
+
+fn reset(r: &S, c: const S) -> integer {
+  r = S { n: 0, tag: "fresh" };
+  c.n * 10 + r.n
+}
+
+fn reset_field(r: &T, c: const In) -> text {
+  r = T { inner: In { k: 1, s: "new" }, m: 2 };
+  "{c.k}/{c.s}/{r.inner.k}"
+}
+
+fn reset_vec(v: &vector<integer>, c: const vector<integer>) -> integer {
+  v = [1];
+  len(c) * 10 + len(v)
+}
+
+fn maybe(r: &S, c: const S, go: boolean) -> integer {
+  if go { r = S { n: 0, tag: "maybe" }; }
+  c.n
+}
+
+fn fwd(p: S) -> integer { reset(p, p) * 100 + p.n }
+
+fn bump(r: &S, c: const S) -> integer {
+  r = S { n: c.n + 1, tag: "x{c.n}" };
+  c.n
+}
+
+fn write_sibling(r: &T, c: In) -> integer {
+  r = T { inner: In { k: 1, s: "w" }, m: 2 };
+  c.k = 99;
+  c.k + r.inner.k
+}
+
+fn may_share(x: &S, y: const S) -> integer { reset(x, y) }
+
+fn k(r: &S) { r = S { n: 0, tag: "up" }; }
+fn one_up(a: &S, b: const S) -> text { k(a); "{b.n}/{b.tag}" }
+
+fn kv(v: &vector<integer>) { v = [7]; }
+fn one_up_vec(v: &vector<integer>, c: const vector<integer>) -> integer { kv(v); len(c) * 10 + c[0] }
+
+fn main() {
+  a = S { n: 5, tag: "old" };
+  assert_eq(reset(a, a), 0, "the sibling reads the replacement");
+  assert_eq("{a.n} {a.tag}", "0 fresh", "the caller holds the replacement");
+
+  t = T { inner: In { k: 7, s: "old" }, m: 3 };
+  assert_eq(reset_field(t, t.inner), "1/new/1", "a field sibling reads the new record's field");
+  assert_eq("{t.inner.k} {t.inner.s}", "1 new", "the caller holds the new field");
+
+  w = [4, 5, 6];
+  assert_eq(reset_vec(w, w), 11, "a vector sibling reads the replacement");
+  assert_eq(len(w), 1, "the caller holds the new vector");
+
+  b = S { n: 5, tag: "b" };
+  d = S { n: 6, tag: "d" };
+  assert_eq(maybe(b, b, true), 0, "a write on the path taken is seen");
+  assert_eq(maybe(d, d, false), 6, "no write, the sibling keeps the value");
+  assert_eq("{b.n} {d.n}", "0 6", "the caller holds what each call left");
+
+  e = S { n: 5, tag: "e" };
+  assert_eq(fwd(e), 0, "inside the forwarder both names read the replacement");
+  assert_eq(e.n, 5, "the forwarder's caller keeps its record");
+
+  f = S { n: 0, tag: "f" };
+  s = 0;
+  for _ in 0..5 { s += bump(f, f); }
+  assert_eq(s, 15, "each pass reads the value the pass wrote");
+  assert_eq("{f.n} {f.tag}", "5 x4", "the caller holds the last write");
+
+  g = T { inner: In { k: 7, s: "g" }, m: 3 };
+  assert_eq(write_sibling(g, g.inner), 198, "a write through a plain sibling lands in the new record");
+  assert_eq(g.inner.k, 99, "the caller sees that write");
+
+  p = S { n: 5, tag: "p" };
+  q = S { n: 6, tag: "q" };
+  assert_eq(may_share(p, p), 0, "a forwarder handed one place passes it on");
+  assert_eq(may_share(q, p), 0, "a forwarder handed two places reads the other one");
+  assert_eq("{p.n} {q.n}", "0 0", "each place holds its write");
+
+  x = S { n: 5, tag: "old" };
+  assert_eq(one_up(x, x), "0/up", "a sibling one frame up reads the replacement");
+  assert_eq("{x.n} {x.tag}", "0 up", "the caller holds it");
+
+  v = [1, 2, 3];
+  assert_eq(one_up_vec(v, v), 17, "a vector sibling one frame up reads the replacement");
+  assert_eq(len(v), 1, "the caller holds the new vector");
+}
