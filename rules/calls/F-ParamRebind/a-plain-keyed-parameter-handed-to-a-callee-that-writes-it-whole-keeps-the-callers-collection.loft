@@ -1,0 +1,47 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @catches: LOFT_NO_PARAM_HANDOFF_COPY — the callee's whole write lands in the caller's collection
+//
+// `@FR-F-ParamRebind`, `@FR-F-ParamRef` — a plain keyed parameter handed to a `&` parameter the
+// callee writes whole is rebound in the FORWARDER only (@C188): the caller two frames up keeps
+// its collection, and the forwarder reads the callee's for the rest of its body.  The whole
+// write fills the place its link names, which for a plain parameter is the caller's collection
+// (`@FR-F-ParamHeap`), so the forwarder copies the parameter into a local of its own at the
+// statement that holds its first hand-off.
+//
+// CHANNEL: the asserts (hand-computed), the leak gate and the strict store checks.
+// Axes this file MOVES:  the right-hand side (a literal, a call); the kind (hash, sorted); a
+//                        hand-on through a `&` forwarder; the forwarder called in a loop.
+// Axes it HOLDS FIXED:   the callee's whole write first on every path.
+//
+// @ARMED: LOFT_STRICT_STORES=1
+// @falsified-by: tests/falsified/a-plain-keyed-parameter-handed-to-a-callee-that-writes-it-whole-keeps-the-callers-collection.patch — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 2 assertion failures -> 0
+//   CHANNEL: the asserts — without the forwarder's copy the caller reads the callee's write.
+//   HOLDS: leak, panic and free-refusal are equal on both trees.
+
+struct E { k: integer, v: integer }
+fn tot(h: hash<E[k]>) -> text { s = 0; for e in h { s += e.v; } "{len(h)}:{s}" }
+fn tots(h: sorted<E[k]>) -> text { s = 0; for e in h { s += e.v; } "{len(h)}:{s}" }
+fn mk(v: integer) -> hash<E[k]> { r: hash<E[k]> = []; r += [E { k: 1, v: v }]; r }
+fn base() -> hash<E[k]> { [E { k: 1, v: 1 }, E { k: 2, v: 2 }] }
+
+fn w_lit(h: &hash<E[k]>) { h = [E { k: 1, v: 10 }, E { k: 2, v: 20 }]; }
+fn w_call(h: &hash<E[k]>) { h = mk(7); }
+fn w_sorted(h: &sorted<E[k]>) { h = [E { k: 3, v: 30 }]; }
+fn on(h: &hash<E[k]>) { w_lit(h); }
+
+fn fwd_lit(h: hash<E[k]>) -> text { w_lit(h); tot(h) }
+fn fwd_call(h: hash<E[k]>) -> text { w_call(h); tot(h) }
+fn fwd_sorted(h: sorted<E[k]>) -> text { w_sorted(h); tots(h) }
+fn fwd_on(h: hash<E[k]>) -> text { on(h); tot(h) }
+
+fn test_the_caller_keeps_its_collection() {
+  a = base(); r = fwd_lit(a); assert(r == "2:30" && tot(a) == "2:3", "literal: {r} {tot(a)}");
+  a = base(); r = fwd_call(a); assert(r == "1:7" && tot(a) == "2:3", "call: {r} {tot(a)}");
+  s: sorted<E[k]> = [E { k: 1, v: 1 }];
+  r = fwd_sorted(s); assert(r == "1:30" && tots(s) == "1:1", "sorted: {r} {tots(s)}");
+  a = base(); r = fwd_on(a); assert(r == "2:30" && tot(a) == "2:3", "a hand-on: {r} {tot(a)}");
+  a = base(); all = "";
+  for _i in 0..3 { all += fwd_call(a); }
+  assert(all == "1:71:71:7" && tot(a) == "2:3", "in a loop: {all} {tot(a)}");
+}
