@@ -1,0 +1,52 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A plain enum read from a binary file (`@FR-R-TypedRead`) is its one byte: 1 to the variant
+// count name a variant, and every other byte names none and reads as null.  The read site
+// decides that on both backends, so a byte past the last variant never reaches a render,
+// a comparison or a `match` as a value outside the type.
+//
+// The file holds 2 3 4 200 254 0 9 1; `Color` has three variants, so 1 = Red, 2 = Green,
+// 3 = Blue (hand-computed):
+//   c1  six bare reads: Green, Blue, then null for 4, 200, 254 and 0
+//   c2  a record read: `c` from byte 9 is null, `n` is the byte after it, 1
+//   c3  a vector of five read from the start: Green Blue null null null; `match` on the
+//       fourth takes the wildcard arm
+//
+// @falsified-at: 5ea498bc26 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 139 -> 0
+//   CHANNEL: the exit on native, the assertions on the interpreter.
+//   WITNESS: the control's native run dies with SIGSEGV at the first render of byte 4; its
+//   interpreter renders null for that byte but stores it, so `c == null` reads false (c1).
+//   HOLDS: leak and refusals are clean on both trees.
+
+enum Color { Red, Green, Blue }
+struct Px { c: Color, n: u8 }
+
+fn main() {
+  p = "{temp_dir() ?? "/tmp"}/loft_enum_byte_{now()}_{ticks()}.bin";
+  w = file(p);
+  w.set_file_size(0);
+  w#format = LittleEndian;
+  for x in [2, 3, 4, 200, 254, 0, 9, 1] { w += (x as u8?) ?? (0 as u8); }
+
+  f = file(p);
+  f#format = LittleEndian;
+  s = "";
+  for _ in 0..6 {
+    c = f#read as Color;
+    s += "[{c}|{c == null}] ";
+  }
+  assert(s == "[Green|false] [Blue|false] [null|true] [null|true] [null|true] [null|true] ", "c1: {s}");
+
+  r = f#read as Px;
+  assert(r.c == null && r.n == 1, "c2: c {r.c} n {r.n}");
+
+  g = file(p);
+  g#format = LittleEndian;
+  v = g#read(5) as vector<Color>;
+  t = "";
+  for c in v { t += "{c} "; }
+  m = match v[3] { Red => "r", Green => "g", Blue => "b", _ => "other" };
+  delete(p);
+  assert(len(v) == 5 && t == "Green Blue null null null " && m == "other", "c3: {len(v)} {t} {m}");
+}

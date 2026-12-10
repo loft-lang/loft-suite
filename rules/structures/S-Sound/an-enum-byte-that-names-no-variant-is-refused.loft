@@ -1,0 +1,75 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// The walk every whole load makes holds an enum's byte to its type (`@FR-S-Sound`): it names
+// a variant or is null, so an image with a byte past the last variant — a field's, or a
+// vector element's — is refused, as an image whose numbers do not hold is.  A paged load
+// copies one entry and reads such a field as absent (`@FR-S-Paged`).  No path hands the
+// program an enum value that renders null yet compares unequal to null.
+//
+// Each image is written whole, then one byte is changed, found by its neighbours' bytes
+// (hand-computed; `Color` has three variants, bytes 1 to 3):
+//   c1  a record's `c` (Blue, 3) becomes 200: the whole load refuses the image
+//   c2  the paged load of that key answers true, `c` null, `v` 987654321 as written
+//   c3  a `vector<Color>` [Blue, Red, Green, Blue, Green] gets 77 in place of its third
+//       element: the whole load refuses the image
+//
+// @falsified-at: 5ea498bc26 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 1 assertion failures -> 0
+//   CHANNEL: the assertions.
+//   WITNESS: the control's whole load answers true for both images (c1 fails first on both
+//   backends); loaded, its interpreter reads the byte as `null` that is not `== null`, and its
+//   native run dies rendering it through the name table (SIGSEGV).
+//   HOLDS: leak and refusals are clean on both trees.
+
+enum Color { Red, Green, Blue }
+struct R { k: integer, c: Color, v: integer }
+struct Q { k: integer, cs: vector<Color> }
+fn find(b: vector<u8>, pat: vector<integer>) -> integer {
+  for i in 0..len(b) - len(pat) {
+    hit = true;
+    for j in 0..len(pat) { if (b[i + j] ?? 0) as integer != (pat[j] ?? -1) { hit = false; } }
+    if hit { return i; }
+  }
+  -1
+}
+fn poke(p: text, at: integer, x: integer) {
+  g = file(p);
+  g#format = LittleEndian;
+  assert(g.seek(at), "seek {at}");
+  g += (x as u8?) ?? (0 as u8);
+}
+fn bytes(p: text) -> vector<u8> {
+  f = file(p);
+  f#format = LittleEndian;
+  f#read(f#size) as vector<u8>
+}
+fn main() {
+  p = "{temp_dir() ?? "/tmp"}/loft_enum_field_{now()}_{ticks()}.store";
+  h: hash<R[k]> = [R { k: 1234567890, c: Blue, v: 987654321 }];
+  assert(store_persist_copy(h, p), "written");
+  vat = find(bytes(p), [0xB1, 0x68, 0xDE, 0x3A]);
+  assert(vat > 0, "the record's bytes are in the image");
+  poke(p, vat + 8, 200);
+  w: hash<R[k]> = [];
+  whole = store_load(w, p);
+  k: hash<R[k]> = [];
+  paged = store_load_key(k, p, 1234567890);
+  r = k[1234567890];
+  delete(p);
+  delete("{p}.dschema");
+  assert(!whole && len(w) == 0, "c1: whole {whole}, length {len(w)}");
+  assert(paged && r.c == null && r.v == 987654321, "c2: paged {paged}, c [{r.c}] null {r.c == null}, v {r.v}");
+
+  q = "{temp_dir() ?? "/tmp"}/loft_enum_vector_{now()}_{ticks()}.store";
+  g: hash<Q[k]> = [Q { k: 5, cs: [Blue, Red, Green, Blue, Green] }];
+  assert(store_persist_copy(g, q), "written");
+  sat = find(bytes(q), [3, 1, 2, 3, 2]);
+  poke(q, sat + 2, 77);
+  u: hash<Q[k]> = [];
+  vwhole = store_load(u, q);
+  t = "";
+  for c in u[5].cs ?? [] { t += "{c}|{c == null} "; }
+  delete(q);
+  delete("{q}.dschema");
+  assert(sat > 0 && !vwhole && len(u) == 0, "c3: at {sat}, whole {vwhole}, length {len(u)}, {t}");
+}
