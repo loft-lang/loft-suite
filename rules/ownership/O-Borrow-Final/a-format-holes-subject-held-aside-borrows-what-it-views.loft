@@ -1,0 +1,79 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// @PLN236 P5-D7 — `@FR-O-Borrow-Final`: a hole whose type has its own `operator to_text` holds a
+// subject it may not repeat (`v[0]!`, `o.t!`, `v[0] ?? d`, an `if`) in a temp, for the null test
+// and the call.  The temp takes the subject's borrows, as a match subject's temp does: it views
+// `v`'s record and releases nothing.  Typed by the operator's parameter alone it read as the
+// record's owner, and freed `v`'s store at the end of the statement; the next collection was
+// built in it and `v[1]` read that collection's records.  `@FR-B-Copy`: a value struct's holder
+// is a copy its bind makes, and owns it; a fresh call result is owned by its holder too.
+//
+// Every value by hand: `vv()` is `[<1,2>, <3,4>]`; `after(v)` builds a three-element `w` and
+// adds one to `v[1].x`, so a `v` that kept its store answers `4 4 2 70 3`.
+//
+// Axes this file MOVES:  the subject's form (`!`, `?`, `??`, an optional field, an element of
+//                        a call's result, `if`, a block, a call, a value struct); the rendering
+//                        (a hole, `as text`, a width, `println`); the type (a struct, an enum
+//                        with fields, a value struct); backends.
+// Axes it HOLDS FIXED:   the operator takes no spec but in `test_width`; the subject is read
+//                        once in its statement; a vector of two records.
+//
+// @falsified-by: tests/falsified/a-format-holes-subject-held-aside-borrows-what-it-views.patch — interpret exit 1 -> 0, interpret 10 assertion failures -> 0, native exit 1 -> 0, native 20 assertion failures -> 0
+// @catches: LOFT_NO_HOLE_SUBJECT_BORROWS — the switch types the holder by the operator's parameter alone, which frees the store `v` owns: the second free this program checks.
+// CHANNEL: the values — `v` read the next collection's records (`91 100 3`) — and the store
+//   checks, which report the second free.
+//   ARMED: `LOFT_LEAK_CHECK=1`, which the suite runner arms for every cell.
+
+struct T { x: integer, y: integer }
+struct O { t: T? }
+struct Hold { v: vector<T> }
+struct H2 { t: T }
+enum S { Dot { x: integer }, Gone }
+value struct V { x: integer }
+operator to_text(self: T) -> text { "<{self.x},{self.y}>" }
+operator to_text(self: S) -> text { match self { Dot { x } => "dot{x}", Gone => "gone" } }
+operator to_text(self: V) -> text { "v{self.x}" }
+fn mk() -> T { T { x: 9, y: 8 } }
+fn mko(b: boolean) -> T? { if b { T { x: 7, y: 6 } } else { null } }
+fn hold() -> Hold { Hold { v: [T { x: 1, y: 2 }] } }
+fn h2() -> H2 { H2 { t: T { x: 5, y: 5 } } }
+fn first(v: vector<T>) -> T { v[0] }
+fn after(v: vector<T>) -> text {
+  w = [T { x: 70, y: 80 }, T { x: 90, y: 100 }, T { x: 110, y: 120 }];
+  v[1].x += 1;
+  "{v[1].x} {v[1].y} {len(v)} {w[0].x} {len(w)}"
+}
+fn vv() -> vector<T> { [T { x: 1, y: 2 }, T { x: 3, y: 4 }] }
+#test
+fn test_bang() { v = vv(); s = "{v[0]!}"; r = after(v); assert("{s}|{r}" == "<1,2>|4 4 2 70 3", "{s}|{r}"); }
+#test
+fn test_try() { v = vv(); s = "{v[0]?}"; r = after(v); assert("{s}|{r}" == "<1,2>|4 4 2 70 3", "{s}|{r}"); }
+#test
+fn test_coalesce() { v = vv(); s = "{v[0] ?? v[1]}"; r = after(v); assert("{s}|{r}" == "<1,2>|4 4 2 70 3", "{s}|{r}"); }
+#test
+fn test_optfield() { v = vv(); o = O { t: T { x: 5, y: 6 } }; s = "{o.t!}"; r = after(v); assert("{s}|{r}|{o.t!.x}" == "<5,6>|4 4 2 70 3|5", "{s}|{r}"); }
+#test
+fn test_astext() { v = vv(); s = v[0]! as text; r = after(v); assert("{s}|{r}" == "<1,2>|4 4 2 70 3", "{s}|{r}"); }
+#test
+fn test_width() { v = vv(); s = "{v[0]!:>6}"; r = after(v); assert("{s}|{r}" == " <1,2>|4 4 2 70 3", "{s}|{r}"); }
+#test
+fn test_enum() { e = [Dot { x: 1 }, Dot { x: 3 }]; s = "{e[0]!}"; v = vv(); r = after(v); assert("{s}|{r}|{e[1]}" == "dot1|4 4 2 70 3|dot3", "{s}|{r}|{e[1]}"); }
+#test
+fn test_value() { e = [V { x: 1 }, V { x: 3 }]; s = "{e[0]!}"; v = vv(); r = after(v); assert("{s}|{r}|{e[1]}" == "v1|4 4 2 70 3|v3", "{s}|{r}"); }
+#test
+fn test_call() { s = "{mk()}"; v = vv(); r = after(v); assert("{s}|{r}" == "<9,8>|4 4 2 70 3", "{s}|{r}"); }
+#test
+fn test_callopt() { s = "{mko(true)} {mko(false)}"; v = vv(); r = after(v); assert("{s}|{r}" == "<7,6> null|4 4 2 70 3", "{s}|{r}"); }
+#test
+fn test_callfield() { s = "{h2().t}"; v = vv(); r = after(v); assert("{s}|{r}" == "<5,5>|4 4 2 70 3", "{s}|{r}"); }
+#test
+fn test_callelem() { s = "{hold().v[0]!}"; v = vv(); r = after(v); assert("{s}|{r}" == "<1,2>|4 4 2 70 3", "{s}|{r}"); }
+#test
+fn test_viewcall() { v = vv(); s = "{first(v)}"; r = after(v); assert("{s}|{r}" == "<1,2>|4 4 2 70 3", "{s}|{r}"); }
+#test
+fn test_if() { v = vv(); c = len(v) > 1; s = "{if c { v[0] } else { v[1] }}"; r = after(v); assert("{s}|{r}" == "<1,2>|4 4 2 70 3", "{s}|{r}"); }
+#test
+fn test_block() { v = vv(); s = "{ { v[0]! } }"; r = after(v); assert("{s}|{r}" == "<1,2>|4 4 2 70 3", "{s}|{r}"); }
+#test
+fn test_println() { v = vv(); println("{v[0]!}"); r = after(v); assert(r == "4 4 2 70 3", r); }

@@ -1,0 +1,104 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-O-Derived` — AN UPDATE NESTED IN AN UPDATE EXIT RELEASES ITS OWN STORE.
+// `Tree { right: Tree { key: 9, ..t }, ..t }` as a function's exit builds the outer record in
+// the caller's buffer and the inner one in a store of its own, copied into the child field;
+// that store is the inner literal's and is released before the return.  The two passes
+// number the literals' work-refs in different orders, so a never-free mark meant for the
+// outer one (whose store is the caller's) landed on the inner one and its store was never
+// released: one store per call, on both backends.  Free a local iff it owns its store; the
+// mark is claimed per site at the work-ref's mint.  Every exit spelling — a lone tail, an
+// early return before it, an explicit `return`, a branch tail, a rotation — and two nested
+// updates in one literal, each in a loop so a leak would grow, answer right with no store
+// left at exit.  The controls are the shapes that were already clean: an inner literal with
+// no base, an outer one with no base.
+//
+// Axes this file MOVES:  the exit spelling; the inner value (an update of the parameter, of
+//   a child view, a plain literal); the outer base (the parameter, a child view, none); one
+//   nested update or two.
+// Axes it HOLDS FIXED:   an out-of-line nullable child field of the node's own type; one
+//   integer argument.
+//
+// @falsified-by: tests/falsified/an-update-nested-in-an-update-exit-releases-its-own-store.patch — native exit 1 -> 0, native leaked kt=102 Tree×12 -> clean; interpret INERT (the interpreter sees a leak only under `LOFT_STRICT_STORES=1`)
+// CHANNEL: the leak check at exit — native's on every run, the interpreter's under strict
+//   stores — and the asserts for the values.
+// ARMED: native on every run; the interpreter by the nightly store-guard leg.
+// WITNESS: each assert's message prints the tree it read.
+// HOLDS: `a-call-argument-a-recursive-join-answers-is-not-freed-before-the-return`.
+
+struct Tree { key: integer, left: Tree?, right: Tree? }
+
+fn ino(t: Tree?) -> text {
+  if t == null { "" } else { "{ino(t.left)}{t.key},{ino(t.right)}" }
+}
+
+fn lone(t: Tree, c: integer) -> Tree {
+  Tree { right: Tree { key: 8 + c, ..t }, ..t }
+}
+
+fn early(t: Tree, c: integer) -> Tree {
+  if c == 0 { return t; }
+  Tree { right: Tree { key: 9, ..t }, ..t }
+}
+
+fn explicit(t: Tree, c: integer) -> Tree {
+  return Tree { key: c + 3, right: Tree { key: 9, ..t }, ..t };
+}
+
+fn branch(t: Tree, c: integer) -> Tree {
+  if c == 0 { t } else { Tree { right: Tree { key: 9, ..t }, ..t } }
+}
+
+fn rot(t: Tree) -> Tree {
+  l = t.left;
+  if l == null { t } else { Tree { right: Tree { left: l.right, ..t }, ..l } }
+}
+
+fn two(t: Tree, c: integer) -> Tree {
+  if c == 0 { return t; }
+  Tree { left: Tree { key: 7, ..t }, right: Tree { key: 9, ..t }, ..t }
+}
+
+fn plain_inner(t: Tree, c: integer) -> Tree {
+  if c == 0 { return t; }
+  Tree { right: Tree { key: 9 }, ..t }
+}
+
+fn no_outer_base(t: Tree, c: integer) -> Tree {
+  if c == 0 { return t; }
+  Tree { key: 1, right: Tree { key: 9, ..t } }
+}
+
+fn mk() -> Tree {
+  Tree { key: 4, left: Tree { key: 2 } }
+}
+
+#test
+fn test_each_exit_spelling_answers_and_releases() {
+  s = "";
+  for i in 0..3 {
+    s += "{lone(mk(), i).right!.key} {early(mk(), 1).right!.key} {explicit(mk(), i).key} {branch(mk(), 1).right!.key};";
+  }
+  assert(s == "8 9 3 9;9 9 4 9;10 9 5 9;", s);
+}
+
+#test
+fn test_a_rotation_answers_and_releases() {
+  s = "";
+  for _i in 0..3 {
+    t = Tree { key: 4, left: Tree { key: 2, left: Tree { key: 1 }, right: Tree { key: 3 } }, right: Tree { key: 6 } };
+    u = rot(t);
+    s += "{ino(u)}{u.key};";
+  }
+  assert(s == "1,2,3,4,6,2;1,2,3,4,6,2;1,2,3,4,6,2;", s);
+}
+
+#test
+fn test_two_nested_updates_and_the_controls() {
+  s = "";
+  for _i in 0..3 {
+    s += "{ino(two(mk(), 1))} {ino(plain_inner(mk(), 1))} {ino(no_outer_base(mk(), 1))};";
+  }
+  assert(s == "2,7,4,2,9, 2,4,9, 1,2,9,;" + "2,7,4,2,9, 2,4,9, 1,2,9,;" + "2,7,4,2,9, 2,4,9, 1,2,9,;", s);
+}

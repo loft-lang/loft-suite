@@ -1,0 +1,140 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-R-Rebind` — A REBIND WHOSE CALLEE ANSWERS ITS PARAMETER OR AN UPDATE OF IT WRITES IN PLACE.
+// A callee whose exits each answer the parameter itself or an update of it (`St { …, ..s }`)
+// is handed `s`'s own record at `s = f(s, …)`, whichever way the exits are spelled: a tail
+// `if` (`if c { s } else { St { …, ..s } }`, either order), an `else if` chain with a fresh
+// literal beside them, `return if …`, a `return` in each arm, and `if c { return s; }` before a
+// tail literal.  The literal arm builds into the return buffer (`@FR-F-Ret`, the parser's
+// `literal_exits_into_buffer`), the parameter arm hands the record back as it is, and every
+// answer is the copy's.  A plain call leaves its argument alone; a copy, and a view of a field,
+// taken before the call keep their values; a callee with an arm that answers a local keeps the
+// copy and answers the same.
+//
+// Axes this file MOVES:  how the exits are spelled (tail if, both orders, else-if, return if,
+//   a return per arm, an early return); which arm runs; the call (a rebind, a plain call); what
+//   is held across the call (a copy, a view of a field).
+// Axes it HOLDS FIXED:   one by-value parameter of the returned type; a struct with a text, a
+//   child record and a vector.
+//
+// @falsified-by: tests/falsified/a-rebind-whose-callee-answers-its-parameter-or-an-update-of-it-writes-in-place.patch — interpret exit 1 -> 0, interpret 4 assertion failures -> 0, native exit 1 -> 0, native 8 assertion failures -> 0
+//   (a record copied onto itself is copied, on both backends: the premise the admission rests on).
+// CHANNEL: the asserts.
+// ARMED: nothing.
+// WITNESS: each assert's message names the fields it read.
+// HOLDS: `a-rebind-whose-callee-updates-its-parameter-writes-the-fields-in-place`.
+
+struct In { a: integer }
+struct St { tick: integer, name: text, i: In, log: vector<integer> }
+
+fn mk() -> St {
+  St { tick: 0, name: "orc", i: In { a: 3 }, log: [5, 6, 7] }
+}
+
+fn sh(s: St) -> text {
+  "{s.tick} {s.name} {s.i.a} {s.log}"
+}
+
+fn idle(s: St, c: boolean) -> St {
+  if c { s } else { St { tick: s.tick + 1, ..s } }
+}
+
+fn idle_rev(s: St, c: boolean) -> St {
+  if c { St { tick: s.tick + 1, ..s } } else { s }
+}
+
+fn step(s: St, k: integer) -> St {
+  if k == 0 { s } else if k == 1 { St { tick: s.tick + 1, ..s } } else { St { tick: 100, name: "elf", i: In { a: 9 }, log: [] } }
+}
+
+fn ret_if(s: St, c: boolean) -> St {
+  return if c { s } else { St { tick: s.tick + 2, ..s } };
+}
+
+fn each_ret(s: St, c: boolean) -> St {
+  if c {
+    return s;
+  } else {
+    return St { tick: s.tick + 3, ..s };
+  }
+}
+
+fn early(s: St, c: boolean) -> St {
+  if c {
+    return s;
+  }
+  St { tick: s.tick + 4, ..s }
+}
+
+fn keep_local(s: St, c: boolean) -> St {
+  if c {
+    t = St { tick: s.tick + 7, ..s };
+    t.log += [1];
+    t
+  } else {
+    s
+  }
+}
+
+#test
+fn test_a_tail_if_in_either_order() {
+  s = mk();
+  for k in 0..6 {
+    s = idle(s, k % 3 == 0);
+  }
+  assert(sh(s) == "4 orc 3 [5,6,7]", sh(s));
+  for k in 0..3 {
+    s = idle_rev(s, k != 1);
+  }
+  assert(sh(s) == "6 orc 3 [5,6,7]", sh(s));
+}
+
+#test
+fn test_an_else_if_chain_with_a_fresh_literal() {
+  s = mk();
+  s = step(s, 1);
+  s = step(s, 0);
+  s = step(s, 1);
+  assert(sh(s) == "2 orc 3 [5,6,7]", sh(s));
+  s = step(s, 2);
+  assert(sh(s) == "100 elf 9 []", sh(s));
+  s = step(s, 1);
+  assert(sh(s) == "101 elf 9 []", sh(s));
+}
+
+#test
+fn test_every_spelling_of_the_exits() {
+  s = mk();
+  s = ret_if(s, false);
+  s = ret_if(s, true);
+  s = each_ret(s, false);
+  s = each_ret(s, true);
+  s = early(s, false);
+  s = early(s, true);
+  assert(sh(s) == "9 orc 3 [5,6,7]", sh(s));
+}
+
+#test
+fn test_what_is_held_across_the_call_keeps_its_value() {
+  s = mk();
+  old = s;
+  v = s.log;
+  s = idle(s, false);
+  s.log += [8];
+  s.i.a = 30;
+  assert(sh(old) == "0 orc 3 [5,6,7]" && "{v}" == "[5,6,7]" && sh(s) == "1 orc 30 [5,6,7,8]", "{sh(old)} | {v} | {sh(s)}");
+}
+
+#test
+fn test_a_plain_call_and_a_local_arm_leave_the_rest_alone() {
+  s = mk();
+  t = idle(s, false);
+  u = idle(s, true);
+  t.log += [8];
+  u.tick = 50;
+  assert(sh(s) == "0 orc 3 [5,6,7]" && sh(t) == "1 orc 3 [5,6,7,8]" && sh(u) == "50 orc 3 [5,6,7]", "{sh(s)} | {sh(t)} | {sh(u)}");
+  s = keep_local(s, true);
+  s = keep_local(s, false);
+  assert(sh(s) == "7 orc 3 [5,6,7,1]", sh(s));
+}

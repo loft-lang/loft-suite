@@ -1,0 +1,63 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A COMPOUND WRITE THROUGH AN UNWRAPPED LOCAL LANDS IN THE LOCAL (@FR-E-Asgn-Compound).  The
+// place `u!.f` is addressed once into a temp and the write goes through that SAME temp (step 5),
+// so `u!.key -= 1` changes `u`.  The `!` unwrap is a value block whose tail is the local itself,
+// and the temp it was bound to took that tail as a copy: every write through it landed in the
+// copy, on both backends, with no diagnostic.
+//
+// Axes this file MOVES:  the operator (`-=` `*=` on an integer, `+=` on a text and a vector, a
+//                        collection `=`), the subject (a nullable local · a nullable parameter ·
+//                        a local bound from another record), the depth (a direct field · a
+//                        nested field · an element of a field), the backend.
+// Axes it HOLDS FIXED:   a plain struct (no enum, no generic); the unwrap of a local (a field
+//                        unwrap, `t.left!.v += [7]`, takes the projection road and is covered by
+//                        rules/rewrites/R-Rebind/a-persistent-tree-insert-writes-the-path-in-place.loft).
+// @falsified-by: tests/falsified/a-compound-write-through-an-unwrapped-local-lands-in-the-local.patch — interpret exit 1 -> 0, interpret 3 assertion failures -> 0, native exit 1 -> 0, native 6 assertion failures -> 0
+
+struct In { k: integer }
+struct N { key: integer, name: text, v: vector<integer>, i: In }
+
+fn mk() -> N {
+  N { key: 5, name: "a", v: [5], i: In { k: 7 } }
+}
+
+fn through_param(u: N?) -> text {
+  u!.key -= 1;
+  u!.v += [6];
+  "{u!.key} {u!.v}"
+}
+
+#test
+fn test_each_operator_lands_in_the_local() {
+  u: N? = mk();
+  u!.key -= 1;
+  assert(u!.key == 4, "-= {u!.key}");
+  u!.v += [6];
+  assert("{u!.v}" == "[5,6]", "+= vector {u!.v}");
+  u!.v = [9];
+  assert("{u!.v}" == "[9]", "= vector {u!.v}");
+  u!.name += "b";
+  assert(u!.name == "ab", "+= text {u!.name}");
+  u!.i.k += 1;
+  assert(u!.i.k == 8, "nested {u!.i.k}");
+  u!.v[0] += 1;
+  assert("{u!.v}" == "[10]", "element {u!.v}");
+}
+
+#test
+fn test_a_parameter_is_written_and_the_caller_sees_it() {
+  w: N? = mk();
+  r = through_param(w);
+  assert(r == "4 [5,6]", "inside {r}");
+  assert("{w!.key} {w!.v}" == "4 [5,6]", "caller {w!.key} {w!.v}");
+}
+
+#test
+fn test_a_local_bound_from_another_record_is_its_own() {
+  t = mk();
+  x: N? = t;
+  x!.key *= 3;
+  assert("{x!.key} {t.key}" == "15 5", "{x!.key} {t.key}");
+}

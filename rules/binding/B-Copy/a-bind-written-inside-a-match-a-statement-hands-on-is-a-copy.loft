@@ -1,0 +1,130 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @catches: LOFT_NO_LEADING_VALUE_WALK — the switch reads a statement whose operand is a match
+//   as one step again, so the bind in its arm is never seen written and stays a view.
+// @falsified-at: 5ea498bc26 — interpret exit 1 -> 0, interpret 7 assertion failures -> 0, native exit 1 -> 0, native 14 assertion failures -> 0
+// CHANNEL: assert — the record the match took the element from, read back after the write.
+// ARMED: none — a plain run shows it.
+// WITNESS: on the build with the defect, the source record carries the write (`handed` reads
+//   the changed `ops` where it expects the original).
+// HOLDS: every assertion passes on both backends; `bound_first`, the control, passes on both trees.
+//
+// `@FR-B-Copy` — A BIND WRITTEN INSIDE A MATCH A STATEMENT HANDS ON IS A COPY.
+//
+// `bl = block[0]!` in a match arm copies the element (B-Copy), so `bl.ops = …` changes `bl`
+// and never the record the match took it from.  That holds wherever the match's value goes:
+// bound to a local (the control), handed to a call, handed to a call inside another call,
+// handed as a later argument after a literal, appended to a vector, kept as a statement whose
+// result is dropped, or copied into the function's own result when the function returns a
+// record and another arm calls a function.  An `if` value and a plain block value handed to a
+// call are the same: the bind inside is a copy.
+//
+// Axes moved: where the match's value goes (the seven above), and the kind of value (a match,
+// an `if`, a block).  Held: the bind (`block[0]!` or `h.bs[0]!`, a
+// projection), the write (a whole field, which reads the bind in the returned
+// form), the record (a struct in a vector payload of a struct-enum parameter).
+
+struct Bl { name: text, ops: vector<integer> }
+enum Nd { Blk { block: vector<Bl> }, Leaf { n: integer }, Sp { pos: integer, inner: Nd } }
+
+fn mk() -> Nd { Blk { block: [Bl { name: "b", ops: [1, 2] }] } }
+fn none() -> Bl { Bl { name: "x", ops: [] } }
+fn ops0(n: Nd) -> text { match n { Blk { block } => "{block[0]!.ops}", _ => "?" } }
+fn keep(b: Bl) -> text { "{b.ops}" }
+fn keep2(t: text, b: Bl) -> text { "{t}{b.ops}" }
+fn wrap(t: text) -> text { "<{t}>" }
+fn same(n: Nd) -> Nd { n }
+
+fn bound(node: Nd) -> text {
+  m = match node { Blk { block } => { bl = block[0]!; bl.ops = [8]; bl }, _ => none() };
+  keep(m)
+}
+fn handed(node: Nd) -> text {
+  keep(match node { Blk { block } => { bl = block[0]!; bl.ops = [8]; bl }, _ => none() })
+}
+fn handed_nested(node: Nd) -> text {
+  wrap(keep(match node { Blk { block } => { bl = block[0]!; bl.ops = [8]; bl }, _ => none() }))
+}
+fn handed_second(node: Nd) -> text {
+  keep2("t", match node { Blk { block } => { bl = block[0]!; bl.ops = [8]; bl }, _ => none() })
+}
+fn appended(node: Nd) -> text {
+  v: vector<Bl> = [];
+  v += [match node { Blk { block } => { bl = block[0]!; bl.ops = [8]; bl }, _ => none() }];
+  "{v[0]!.ops}"
+}
+fn dropped(node: Nd) -> text {
+  keep(match node { Blk { block } => { bl = block[0]!; bl.ops = [8]; bl }, _ => none() });
+  "kept"
+}
+fn returned(node: Nd) -> Nd {
+  match node {
+    Blk { block } => { bl = block[0]!; bl.ops = [for o in bl.ops { o * 4 }]; Blk { block: [bl] } },
+    Sp { pos, inner } => Sp { pos: pos, inner: same(inner) },
+    _ => node
+  }
+}
+
+struct H { bs: vector<Bl> }
+fn mkh() -> H { H { bs: [Bl { name: "b", ops: [1, 2] }] } }
+fn if_handed(h: H, c: boolean) -> text {
+  keep(if c { bl = h.bs[0]!; bl.ops = [8]; bl } else { none() })
+}
+fn block_handed(h: H) -> text {
+  keep({ bl = h.bs[0]!; bl.ops = [8]; bl })
+}
+
+#test
+fn test_bound_first() {
+  a = mk();
+  r = bound(a);
+  assert_eq("{ops0(a)} {r}", "[1,2] [8]", "the control: the match bound to a local first");
+}
+#test
+fn test_handed_to_a_call() {
+  a = mk();
+  r = handed(a);
+  assert_eq("{ops0(a)} {r}", "[1,2] [8]", "the write stays in the copy the call is handed");
+}
+#test
+fn test_handed_to_a_call_inside_a_call() {
+  a = mk();
+  r = handed_nested(a);
+  assert_eq("{ops0(a)} {r}", "[1,2] <[8]>", "the write stays in the copy");
+}
+#test
+fn test_handed_after_a_literal() {
+  a = mk();
+  r = handed_second(a);
+  assert_eq("{ops0(a)} {r}", "[1,2] t[8]", "the write stays in the copy");
+}
+#test
+fn test_appended() {
+  a = mk();
+  r = appended(a);
+  assert_eq("{ops0(a)} {r}", "[1,2] [8]", "the write stays in the copy the vector holds");
+}
+#test
+fn test_a_statement_whose_result_is_dropped() {
+  a = mk();
+  r = dropped(a);
+  assert_eq("{ops0(a)} {r}", "[1,2] kept", "the write reaches nothing outside the copy");
+}
+#test
+fn test_returned_where_another_arm_calls() {
+  a = mk();
+  r = returned(a);
+  assert_eq("{ops0(a)} {ops0(r)}", "[1,2] [4,8]", "the result holds the copy; the argument is unchanged");
+}
+#test
+fn test_an_if_value_handed_to_a_call() {
+  h = mkh();
+  r = if_handed(h, true);
+  assert_eq("{h.bs[0]!.ops} {r}", "[1,2] [8]", "the write stays in the copy the call is handed");
+}
+#test
+fn test_a_block_value_handed_to_a_call() {
+  h = mkh();
+  r = block_handed(h);
+  assert_eq("{h.bs[0]!.ops} {r}", "[1,2] [8]", "the write stays in the copy the call is handed");
+}
