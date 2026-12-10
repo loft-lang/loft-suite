@@ -1,0 +1,86 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-L-CapHeap` — a captured heap value is SHARED when its type is declared further down
+// the file: a record parameter, a vector parameter, a `&` vector parameter, a nullable vector
+// parameter and a vector local, and a closure that outlives the call.  The closure record is
+// laid out in the first pass, before that type is known; the capture is typed in the second,
+// as any forward capture is.  Each lambda reads the value after a write the frame made to it
+// past the capture, so each answer shows the share.
+//
+// loft#2867: the first pass kept the capture's forward type, and the end of the pass resolved
+// it as a plain field — a record stored INLINE, so the lambda read a copy taken at the
+// capture (the wrong answer, silently), and a vector whose element had no definition yet,
+// which stopped the compiler with an internal error.
+//
+// @falsified-at: 096d31c3f2 — interpret exit 0 -> 1 (an internal compiler error), native exit 0 -> 1;
+//   the record half alone on that build reads 5 for 6 on both backends (the copy).
+// CHANNEL: the assertions.
+
+fn a_record_parameter(d: Def) -> integer {
+  g = fn() -> integer { d.key };
+  d.key = 6;
+  g()
+}
+
+fn escapes(d: Def) -> fn() -> integer {
+  fn() -> integer { d.key * 10 + len(d.name) }
+}
+
+fn a_parameter(defs: vector<Def>) -> integer {
+  g = fn(k: integer) -> integer { defs[k].key * 10 + len(defs) };
+  defs[1].key = 4;
+  g(1)
+}
+
+fn a_ref_parameter(defs: &vector<Def>) -> integer {
+  g = fn() -> integer { len(defs) };
+  defs += [Def { name: "c", key: 3 }];
+  g() * 100 + defs[2].key
+}
+
+fn a_nullable_parameter(defs: vector<Def>?) -> integer {
+  g = fn() -> integer { len(defs ?? []) };
+  g()
+}
+
+fn a_local() -> integer {
+  defs: vector<Def> = [Def { name: "a", key: 5 }];
+  g = fn() -> integer { defs[0].key };
+  defs[0].key = 6;
+  g()
+}
+
+struct Def { name: text, key: integer }
+
+fn test_a_parameter_shares_its_vector() {
+  v = [Def { name: "a", key: 1 }, Def { name: "b", key: 2 }];
+  // The write past the capture is read inside: 4 * 10 + 2.
+  r = a_parameter(v);
+  assert(r == 42 && v[1].key == 4, "a parameter: {r}, the caller's {v[1].key}");
+}
+
+fn test_a_ref_parameter_shares_its_vector() {
+  v = [Def { name: "a", key: 1 }, Def { name: "b", key: 2 }];
+  // Three elements seen inside after the append, and the appended key: 3 * 100 + 3.
+  r = a_ref_parameter(v);
+  assert(r == 303 && len(v) == 3, "a ref parameter: {r}, the caller's {len(v)}");
+}
+
+fn test_a_nullable_parameter_and_a_local() {
+  n = a_nullable_parameter([Def { name: "a", key: 1 }, Def { name: "b", key: 2 }]);
+  z = a_nullable_parameter(null);
+  l = a_local();
+  assert(n == 2 && z == 0 && l == 6, "nullable {n} {z}, local {l}");
+}
+
+fn test_a_record_parameter_shares_its_record() {
+  // The write past the capture is read inside: 6, not the 5 the copy held.
+  r = a_record_parameter(Def { name: "a", key: 5 });
+  x = Def { name: "q", key: 2 };
+  k = escapes(x);
+  x.key = 9;
+  // The closure outlives the call and reads the caller's record: 9 * 10 + 1.
+  e = k();
+  assert(r == 6 && e == 91, "a record parameter: {r}, escaped {e}");
+}
