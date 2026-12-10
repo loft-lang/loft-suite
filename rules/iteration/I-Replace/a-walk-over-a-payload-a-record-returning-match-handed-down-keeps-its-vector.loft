@@ -1,0 +1,115 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-I-Replace`, `@FR-B-Disturb` — A WALK OVER A PAYLOAD A RECORD-RETURNING MATCH HANDED
+// DOWN KEEPS ITS VECTOR.  An arm of `match e.p.nodes[n]` hands its payload `args` to a
+// function that walks it, and a call inside that walk replaces `e.p` whole.  The walk is over
+// the collection it started with (I-Replace: a body, or a function it calls, that replaces
+// the collection leaves the walk on the one it started with), so the payload is copied where
+// the arm hands it down: its holder is replaced by a callee (B-Disturb).
+//
+// The match is the function's tail, and a function returning a record returns it as
+// `return match …`: the arms bind their payloads inside the returned value.  A function
+// returning an integer writes the same match into its result slot, the shape that was always
+// copied, and is the control here.
+//
+// Axes this file MOVES:  the result (a record, `return match`; a record, the match inside a
+//   block; an integer); the restored holder (changed, so a walk that followed the replacement
+//   reads other elements).
+// Axes HELD:  one payload, a vector of integers; the holder is a field of a parameter.
+// @catches: LOFT_NO_RETURN_VIEW_WALK — the switch reads a `return match` whole again, so the payload
+//   view is not opened, the arm hands it down uncopied and the walk follows the replacement.
+// @falsified-at: 5ea498bc26 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 2 assertion failures -> 0 (LOFT_POISON=1)
+
+enum Nd { Call { at: integer, args: vector<integer> }, Swap, Num { v: integer } }
+struct Syn { nodes: vector<Nd>, pos: integer }
+struct El { p: Syn, k: integer }
+struct Ex { v: integer, t: text }
+
+fn start() -> El {
+  El { p: Syn { nodes: [Call { at: 1, args: [1, 3, 4] }, Call { at: 1, args: [2] }, Swap, Num { v: 2 }, Num { v: 3 }], pos: 0 }, k: 0 }
+}
+
+// Replaces `e.p` whole, reads the replacement, and puts back a copy whose first node holds
+// other arguments: a walk that followed the replacement reads those.
+fn swap(e: El, form: integer) -> Ex {
+  keep = Syn { ..e.p };
+  e.p = Syn { nodes: [Num { v: 70 }, Num { v: 800 }], pos: 0 };
+  r = expr(e, 1, form);
+  keep.nodes[0] = Call { at: 7, args: [3, 3, 3, 3, 3, 3] };
+  e.p = keep;
+  e.k += 1;
+  r
+}
+
+fn walk(e: El, args: vector<integer>, form: integer) -> Ex {
+  t = 0;
+  seen = "";
+  for a in args {
+    t += expr(e, a, form).v;
+    seen += "{a}";
+  }
+  Ex { v: t, t: seen }
+}
+
+fn expr(e: El, n: integer, form: integer) -> Ex {
+  if form == 1 {
+    return in_block(e, n);
+  }
+  match e.p.nodes[n] {
+    Call { at, args } => walk(e, args, form),
+    Swap => swap(e, form),
+    Num { v } => Ex { v: v, t: "n" }
+  }
+}
+
+fn in_block(e: El, n: integer) -> Ex {
+  e.k += 0;
+  {
+    e.k += 0;
+    match e.p.nodes[n] {
+      Call { at, args } => walk(e, args, 1),
+      Swap => swap(e, 1),
+      Num { v } => Ex { v: v, t: "n" }
+    }
+  }
+}
+
+fn walk_sum(e: El, args: vector<integer>) -> integer {
+  t = 0;
+  for a in args {
+    t += total(e, a) * 10 + a;
+  }
+  t
+}
+
+fn total(e: El, n: integer) -> integer {
+  match e.p.nodes[n] {
+    Call { at, args } => walk_sum(e, args),
+    Swap => swap(e, 0).v,
+    Num { v } => v
+  }
+}
+
+fn test_a_record_returning_match_copies_the_payload_it_hands_down() {
+  e = start();
+  r = expr(e, 0, 0);
+  // node 0 walks [1, 3, 4]: node 1 walks [2], which swaps and reads the replacement's 800;
+  // then nodes 3 and 4 give 2 and 3.
+  assert_eq("{r.v} {r.t} {e.k} {len(e.p.nodes)}", "805 134 1 5", "return match");
+  // The replacement the swap put back stays: the walk read its own copy, not this one.
+  assert_eq(match e.p.nodes[0] { Call { at, args } => "{at} {len(args)}", _ => "?" }, "7 6", "restored node");
+}
+
+fn test_the_match_inside_a_block_copies_too() {
+  e = start();
+  r = expr(e, 0, 1);
+  assert_eq("{r.v} {r.t} {e.k}", "805 134 1", "match in a block");
+}
+
+fn test_an_integer_result_copies_as_before() {
+  e = start();
+  // node 0: a = 1 -> total(1) = walk_sum([2]) = total(2) * 10 + 2 = 800 * 10 + 2 = 8002, and
+  // 8002 * 10 + 1 = 80021; a = 3 -> 2 * 10 + 3 = 23; a = 4 -> 3 * 10 + 4 = 34; 80078 in all.
+  assert_eq("{total(e, 0)} {e.k}", "80078 1", "integer result");
+}
