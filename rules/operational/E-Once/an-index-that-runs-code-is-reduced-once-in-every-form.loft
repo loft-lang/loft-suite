@@ -1,0 +1,82 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// AN INDEX THAT RUNS CODE IS REDUCED ONCE, IN EVERY FORM THAT READS ITS PLACE TWICE (`@FR-E-Once`).
+// A lowering that needs a place twice — a null test then a render, a tag then the fields, the
+// discriminant then the payload — may repeat the place only when computing it again changes
+// nothing.  `v[step(c)]` is no such place: each evaluation calls `step` and reads another element.
+// Every index here is `step(c)`, which answers 0, 1, 2 … on successive calls, so a repeated index
+// reads or writes the wrong element and the counter says how often it ran.  @PLN236 P5-D6, P5-D9.
+//
+// Every value by hand: the index runs once, so each form reads or writes element 0.
+//
+// Axes this file MOVES:  the form (a hole over a type with its own `to_text`, its width and `as
+//                        text`; an element into an `E?` field; `is` with captures and with
+//                        alternatives; an `E?` field read to a local and defaulted; a slice of an
+//                        element's field; an element written with a variant literal; an element
+//                        defaulted); the element kind (a struct, an enum with fields, a keyed
+//                        record); backends.
+// Axes it HOLDS FIXED:   the index is a call with a counter; a vector of two or three elements.
+//
+// @falsified-by: tests/falsified/an-index-that-runs-code-is-reduced-once-in-every-form.patch — interpret exit 1 -> 0, interpret 8 assertion failures -> 0, native exit 1 -> 0, native 16 assertion failures -> 0
+// CHANNEL: the asserts — the value, and the counter.
+// ARMED: nothing.
+// WITNESS: "<0,0> null null" for the holes, "Circle {r:1} null / 7" for the literal write.
+
+struct T { x: integer, y: integer }
+struct Wt { t: T }
+struct K { key: text, t: T }
+operator to_text(self: T) -> text { "<{self.x},{self.y}>" }
+enum E { Circle { r: integer }, Sphere { r: integer }, Box { w: integer } }
+struct W { e: E?, items: vector<integer> }
+struct O { e: E? }
+enum P { Pt { x: integer, y: integer }, Nil }
+struct Ctr { calls: integer = 0 }
+fn step(c: Ctr) -> integer { c.calls += 1; c.calls - 1 }
+fn key(c: Ctr) -> text { c.calls += 1; "k{c.calls - 1}" }
+fn ws() -> vector<W> { [W { e: Circle { r: 5 }, items: [1, 2, 3] }, W { e: Box { w: 6 }, items: [4, 5, 6] }] }
+
+fn test_a_hole_over_a_type_with_its_own_text() {
+  v = [T { x: 1, y: 2 }, T { x: 0, y: 0 }, T { x: 0, y: 0 }, T { x: 7, y: 8 }, T { x: 9, y: 10 }];
+  w = [Wt { t: T { x: 0, y: 0 } }, Wt { t: T { x: 3, y: 4 } }];
+  h: hash<K[key]> = [K { key: "k2", t: T { x: 5, y: 6 } }];
+  c = Ctr {};
+  a = "{v[step(c)]}"; b = "{w[step(c)].t}"; d = "{h[key(c)].t}"; e = "{v[step(c)]:>7}"; f = v[step(c)] as text;
+  assert_eq("{a} {b} {d} | {e} {f} / {c.calls}", "<1,2> <3,4> <5,6> |   <7,8> <9,10> / 5", "holes");
+}
+fn test_an_element_into_an_enum_slot() {
+  c = Ctr {}; es = [Circle { r: 1 }, Box { w: 2 }, Sphere { r: 3 }]; o = O {};
+  o.e = es[step(c)];
+  assert_eq("{o.e} / {c.calls}", "Circle {{r:1}} / 1", "into E?");
+}
+fn test_is_with_captures() {
+  c = Ctr {}; es = [Circle { r: 1 }, Box { w: 2 }, Sphere { r: 3 }]; s = "none";
+  if es[step(c)] is Circle { r } | Sphere { r } { s = "{r}"; }
+  assert_eq("{s} / {c.calls}", "1 / 1", "is with captures");
+}
+fn test_is_with_alternatives() {
+  c = Ctr {}; es = [Box { w: 1 }, Sphere { r: 3 }, Sphere { r: 4 }]; s = "no";
+  if es[step(c)] is Circle | Box { s = "yes"; }
+  assert_eq("{s} / {c.calls}", "yes / 1", "is with alternatives");
+}
+fn test_an_enum_slot_to_a_local_and_defaulted() {
+  c = Ctr {}; w = ws();
+  x = w[step(c)].e;
+  y = w[step(c) - 1].e ?? Box { w: 0 };
+  assert_eq("{x} {y} / {c.calls}", "Circle {{r:5}} Circle {{r:5}} / 2", "E? slot");
+}
+fn test_a_slice_of_an_element_field() {
+  c = Ctr {}; w = ws();
+  q = w[step(c)].items[0..2];
+  assert_eq("{q} / {c.calls}", "[1,2] / 1", "slice");
+}
+fn test_an_element_written_with_a_literal() {
+  c = Ctr {}; es = [Circle { r: 1 }, Box { w: 2 }, Sphere { r: 3 }];
+  es[step(c)] = Sphere { r: 9 };
+  assert_eq("{es[0]} {es[1]} / {c.calls}", "Sphere {{r:9}} Box {{w:2}} / 1", "literal write");
+}
+fn test_an_enum_element_defaulted() {
+  c = Ctr {}; v = [Pt { x: 1, y: 2 }]; a = Pt { x: 3, y: 4 };
+  r = v[step(c) + 8] ?? a;
+  assert_eq("{r} / {c.calls}", "Pt {{x:3,y:4}} / 1", "element defaulted");
+}
