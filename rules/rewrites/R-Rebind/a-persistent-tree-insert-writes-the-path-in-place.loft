@@ -1,0 +1,188 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-R-Rebind` — A PERSISTENT TREE INSERT WRITES THE PATH IN PLACE.
+// `fn ins(t: Tree?, k) -> Tree { … Tree { left: ins(t.left, k), ..t } … }` hands its
+// recursive call the child of its own buffer at the field the result is written to (the
+// child clause), and `t = ins(t, k)` hands `t`'s record as the buffer, a null `t` included
+// (the callee mints, the local adopts).  At the rebind each level's child is the
+// parameter's own, so the path is written in place and nothing is copied.  Every answer is
+// the copy's: the rebind, a plain call next to it, a copy and a view held across it, a
+// null start in a loop, nodes with a vector, an element and a field target.  A child
+// callee that reads its parameter after writing its buffer, two hand-offs in one literal,
+// a callee that may answer its parameter and a hand-off reading another field of the
+// parameter keep a copy and answer the same.
+//
+// Axes this file MOVES:  the call (a rebind of a nullable local, a plain call, an element
+//   and a field target, in a loop); what is held across it (a copy, a view of a child);
+//   the child callee (the function itself, another update, one that reads its parameter
+//   late, one fed another field); the literal (one hand-off, two); the node (keys only, a
+//   vector field).
+// Axes it HOLDS FIXED:   out-of-line nullable child fields of the node's own type; one
+//   integer key argument.
+//
+// @falsified-by: tests/falsified/a-persistent-tree-insert-writes-the-path-in-place.patch — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 2 assertion failures -> 0
+//   (a child hand-off admitted at a rebind without asking its callee: the late-reading
+//   child callee rewrites the parameter's child under itself).
+// CHANNEL: the asserts.
+// ARMED: nothing.
+// WITNESS: each assert's message prints the trees it read.
+// HOLDS: `a-composition-of-updates-builds-the-inner-one-in-the-outer-buffer`.
+
+struct Tree { key: integer, left: Tree?, right: Tree? }
+
+fn ins(t: Tree?, k: integer) -> Tree {
+  if t == null { return Tree { key: k }; }
+  if k < t.key { Tree { left: ins(t.left, k), ..t } } else { Tree { right: ins(t.right, k), ..t } }
+}
+
+fn sh(t: Tree?) -> text {
+  if t == null { "." } else { "({sh(t.left)} {t.key} {sh(t.right)})" }
+}
+
+struct N { key: integer, v: vector<integer>, left: N?, right: N? }
+
+fn insn(t: N?, k: integer) -> N {
+  if t == null { return N { key: k, v: [k, k * 10] }; }
+  if k < t.key { N { left: insn(t.left, k), ..t } } else { N { right: insn(t.right, k), ..t } }
+}
+
+fn shn(t: N?) -> text {
+  if t == null { "." } else { "({shn(t.left)} {t.key}{t.v} {shn(t.right)})" }
+}
+
+fn app(v: vector<integer>, x: integer) -> vector<integer> {
+  r = v;
+  r += [x];
+  r
+}
+
+fn grow(t: N?, k: integer) -> N {
+  if t == null { return N { key: k, v: [k] }; }
+  N { v: app(t.v, k), ..t }
+}
+
+fn grow_left(t: N?, k: integer) -> N {
+  if t == null { return N { key: k, v: [k] }; }
+  N { left: grow(t.left, k), ..t }
+}
+
+fn both(t: Tree?, k: integer) -> Tree {
+  if t == null { return Tree { key: k }; }
+  Tree { left: both(t.left, k), right: both(t.right, k + 1), ..t }
+}
+
+fn upd(t: Tree?, k: integer) -> Tree {
+  if t == null { return Tree { key: k }; }
+  if k == t.key { return t!; }
+  if k < t.key { Tree { left: upd(t.left, k), ..t } } else { Tree { right: upd(t.right, k), ..t } }
+}
+
+fn bump(t: Tree?, k: integer) -> Tree {
+  if t == null { return Tree { key: k }; }
+  Tree { key: t.key + k, ..t }
+}
+
+fn bump_left(t: Tree?, k: integer) -> Tree {
+  if t == null { return Tree { key: k }; }
+  Tree { left: bump(t.left, k), ..t }
+}
+
+fn graft(t: Tree?, k: integer) -> Tree {
+  if t == null { return Tree { key: k }; }
+  Tree { left: ins(t.right, k), ..t }
+}
+
+struct H { name: text, t: Tree? }
+
+fn test_a_rebind_from_null_and_a_plain_call_beside_it() {
+  t: Tree? = null;
+  for k in [5, 3, 8, 1, 4, 9] {
+    t = ins(t, k);
+  }
+  assert(sh(t) == "(((. 1 .) 3 (. 4 .)) 5 (. 8 (. 9 .)))", sh(t));
+  u = ins(t, 2);
+  assert(sh(t) == "(((. 1 .) 3 (. 4 .)) 5 (. 8 (. 9 .)))", "t {sh(t)}");
+  assert(sh(u) == "(((. 1 (. 2 .)) 3 (. 4 .)) 5 (. 8 (. 9 .)))", "u {sh(u)}");
+}
+
+fn test_a_copy_and_a_view_held_across_the_rebind() {
+  t: Tree? = null;
+  for k in [5, 3] {
+    t = ins(t, k);
+  }
+  old = t;
+  c = t!.left;
+  t = ins(t, 4);
+  t = ins(t, 2);
+  assert(sh(old) == "((. 3 .) 5 .)" && sh(c) == "(. 3 .)", "{sh(old)} {sh(c)}");
+  assert(sh(t) == "(((. 2 .) 3 (. 4 .)) 5 .)", sh(t));
+}
+
+fn test_a_null_start_in_a_loop_read_between_inserts() {
+  s = "";
+  for r in 0..3 {
+    t: Tree? = null;
+    for k in [r, r + 5, r + 2] {
+      t = ins(t, k);
+      s += "{t!.key}";
+    }
+    s += sh(t) + " ";
+  }
+  assert(s == "000(. 0 ((. 2 .) 5 .)) 111(. 1 ((. 3 .) 6 .)) 222(. 2 ((. 4 .) 7 .)) ", s);
+}
+
+fn test_nodes_with_a_vector_keep_their_values() {
+  t: N? = null;
+  for k in [5, 3, 8, 4] {
+    t = insn(t, k);
+  }
+  keep = t;
+  t = insn(t, 1);
+  t!.left!.v += [7];
+  assert(shn(keep) == "((. 3[3,30] (. 4[4,40] .)) 5[5,50] (. 8[8,80] .))", shn(keep));
+  assert(shn(t) == "(((. 1[1,10] .) 3[3,30,7] (. 4[4,40] .)) 5[5,50] (. 8[8,80] .))", shn(t));
+}
+
+fn test_an_element_and_a_field_target() {
+  v: vector<Tree> = [Tree { key: 5 }, Tree { key: 50 }];
+  v[0] = ins(v[0], 3);
+  v[0] = ins(v[0], 7);
+  v[1] = ins(v[1], 60);
+  assert(sh(v[0]) == "((. 3 .) 5 (. 7 .))" && sh(v[1]) == "(. 50 (. 60 .))", "{sh(v[0])} {sh(v[1])}");
+  h = H { name: "h", t: null };
+  for k in [5, 3, 8] {
+    h.t = ins(h.t, k);
+  }
+  assert(sh(h.t) == "((. 3 .) 5 (. 8 .))", sh(h.t));
+}
+
+fn test_another_update_as_the_child_callee() {
+  t: Tree? = Tree { key: 5, left: Tree { key: 3, right: Tree { key: 4 } } };
+  t = bump_left(t, 10);
+  t = bump_left(t, 100);
+  assert(sh(t) == "((. 113 (. 4 .)) 5 .)", sh(t));
+}
+
+fn test_a_child_callee_that_reads_its_parameter_late_keeps_a_copy() {
+  g: N? = N { key: 5, v: [5], left: N { key: 3, v: [3, 30] } };
+  g = grow_left(g, 9);
+  g = grow_left(g, 8);
+  c = g!.left!;
+  assert("{g!.v} {c.key} {c.v}" == "[5] 3 [3,30,9,8]", "{g!.v} {c.key} {c.v}");
+}
+
+fn test_the_shapes_that_keep_a_copy_answer_the_same() {
+  b: Tree? = Tree { key: 5 };
+  b = both(b, 1);
+  b = both(b, 10);
+  assert(sh(b) == "(((. 10 .) 1 (. 11 .)) 5 ((. 11 .) 2 (. 12 .)))", sh(b));
+  u: Tree? = null;
+  for k in [5, 3, 5, 3, 8, 8] {
+    u = upd(u, k);
+  }
+  assert(sh(u) == "((. 3 .) 5 (. 8 .))", sh(u));
+  f: Tree? = Tree { key: 5, left: Tree { key: 1 }, right: Tree { key: 8 } };
+  f = graft(f, 6);
+  assert(sh(f) == "(((. 6 .) 8 .) 5 (. 8 .))", sh(f));
+}
