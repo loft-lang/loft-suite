@@ -1,0 +1,96 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// loft#2831, `@FR-L-CapOwn` / `@FR-H-Drop` — A CAPTURED FN-REF LOCAL IS RELEASED AS THE LAMBDA
+// ITS ASSIGNED VALUE ANSWERS.
+//
+// A closure that leaves its frame releases the fn-ref local it captured, through that value's
+// own closure record.  Where the local is known to hold one lambda, the record's cascade calls
+// that lambda's cascade directly; otherwise it dispatches on the fn-ref's `d_nr` at run time.
+// "Known" must come from the value ASSIGNED, never from the last lambda the parser built: a
+// lambda built before the assignment (another function's tail), inside it as an argument, or in
+// one arm of it is not what the local holds.  Read as the wrong lambda's record, the captured
+// closure's own captures were freed without their hooks (a leak, and `D80` never ran).
+//
+// Every trace is exact and hand-computed: a lost release and a doubled one both show as the
+// wrong sequence.
+// k1 the local assigned a call after another function's unassigned tail lambda; k2 a lambda
+// built inside the value as an argument; k3 a lambda in the arm not taken; k4 the control, a
+// lambda assigned whole (the one known lambda), released through its own cascade.
+//
+// @falsified-at: c8527ba0e5 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 1 assertion failures -> 0
+//   CHANNEL: the hook trace — on the control k1 reads `81 M80`, the captured record's own
+//   capture never released (`D80` missing, a store left at exit), both backends.
+//   HOLDS: values equal on both trees; clean under `LOFT_STRICT_STORES=1 LOFT_POISON=1`.
+
+struct H { id: integer }
+
+operator drop(self: H) { note("D{self.id}"); }
+fn mk(id: integer) -> H { note("M{id}"); H { id: id } }
+
+fn trace_path() -> text { return "loft_2831_fn_lambda_trace.tmp"; }
+
+fn note(s: text) {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  if cur != "" { cur += ","; }
+  cur += s;
+  bytes: vector<u8> = [];
+  for c in cur { bytes += [c as u8 ?? 0]; }
+  if !write_bytes(trace_path(), bytes) { println("trace write failed"); }
+}
+
+fn drain() -> text {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  empty: vector<u8> = [];
+  if !write_bytes(trace_path(), empty) { println("trace clear failed"); }
+  return cur;
+}
+
+fn ok(nm: text, got: text, want: text) {
+  assert(got == want, "{nm}: {got}, want {want}");
+}
+
+fn mkf(i: integer) -> fn() -> integer { w = [mk(i)]; fn() -> integer { w[0].id } }
+
+// Its tail lambda is built and never assigned: the last lambda the parser saw before `outer1`.
+fn wrapc(g: fn() -> integer) -> fn() -> integer { fn() -> integer { g() + 1 } }
+
+fn outer1() -> fn() -> integer { f = mkf(80); fn() -> integer { f() + 1 } }
+
+fn apply(g: fn() -> integer, i: integer) -> fn() -> integer { g(); mkf(i) }
+fn outer2() -> fn() -> integer { f = apply(fn() -> integer { 3 }, 81); fn() -> integer { f() + 1 } }
+
+fn outer3(c: boolean) -> fn() -> integer {
+  f = if c { fn() -> integer { 7 } } else { mkf(82) };
+  fn() -> integer { f() + 1 }
+}
+
+fn outer4() -> fn() -> integer {
+  w = [mk(83)];
+  f = fn() -> integer { w[0].id };
+  fn() -> integer { f() + 1 }
+}
+
+// Each answer is called and released inside its own frame, so the trace read after holds both.
+fn run(k: integer) -> integer {
+  h = if k == 1 { outer1() } else if k == 2 { outer2() } else if k == 3 { outer3(false) } else { outer4() };
+  h()
+}
+
+fn main() {
+  drain();
+  r1 = run(1);
+  ok("k1", "{r1} {drain()}", "81 M80,D80");
+  r2 = run(2);
+  ok("k2", "{r2} {drain()}", "82 M81,D81");
+  r3 = run(3);
+  ok("k3", "{r3} {drain()}", "83 M82,D82");
+  r4 = run(4);
+  ok("k4", "{r4} {drain()}", "84 M83,D83");
+  // `wrapc` is called so its body is a live one; its answer here borrows a closure that outlives it.
+  g = mkf(84);
+  k = wrapc(g);
+  ok("k5", "{k()} {drain()}", "85 M84");
+  println("a captured fn-ref local is released as the lambda it was assigned: every cell holds");
+}

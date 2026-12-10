@@ -1,0 +1,76 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-F-ParamRef`, `@FR-B-Ref-Write`, `@FR-O-Buffer`, `@FR-H-FreeTwice` — AN ENUM WRITTEN WHOLE
+// THROUGH A `&` PARAMETER RELEASES EACH STORE ONCE.
+//
+// A struct-enum local built from a literal owns that literal's store, and a whole write through
+// a `&` parameter (`slot = Circle { r: 9 }`, `slot = None`) replaces it: the caller's local then
+// holds the new value and the replaced store is released once.  The literal's construction
+// buffer, on either side of the call, owns nothing after the bind or the write that took its
+// store.  The cells vary one axis each: the variant written (with fields, without), the variant
+// replaced, where the value lives (a local, a holder's field), a recursive enum list appended
+// at its end through the parameter, and the same in a loop body.  Every value is computed by
+// hand.
+//
+// @falsified-at: e41624d761 — interpret exit 1 -> 0, native exit 1 -> 0
+// CHANNEL: the asserts and the leak gate (a double free stops the run under strict stores).
+// ARMED: none beyond `falsify.sh`'s own `LOFT_NATIVE_LEAK_CHECK=1` — the control moved on
+//   the exit (an assert), which a plain run shows.
+// HOLDS: panic and free-refusal are equal on both trees; only the exit moves, on the
+//   asserts.
+
+enum Sh { None, Circle { r: integer }, Sq { s: integer } }
+struct Hold { s: Sh, n: integer }
+enum Ls { Nil, Cons { v: integer, next: Ls } }
+
+fn set(slot: &Sh) { slot = Circle { r: 9 }; }
+fn clear(slot: &Sh) { slot = None; }
+fn push(slot: &Ls, x: integer) { while slot is Cons { slot = &slot.next; } slot = Cons { v: x, next: Nil }; }
+fn show(l: Ls) -> text { match l { Nil => ".", Cons { v, next } => "{v},{show(next)}" } }
+
+fn test_a_plain_variant_becomes_one_with_fields() {
+  l: Sh = None;
+  set(l);
+  assert("{l}" == "Circle {{r:9}}", "plain to fielded: {l}");
+}
+
+fn test_a_variant_with_fields_becomes_a_plain_one() {
+  l: Sh = Sq { s: 1 };
+  clear(l);
+  assert("{l}" == "None {{}}", "fielded to plain: {l}");
+}
+
+fn test_a_variant_with_fields_becomes_another() {
+  l: Sh = Sq { s: 1 };
+  set(l);
+  assert("{l}" == "Circle {{r:9}}", "fielded to fielded: {l}");
+}
+
+fn test_a_holders_field() {
+  h = Hold { s: Sq { s: 2 }, n: 7 };
+  clear(h.s);
+  assert("{h.s} {h.n}" == "None {{}} 7", "holder: {h.s} {h.n}");
+}
+
+fn test_a_list_appended_from_empty() {
+  l: Ls = Nil;
+  push(l, 9);
+  assert(show(l) == "9,.", "append to empty: {show(l)}");
+}
+
+fn test_a_list_appended_in_a_loop() {
+  l: Ls = Nil;
+  for i in 1..4 { push(l, i); }
+  assert(show(l) == "1,2,3,.", "append in a loop: {show(l)}");
+}
+
+fn test_a_local_of_a_loop_body() {
+  r = "";
+  for i in 0..2 {
+    l: Sh = None;
+    if i == 1 { set(l); }
+    r += "{l};";
+  }
+  assert(r == "None {{}};Circle {{r:9}};", "loop body: {r}");
+}

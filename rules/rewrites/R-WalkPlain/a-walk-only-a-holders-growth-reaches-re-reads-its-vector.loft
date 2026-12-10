@@ -1,0 +1,117 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-R-WalkPlain`, `@FR-I-Position` — A WALK ONLY A HOLDER'S GROWTH REACHES RE-READS ITS
+// VECTOR (@PLN241 P1c).
+//
+// A walk over a vector that sits inside another — `vv[0]`, or a `match` capture of a node's
+// vector field — reads it through a view taken before the loop.  When the holder grows past
+// its allocation, every element of it moves, and the view names storage the holder no longer
+// uses.  The walk keeps its plain step and reads its vector again, at each use, from a root
+// the growth does not move: the holder grows, then the walked vector grows too (through a
+// helper: an append in the walk's own body is refused, `@FR-I-For`), and the walk gives every
+// element appended ahead of it; a capture of a node's field while a callee appends nodes; the
+// same under an unwrapped index (`t.nodes[at!]`).
+//
+// CHANNEL: interpret and native asserts (`loft --tests`).
+// WITNESS: `test_the_walked_vector_grows_after_its_holder_moved` reads the vector where it
+//   stood before the holder moved, on a build that takes such a walk off the table without
+//   re-reading its view: it counts more than 23 elements and meets 2 again.
+// HOLDS: every walk gives each element of its vector once, wherever the holder put it.
+// @falsified-by: tests/falsified/a-walk-only-a-holders-growth-reaches-re-reads-its-vector.patch — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 2 assertion failures -> 0
+
+enum Node {
+  Leaf { v: integer },
+  Group { kids: vector<integer> }
+}
+
+struct Tree { nodes: vector<Node> }
+
+fn push_many(w: vector<integer>) {
+  for i in 10..30 {
+    w += [i];
+  }
+}
+
+fn add(t: Tree, v: integer) {
+  t.nodes += [Leaf { v: v }];
+}
+
+fn test_the_walked_vector_grows_after_its_holder_moved() {
+  vv = [[1, 2, 3]];
+  seen = 0;
+  last = 0;
+  for n in vv[0] {
+    if n == 2 {
+      for i in 0..20 {
+        vv += [[i]];
+      }
+      push_many(vv[0]);
+    }
+    seen += 1;
+    last = n;
+  }
+  // On 2 the holder gains 20 vectors and vv[0] gains 10..29: the walk goes on with 3 and then
+  // every appended element, 23 in all, ending on 29.
+  assert_eq(seen, 23, "elements walked");
+  assert_eq(last, 29, "the last element walked");
+  assert_eq(len(vv), 21, "the holder's length");
+  assert_eq(len(vv[0]), 23, "the walked vector's length");
+}
+
+fn test_a_holder_grows_under_the_walk() {
+  vv = [[1, 2, 3]];
+  out = "";
+  for n in vv[0] {
+    if n == 2 {
+      vv += [[9, 9, 9, 9, 9, 9, 9, 9]];
+    }
+    out += "{n} ";
+  }
+  assert_eq(out, "1 2 3 ", "the walk over vv[0]");
+  assert_eq(len(vv), 2, "the holder's length");
+}
+
+fn test_a_match_capture_while_the_node_list_grows() {
+  t = Tree { nodes: [Group { kids: [1, 2, 3] }] };
+  out = "";
+  match t.nodes[0] {
+    Group { kids } => {
+      for k in kids {
+        if k == 2 {
+          for i in 0..20 {
+            add(t, i);
+          }
+        }
+        out += "{k} ";
+      }
+    },
+    _ => {}
+  }
+  assert_eq(out, "1 2 3 ", "the walk over the captured kids");
+  assert_eq(len(t.nodes), 21, "the node list's length");
+}
+
+fn walk_node(t: Tree, at: integer?) -> text {
+  out = "";
+  match t.nodes[at!] {
+    Group { kids } => {
+      for k in kids {
+        if k == 5 {
+          for i in 0..20 {
+            add(t, i);
+          }
+        }
+        out += "{k} ";
+      }
+    },
+    _ => {}
+  }
+  out
+}
+
+fn test_an_unwrapped_index_while_the_node_list_grows() {
+  t = Tree { nodes: [Group { kids: [1, 2, 3] }, Group { kids: [4, 5, 6] }] };
+  assert_eq(walk_node(t, 1), "4 5 6 ", "the walk over node 1's kids");
+  assert_eq(len(t.nodes), 22, "the node list's length");
+}

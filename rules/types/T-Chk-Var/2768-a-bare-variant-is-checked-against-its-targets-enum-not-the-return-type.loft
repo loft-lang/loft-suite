@@ -1,0 +1,103 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#2768 (`@FR-T-Chk-Var`) — A BARE VARIANT IS CHECKED AGAINST ITS TARGET'S ENUM, NOT THE
+// FUNCTION'S RETURN TYPE.  Every statement is parsed with the function's return type as the
+// leaving-value hint, because a statement is not known to be the tail until it ends; the
+// target of an assignment took that enum as its receiver context, and the value was parsed
+// in it.  So inside a function returning `Dir`, `w: Way = Up` was refused — "'Up' is not a
+// variant of 'Dir' … give the target the type 'Way'" — though the target had that type, and
+// so were `w = Down` and `f#format = LittleEndian` in a function returning `JsonValue`.
+//
+// Each cell writes a bare variant of one enum inside a function returning another, and
+// asserts the value it holds; the controls are the spellings that always worked (a field
+// write, a call argument, the tail, a non-enum return).
+//
+// @falsified-at: c8527ba0e — interpret exit 1 -> 0, native exit 1 -> 0
+// CHANNEL: the exit code and the compile error — on the defective tree the file does not
+// compile, on both backends.
+// HOLDS: every cell on both backends.
+
+enum Dir { North, South, East }
+enum Way { Up, Down }
+
+struct Holder { w: Way }
+
+fn way_text(w: Way) -> text {
+  if w == Up { "up" } else { "down" }
+}
+
+fn typed_local() -> Dir {
+  w: Way = Up;
+  if w == Up { South } else { North }
+}
+
+fn untyped_then_rebound() -> Dir {
+  w = Up;
+  assert(way_text(w) == "up", "the first bind holds Up");
+  w = Down;
+  if w == Down { East } else { North }
+}
+
+fn typed_rebound_in_a_loop() -> Dir {
+  w: Way = Down;
+  n = 0;
+  for _ in 0..3 {
+    w = if w == Down { Up } else { Down };
+    n += 1;
+  }
+  // Down -> Up -> Down -> Up
+  if w == Up && n == 3 { South } else { North }
+}
+
+fn format_attribute() -> JsonValue {
+  f = file("{temp_dir() ?? "."}/t_chk_var_2768.bin");
+  f#format = LittleEndian;
+  f.set_file_size(0);
+  f += 513 as i32;
+  g = file("{temp_dir() ?? "."}/t_chk_var_2768.bin");
+  g#format = BigEndian;
+  b = g#read(2) as vector<u8>;
+  _ = delete("{temp_dir() ?? "."}/t_chk_var_2768.bin");
+  // 513 = 0x0201, written little-endian: 1 then 2
+  json_parse("{b}")
+}
+
+// Controls: the spellings that always worked.
+fn field_write() -> Dir {
+  h = Holder { w: Up };
+  h.w = Down;
+  if h.w == Down { South } else { North }
+}
+
+fn argument() -> Dir {
+  if way_text(Down) == "down" { South } else { North }
+}
+
+fn non_enum_return() -> integer {
+  w: Way = Up;
+  if w == Up { 1 } else { 0 }
+}
+
+fn test_a_typed_local() {
+  assert(typed_local() == South, "w: Way = Up holds Up, got {typed_local()}");
+}
+
+fn test_an_untyped_local_rebound() {
+  assert(untyped_then_rebound() == East, "w = Down holds Down, got {untyped_then_rebound()}");
+}
+
+fn test_a_typed_local_rebound_in_a_loop() {
+  assert(typed_rebound_in_a_loop() == South, "three flips from Down end at Up, got {typed_rebound_in_a_loop()}");
+}
+
+fn test_the_format_attribute() {
+  r = format_attribute();
+  assert(r.to_json() == "[1,2]", "f#format = LittleEndian writes the low byte first, got {r.to_json()}");
+}
+
+fn test_the_controls() {
+  assert(field_write() == South, "a field write, got {field_write()}");
+  assert(argument() == South, "a call argument, got {argument()}");
+  assert(non_enum_return() == 1, "a non-enum return, got {non_enum_return()}");
+}

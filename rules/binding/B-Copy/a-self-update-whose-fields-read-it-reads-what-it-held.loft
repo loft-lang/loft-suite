@@ -1,0 +1,121 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-B-Copy` — A SELF-UPDATE WHOSE FIELDS READ IT READS WHAT IT HELD.  `u = U { f: e, ..u }`
+// is the copy `d = u` and the field writes `d.f = e`, every `e` computed before any field is
+// stored (`(E-Asgn)`), so a value naming `u` reads the record before the update.  Written in
+// place (each value bound first, then each field written), that still holds: an exchange
+// of two fields, a value computed from several, a value read through a link to `u`, a call or
+// a closure reading `u`.  A record or a vector read from `u` is bound as `s = u.j` is: copied
+// where a field write would change what it views (an exchange of two children).  A value that
+// may WRITE `u` (a call, a block, a closure) keeps the whole copy.  Each reads the same.
+//
+// Axes this file MOVES:  the field type (integer, text, enum, nullable, record, vector), how
+//   the value reads the base (direct, through a link, a call, a closure), whether it writes it.
+// Axes it HOLDS FIXED:   the base is the destination, a local; one update per statement; a
+//   function value is called directly (handed to a call, or read from a field, is not here).
+//
+// @falsified-by: tests/falsified/a-self-update-whose-fields-read-it-reads-what-it-held.patch — interpret exit 1 -> 0, interpret 3 assertion failures -> 0, native exit 1 -> 0, native 6 assertion failures -> 0
+//   (the patch stages a record value and a value that writes the base: the exchange of two
+//   children reads `4 4`, the call and the block that write the base reach `u`).
+// @falsified-by: tests/falsified/a-self-update-whose-fields-read-it-reads-what-it-held-child.patch — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 2 assertion failures -> 0
+//   (the copy rule leaves the staged temporaries out: a child bound as a view is overwritten).
+// @falsified-by: tests/falsified/a-self-update-whose-fields-read-it-reads-what-it-held-closure.patch — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 2 assertion failures -> 0
+//   (a value calling a closure is staged: the closure's writes through its capture reach `u`).
+// CHANNEL: assert — every field read back.
+// ARMED: none.
+// WITNESS: each assert names the values it read.
+// HOLDS: `a-record-update-copies-its-base-then-writes-the-named-fields` beside it (a base apart).
+
+enum Mood { Calm, Angry }
+struct In { a: integer }
+struct U { hp: integer, y: integer, name: text, tag: text, i: In, j: In, v: vector<integer>, o: integer?, m: Mood }
+
+fn mk() -> U {
+  U { hp: 1, y: 2, name: "orc", tag: "elf", i: In { a: 3 }, j: In { a: 4 }, v: [5, 6], o: null, m: Calm }
+}
+
+fn test_an_exchange_of_scalars_reads_the_old_values() {
+  u = mk();
+  u = U { hp: u.y, y: u.hp, name: u.tag, tag: u.name, ..u };
+  assert(u.hp == 2 && u.y == 1 && u.name == "elf" && u.tag == "orc", "swapped: {u.hp} {u.y} {u.name} {u.tag}");
+  assert(u.i.a == 3 && u.j.a == 4 && "{u.v}" == "[5,6]", "the rest kept: {u.i.a} {u.j.a} {u.v}");
+}
+
+fn test_an_exchange_of_children_reads_the_old_children() {
+  u = mk();
+  u = U { i: u.j, j: u.i, ..u };
+  assert(u.i.a == 4 && u.j.a == 3, "children swapped: {u.i.a} {u.j.a}");
+  u.i.a = 40;
+  assert(u.j.a == 3, "the children are apart: {u.j.a}");
+}
+
+fn test_an_exchange_of_vectors_reads_the_old_vectors() {
+  u = mk();
+  u = U { v: [for x in u.v { x * 2 }], hp: len(u.v), ..u };
+  assert("{u.v}" == "[10,12]" && u.hp == 2, "doubled: {u.v} {u.hp}");
+}
+
+fn test_a_value_through_a_link_reads_the_old_record() {
+  u = mk();
+  t = &u;
+  u = U { hp: t.hp + 10, y: t.hp, ..u };
+  assert(u.hp == 11 && u.y == 1, "through the link: {u.hp} {u.y}");
+}
+
+fn test_a_loop_of_self_updates_reads_each_round_s_record() {
+  u = mk();
+  for i in 0..5 {
+    u = U { hp: u.hp + i, y: u.y * 2, ..u };
+  }
+  assert(u.hp == 11 && u.y == 64, "after five rounds: {u.hp} {u.y}");
+}
+
+fn test_a_nullable_and_an_enum_field_read_the_old_values() {
+  u = mk();
+  u = U { o: (u.o ?? 0) + u.hp, m: if u.m == Calm { Angry } else { Calm }, ..u };
+  u = U { o: u.o! * 3, ..u };
+  assert(u.o! == 3 && u.m == Angry, "{u.o ?? -1} {u.m}");
+}
+
+struct T { k: integer, l: T?, r: T? }
+
+fn test_an_exchange_of_nullable_children_reads_the_old_children() {
+  t = T { k: 1, l: T { k: 2 }, r: T { k: 3 } };
+  t = T { l: t.r, r: t.l, k: t.k * 10, ..t };
+  assert(t.k == 10 && t.l!.k == 3 && t.r!.k == 2, "children swapped: {t.k} {t.l!.k} {t.r!.k}");
+  t.l!.k = 30;
+  assert(t.r!.k == 2, "the children are apart: {t.r!.k}");
+}
+
+fn test_a_closure_writing_the_base_does_not_reach_the_update() {
+  u = mk();
+  g = fn(k: integer) -> integer { u.v += [k]; u.name = "changed"; k };
+  u = U { hp: g(4) + g(5), ..u };
+  assert(u.hp == 9 && u.name == "orc" && "{u.v}" == "[5,6]", "the base before the calls: {u.hp} {u.name} {u.v}");
+}
+
+fn test_a_closure_reading_the_base_reads_the_old_record() {
+  u = mk();
+  g = fn(k: integer) -> integer { k + u.hp };
+  u = U { hp: g(u.y), ..u };
+  assert(u.hp == 3, "the closure's read: {u.hp}");
+}
+
+fn bump(u: U) -> integer {
+  u.name = "changed";
+  u.v += [9];
+  7
+}
+
+fn test_a_call_that_writes_the_base_does_not_reach_the_update() {
+  u = mk();
+  u = U { hp: bump(u), ..u };
+  assert(u.hp == 7 && u.name == "orc" && "{u.v}" == "[5,6]", "the base before the call: {u.hp} {u.name} {u.v}");
+}
+
+fn test_a_block_that_writes_the_base_does_not_reach_the_update() {
+  u = mk();
+  u = U { hp: { u.y = 9; u.hp + 1 }, ..u };
+  assert(u.hp == 2 && u.y == 2, "the base before the block: {u.hp} {u.y}");
+}

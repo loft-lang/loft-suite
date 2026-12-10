@@ -1,0 +1,173 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-B-Disturb`, `@FR-B-Ref-Reshape` — A GROWTH LEAVES A PLACE INSIDE A COLLECTION AN ELEMENT
+// HOLDS (@C189).
+//
+// @falsified-by: tests/falsified/a-growth-leaves-a-place-inside-a-collection-an-element-holds.patch — interpret exit 1 -> 0, native exit 1 -> 0
+//
+// Growing a container copies its elements' own bytes and nothing else: a collection field of an
+// element is a record pointer (layout.md `(L-Ref)`), and the collection it points at keeps its
+// record.  So a `&` link two element reads below the grown container — `&c.teams[1].parts[1]`
+// beside `c.teams += …` — still names its element, and the write through it lands.  The growth
+// was taken to move every place below the container and these programs were refused (@PLN236
+// P3 probes `follow/n1`, `element-link/c11a`).  An out-of-line child (layout.md `(L-OutOfLine)`)
+// is a record of its own as well: a link to it (`cur = &v[0].left`) reads it and writes its
+// fields across the growth (`soundness/r02`).
+//
+// Axes: the spelling of the growth (an append, five hundred appends that reallocate, an insert
+// at the front that shifts the element), where it is made (the frame, a callee handed the
+// container, a callee handed the container AND the element), the holder (a struct field, a
+// vector of vectors, three levels down), and the binding (a `&` link, a plain view).  The plain
+// view and a plain bind of the element itself are the controls that ran before.  The holder
+// as an out-of-line child: a read, a field write, a link one child deeper, a link re-pointed
+// after the growth.
+// The places the growth DOES end are `a-growth-ends-the-places-one-element-read-below-its-container`.
+
+struct Rec { n: integer, t: text }
+struct Team { name: text, parts: vector<Rec> }
+struct Club { teams: vector<Team>, m: integer }
+struct Leg { vs: vector<Rec> }
+struct Book { legs: vector<Leg> }
+struct Tree { key: integer, left: Tree?, right: Tree? }
+
+fn mk() -> vector<Rec> {
+  [Rec { n: 1, t: "one" }, Rec { n: 2, t: "two" }, Rec { n: 3, t: "three" }]
+}
+
+fn names(v: vector<Rec>) -> text {
+  r = "";
+  for e in v { if r != "" { r += " "; } r += "{e.t}:{e.n}"; }
+  r
+}
+
+fn club() -> Club {
+  Club { m: 0, teams: [Team { name: "a", parts: mk() }, Team { name: "b", parts: mk() }] }
+}
+
+fn many(c: Club) {
+  for _ in 0..500 { c.teams += [Team { name: "z", parts: [] }]; }
+}
+
+fn grow_then_write(e: Rec, c: Club) {
+  many(c);
+  e.n = 20;
+}
+
+fn test_a_link_into_an_inner_vector_across_an_outer_append() {
+  c = club();
+  e = &c.teams[1].parts[1];
+  c.teams += [Team { name: "c", parts: [] }];
+  e.n = 20;
+  assert_eq(names(c.teams[1].parts), "one:1 two:20 three:3", "the write lands");
+  assert_eq(len(c.teams), 3, "the outer vector grew");
+}
+
+fn test_a_link_across_appends_that_reallocate() {
+  c = club();
+  e = &c.teams[1].parts[1];
+  for _ in 0..500 { c.teams += [Team { name: "z", parts: [] }]; }
+  e.n = 20;
+  assert_eq(names(c.teams[1].parts), "one:1 two:20 three:3", "the write lands");
+  assert_eq(len(c.teams), 502, "the outer vector grew");
+}
+
+fn test_a_link_across_an_insert_that_shifts_its_holder() {
+  c = club();
+  e = &c.teams[1].parts[1];
+  c.teams.insert(0, Team { name: "f", parts: [] });
+  e.n = 20;
+  assert_eq(names(c.teams[2].parts), "one:1 two:20 three:3", "the write lands in the shifted holder");
+}
+
+fn test_a_vector_of_vectors() {
+  vv = [mk(), mk()];
+  e = &vv[1][1];
+  for _ in 0..500 { vv += [[]]; }
+  e.n = 20;
+  assert_eq(names(vv[1]), "one:1 two:20 three:3", "the write lands");
+}
+
+fn test_three_levels_down_the_growth_one_level_down() {
+  w = [Book { legs: [Leg { vs: mk() }, Leg { vs: mk() }] }, Book { legs: [] }];
+  e = &w[0].legs[1].vs[2];
+  for _ in 0..300 { w[0].legs += [Leg { vs: [] }]; }
+  e.n = 30;
+  assert_eq(names(w[0].legs[1].vs), "one:1 two:2 three:30", "the write lands");
+}
+
+fn test_a_callee_grows_the_container_the_link_is_inside() {
+  c = club();
+  e = &c.teams[1].parts[1];
+  many(c);
+  e.n = 20;
+  assert_eq(names(c.teams[1].parts), "one:1 two:20 three:3", "the write lands");
+  assert_eq(len(c.teams), 502, "the outer vector grew");
+}
+
+fn test_a_callee_handed_the_container_and_the_element() {
+  c = club();
+  grow_then_write(c.teams[1].parts[1], c);
+  assert_eq(names(c.teams[1].parts), "one:1 two:20 three:3", "the callee's write lands");
+}
+
+fn test_a_callee_through_a_function_value() {
+  c = club();
+  g = grow_then_write;
+  g(c.teams[1].parts[1], c);
+  assert_eq(names(c.teams[1].parts), "one:1 two:20 three:3", "the callee's write lands");
+}
+
+fn test_a_plain_view_across_the_growth_control() {
+  c = club();
+  e = c.teams[1].parts[1];
+  many(c);
+  assert_eq("{e.t}:{e.n}", "two:2", "the view reads its element");
+}
+
+fn test_a_link_through_a_plain_bind_of_the_holder_control() {
+  c = club();
+  t = c.teams[1];
+  e = &t.parts[1];
+  many(c);
+  e.n = 20;
+  assert_eq(names(c.teams[1].parts), "one:1 two:2 three:3", "`t` holds its copy (B-Copy)");
+}
+
+fn sh(t: Tree?) -> text { if t == null { return "-"; } "({sh(t.left)} {t.key} {sh(t.right)})" }
+
+fn tree() -> Tree {
+  Tree { key: 1, left: Tree { key: 2, left: Tree { key: 3, left: Tree { key: 4 } } } }
+}
+
+fn test_a_link_to_an_out_of_line_child_reads_it() {
+  v = [tree()];
+  cur = &v[0].left;
+  for _ in 0..500 { v += [Tree { key: 5 }]; }
+  assert_eq("{cur.key ?? -1} {len(v)}", "2 501", "the child kept its record");
+}
+
+fn test_a_link_to_an_out_of_line_child_writes_its_field() {
+  v = [tree()];
+  cur = &v[0].left;
+  for _ in 0..500 { v += [Tree { key: 5 }]; }
+  cur.key = 9;
+  assert_eq(sh(v[0]), "((((- 4 -) 3 -) 9 -) 1 -)", "the write lands");
+}
+
+fn test_a_link_one_child_deeper() {
+  v = [tree()];
+  cur = &v[0].left.left;
+  for _ in 0..500 { v += [Tree { key: 5 }]; }
+  cur.key = 8;
+  assert_eq(sh(v[0]), "((((- 4 -) 8 -) 2 -) 1 -)", "the write lands");
+}
+
+fn test_a_link_re_pointed_after_the_growth() {
+  v = [tree()];
+  cur = &v[0].left;
+  for _ in 0..500 { v += [Tree { key: 5 }]; }
+  cur = &cur.left;
+  cur.key = 6;
+  assert_eq(sh(v[0]), "((((- 4 -) 6 -) 2 -) 1 -)", "the write lands");
+}

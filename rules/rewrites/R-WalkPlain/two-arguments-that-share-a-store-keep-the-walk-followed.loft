@@ -1,0 +1,114 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-R-WalkPlain`, `@FR-I-Position`, `@FR-F-ParamHeap` — TWO ARGUMENTS THAT SHARE A STORE KEEP
+// THE WALK FOLLOWED (@PLN241 P1a, claim C1).
+//
+// Each `f_*` walks one parameter while a callee removes the first element of a vector reached
+// through the other.  By type the two may be one vector, and at the one call of each they ARE:
+// the caller hands them a `&` link to the context's own field, a `-> &` call's result, a record
+// whose `reference<T>` field points at the walked record, two links into one record, a loop
+// variable's field beside the looped vector's owner, or a `match` capture's field beside the
+// matched value.  So no call shows the two apart and the walk stays followed: it stands on 2
+// when 1 is removed and goes on with 3.  A walk the rule cleared here would step plainly and
+// skip 3 (`1 2 4`).
+//
+// @falsified-by: tests/falsified/two-arguments-that-share-a-store-keep-the-walk-followed.patch — interpret exit 1 -> 0, interpret 6 assertion failures -> 0, native exit 1 -> 0, native 12 assertion failures -> 0
+// CHANNEL: interpret and native asserts (`loft --tests`).
+// WITNESS: every `test_*` answers `1 2 4 ` for `1 2 3 4 ` on a build whose
+//   `param_pairs_shared_at_calls` shows every pair apart.
+// HOLDS: every walk sees all four elements; the removed vector holds three.
+
+struct Ctx { items: vector<integer>, tag: integer }
+fn drop_one(c: Ctx) { c.items.remove(0); }
+
+fn f_link(walked: vector<integer>, c: Ctx) -> text {
+  out = "";
+  for n in walked { if n == 2 { drop_one(c); } out += "{n} "; }
+  out
+}
+
+fn test_a_link_to_the_contexts_field() {
+  c = Ctx { items: [1, 2, 3, 4], tag: 0 };
+  v = &c.items;
+  assert_eq(f_link(v, c), "1 2 3 4 ", "walk over a link to the context's field");
+  assert_eq(len(v), 3, "the link sees the removal");
+  assert_eq(len(c.items), 3, "the field lost one");
+}
+
+fn f_ret(walked: vector<integer>, c: Ctx) -> text {
+  out = "";
+  for n in walked { if n == 2 { drop_one(c); } out += "{n} "; }
+  out
+}
+fn items_of(c: Ctx) -> &vector<integer> { c.items }
+
+fn test_a_call_that_returns_a_place() {
+  c = Ctx { items: [1, 2, 3, 4], tag: 0 };
+  v = &items_of(c);
+  assert_eq(f_ret(v, c), "1 2 3 4 ", "walk over a `-> &` result");
+  assert_eq(len(v), 3, "the place sees the removal");
+  assert_eq(len(c.items), 3, "the field lost one");
+}
+
+struct Holder { r: reference<Ctx> }
+fn drop_held(h: Holder) { h.r.items.remove(0); }
+fn f_ref(c: Ctx, h: Holder) -> text {
+  out = "";
+  for n in c.items { if n == 2 { drop_held(h); } out += "{n} "; }
+  out
+}
+
+fn test_a_stored_reference() {
+  c = Ctx { items: [1, 2, 3, 4], tag: 0 };
+  h = Holder { r: c };
+  assert_eq(f_ref(c, h), "1 2 3 4 ", "walk beside a stored reference to its record");
+  assert_eq(len(c.items), 3, "the reference removed one");
+}
+
+struct Box { inner: Ctx }
+fn f_two_links(walked: vector<integer>, c: Ctx) -> text {
+  out = "";
+  for n in walked { if n == 2 { drop_one(c); } out += "{n} "; }
+  out
+}
+
+fn test_two_links_into_one_record() {
+  b = Box { inner: Ctx { items: [1, 2, 3, 4], tag: 0 } };
+  c = &b.inner;
+  v = &b.inner.items;
+  assert_eq(f_two_links(v, c), "1 2 3 4 ", "walk over one of two links into one record");
+  assert_eq(len(v), 3, "the link sees the removal");
+  assert_eq(len(b.inner.items), 3, "the record lost one");
+}
+
+struct Row { kids: vector<integer> }
+struct All { rows: vector<Row> }
+fn drop_kid(a: All) { a.rows[0].kids.remove(0); }
+fn f_loop(walked: vector<integer>, a: All) -> text {
+  out = "";
+  for n in walked { if n == 2 { drop_kid(a); } out += "{n} "; }
+  out
+}
+
+fn test_a_loop_variable() {
+  a = All { rows: [Row { kids: [1, 2, 3, 4] }] };
+  res = "";
+  for r in a.rows { res += f_loop(r.kids, a); }
+  assert_eq(res, "1 2 3 4 ", "walk over a loop variable's field");
+  assert_eq("{a.rows[0].kids}", "[2,3,4]", "the row lost its first kid");
+}
+
+enum Item { Leaf { v: integer }, Group { rows: vector<Row> } }
+fn drop_group_kid(a: Item) { match a { Group { rows } => { rows[0].kids.remove(0); }, _ => {} } }
+fn f_capture(walked: vector<integer>, a: Item) -> text {
+  out = "";
+  for n in walked { if n == 2 { drop_group_kid(a); } out += "{n} "; }
+  out
+}
+
+fn test_a_match_capture() {
+  a = Group { rows: [Row { kids: [1, 2, 3, 4] }] };
+  res = match a { Group { rows } => f_capture(rows[0].kids, a), _ => "" };
+  assert_eq(res, "1 2 3 4 ", "walk over a match capture's field");
+}

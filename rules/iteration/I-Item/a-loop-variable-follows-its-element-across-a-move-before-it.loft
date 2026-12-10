@@ -1,0 +1,151 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-I-Item`, `@FR-I-Index` — A LOOP VARIABLE FOLLOWS ITS ELEMENT ACROSS A MOVE BEFORE IT.
+//
+// @falsified-by: tests/falsified/a-loop-variable-follows-its-element-across-a-move-before-it.patch — interpret exit 1 -> 0, interpret 6 assertion failures -> 0, native exit 1 -> 0, native 12 assertion failures -> 0
+//
+// @falsified-by: tests/falsified/a-loop-variable-over-linked-records-follows-its-element.patch — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 2 assertion failures -> 0
+// (scored with `LOFT_POISON=1` armed.)
+// @falsified-by: tests/falsified/a-walk-over-linked-records-is-registered-as-a-plain-walk.patch — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 2 assertion failures -> 0
+// (scored with `LOFT_POISON=1` armed.)
+//
+// An insert or a removal of the walked vector written in the body does not disturb the loop
+// variable: beside the move it is read again at `e#index`, so a write through it after the
+// move lands in its element.  A removal of its own element leaves it a copy of that element:
+// it can be read and changed, and the change lands nowhere unless the program adds it again
+// (@PLN236 C13 step 4, C14).
+//
+// Axes: the move (a removal, an insert, a removal by a negative index), its position against
+// the element (before, the element itself), the walked place (a local, a field), the element's
+// fields (a text, a vector), the element type (in line, or linked — held by a keyed collection),
+// a write before and after the move.  Where a move can run after a
+// removal in one step the loop variable keeps `(I-Item)`'s copy; that boundary is not pinned
+// here, since bringing such a write home is no regression.
+
+struct Rec { n: integer, t: text }
+
+fn mk() -> vector<Rec> {
+  [Rec { n: 1, t: "one" }, Rec { n: 2, t: "two" }, Rec { n: 3, t: "three" }, Rec { n: 4, t: "four" }]
+}
+
+fn names(v: vector<Rec>) -> text {
+  r = "";
+  for e in v { if r != "" { r += " "; } r += "{e.t}:{e.n}"; }
+  r
+}
+
+fn test_a_removal_before_then_a_write() {
+  v = mk();
+  for e in v {
+    if e.n == 3 { v.remove(0); }
+    e.n += 10;
+  }
+  assert_eq(names(v), "two:12 three:13 four:14", "every write lands in its element");
+}
+
+fn test_a_write_before_and_after_the_removal() {
+  v = mk();
+  for e in v {
+    e.n += 1;
+    if e.n == 4 { v.remove(0); e.n += 100; }
+  }
+  assert_eq(names(v), "two:3 three:104 four:5", "both writes land");
+}
+
+fn test_an_insert_before_then_a_write() {
+  v = mk();
+  for e in v {
+    if e.n == 2 { v.insert(0, Rec { n: 0, t: "zero" }); }
+    if e.t != "zero" { e.n += 10; }
+  }
+  assert_eq(names(v), "zero:0 one:11 two:12 three:13 four:14", "every write lands in its element");
+}
+
+fn test_its_own_element_removed_keeps_the_value() {
+  v = mk();
+  kept = "";
+  for e in v {
+    if e.n == 2 {
+      v.remove(e#index);
+      e.n = 20;
+      kept = "{e.t}:{e.n}";
+    } else {
+      e.n += 10;
+    }
+  }
+  assert_eq(kept, "two:20", "the removed element can be read and changed");
+  assert_eq(names(v), "one:11 three:13 four:14", "its change lands nowhere; the others land");
+}
+
+fn test_its_own_element_removed_by_a_negative_index() {
+  v = mk();
+  kept = "";
+  for e in v {
+    if e.n == 4 {
+      v.remove(-1);
+      e.n += 100;
+      kept = "{e.t}:{e.n}";
+    } else {
+      e.n += 10;
+    }
+  }
+  assert_eq(kept, "four:104", "-1 names the last element, which is the loop variable's");
+  assert_eq(names(v), "one:11 two:12 three:13", "its change lands nowhere");
+}
+
+struct Box { v: vector<Rec> }
+
+fn test_a_walk_over_a_field() {
+  b = Box { v: mk() };
+  for e in b.v {
+    if e.n == 3 { b.v.remove(0); }
+    e.n += 10;
+  }
+  assert_eq(names(b.v), "two:12 three:13 four:14", "every write lands in its element");
+}
+
+struct R { n: integer, xs: vector<integer> }
+
+fn test_the_kept_copy_holds_its_vector() {
+  v = [R { n: 1, xs: [1] }, R { n: 2, xs: [2] }, R { n: 3, xs: [3] }];
+  kept = "";
+  for e in v {
+    if e.n == 2 { v.remove(e#index); e.n = 20; kept = "{e.n} {e.xs}"; }
+  }
+  r = "";
+  for e in v { if r != "" { r += " "; } r += "{e.n}:{e.xs}"; }
+  assert_eq(kept, "20 [2]", "the copy holds the element's vector");
+  assert_eq(r, "1:[1] 3:[3]", "the vector keeps the others");
+}
+
+// A LINKED record: `LkReg` files `Lk` in an index, so a vector stores it by pointer and the
+// walk's cursor reads it with `OpVectorRefNullable`.  Declared anywhere in the program, it
+// changes nothing here.
+struct Lk { n: integer, t: text }
+struct LkReg { by: index<Lk[t]> }
+
+fn lks() -> vector<Lk> {
+  [Lk { n: 1, t: "one" }, Lk { n: 2, t: "two" }, Lk { n: 3, t: "three" }, Lk { n: 4, t: "four" }]
+}
+
+fn lk_names(v: vector<Lk>) -> text {
+  r = "";
+  for e in v { if r != "" { r += " "; } r += "{e.t}:{e.n}"; }
+  r
+}
+
+fn test_a_linked_record_element() {
+  v = lks();
+  for e in v { if e.n == 3 { v.remove(0); } e.n += 10; }
+  assert_eq(lk_names(v), "two:12 three:13 four:14", "a removal before the element");
+  w = lks();
+  kept = "";
+  for e in rev(w) {
+    if e.n == 2 { e.n += 5; w.remove(e#index); e.n += 100; kept = "{e.t}:{e.n}"; } else { e.n += 10; }
+  }
+  assert_eq("{kept} | {lk_names(w)}", "two:107 | one:11 three:13 four:14", "its own element, walked in reverse");
+  x = lks();
+  for e in x { if e.n == 2 { x.insert(0, Lk { n: 9, t: "nine" }); } e.n += 10; }
+  assert_eq(lk_names(x), "nine:9 one:11 two:12 three:13 four:14", "an insert before the element");
+}

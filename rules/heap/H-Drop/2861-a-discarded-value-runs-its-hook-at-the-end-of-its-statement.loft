@@ -1,0 +1,97 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#2861, `@FR-H-Drop` — a FRESH value no structure holds dies at the end of the statement
+// that discarded it, and its hook runs there, before anything after the statement.  Before, the
+// scope pass lifted it into a temporary of the enclosing block, so `w.pass_into(t, c);` kept its
+// pass open for the rest of the function; a literal's record stayed in its work reference until
+// the function ended; and a discarded `vector` or an `if` choosing between two calls was not
+// released at all.
+//
+// Cells, every trace worked out by hand: a call (c_call), a method (c_method), a struct literal
+// (c_literal), a record holding a reference (c_linked), a vector (c_vector), a nullable both
+// ways (c_maybe), an `if` (c_if), a `match` (c_match), a `??` both ways (c_coalesce), a loop body
+// with a call and with a literal (c_loop, c_loop_literal), a lambda (c_lambda) and a generator
+// (c_gen).  The boundary that must NOT move: a discarded variable and a discarded member read
+// (c_held, c_member) are no death — their owner still holds the value and releases it at its
+// own scope end.  The drop hook writes a trace FILE, as `1607-…` does.
+//
+// @falsified-at: 87befa6006 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 1 assertion failures -> 0
+//   CHANNEL: the assertion channel — the control runs the hook after the statement's successor.
+//   WITNESS: on 87befa6006 `call: m1,x,d1, want m1,d1,x`, both backends.
+//   HOLDS: leak, panic and free-refusal are equal on both trees; c_held and c_member read the
+//   same on both, as they must.
+
+fn trace_path() -> text { return "loft_2861_discard_trace.tmp"; }
+
+fn note(s: text) {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  if cur != "" { cur += ","; }
+  cur += s;
+  bytes: vector<u8> = [];
+  for c in cur { bytes += [c as u8 ?? 0]; }
+  if !write_bytes(trace_path(), bytes) { println("trace write failed"); }
+}
+
+fn drain() -> text {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  empty: vector<u8> = [];
+  if !write_bytes(trace_path(), empty) { println("trace clear failed"); }
+  return cur;
+}
+
+fn ok(nm: text, got: text, want: text) { assert(got == want, "{nm}: {got}, want {want}"); }
+
+struct H { id: integer }
+operator drop(self: H) { note("d{self.id}"); }
+fn mk(id: integer) -> H { note("m{id}"); return H { id: id }; }
+fn maybe(id: integer) -> H? { if id > 0 { return mk(id); } return null; }
+fn mkv(id: integer) -> vector<H> { return [mk(id), mk(id + 1)]; }
+
+struct K { base: integer }
+fn made(self: K, n: integer) -> H { return mk(n + self.base); }
+struct R { k: reference<K>, id: integer }
+operator drop(self: R) { note("r{self.id}"); }
+fn linked(self: K, n: integer) -> R { return R { k: self, id: n }; }
+struct W { h: H }
+
+fn c_call() { mk(1); note("x"); }
+fn c_method() { k = K { base: 10 }; k.made(2); note("x"); }
+fn c_literal() { H { id: 3 }; note("x"); }
+fn c_linked() { k = K { base: 0 }; k.linked(4); note("x"); }
+fn c_vector() { mkv(5); note("x"); }
+fn c_maybe() { maybe(7); note("x"); maybe(0); note("y"); }
+fn c_if(c: boolean) { if c { mk(8) } else { mk(9) }; note("x"); }
+fn c_match(k: integer) { match k { 1 => mk(10), _ => mk(11) }; note("x"); }
+fn c_coalesce() { maybe(0) ?? mk(12); note("x"); maybe(13) ?? mk(14); note("y"); }
+fn c_loop() { for i in 0..2 { mk(20 + i); note("L"); } }
+fn c_loop_literal() { for i in 0..2 { H { id: 30 + i }; note("L"); } }
+fn c_lambda() { f = fn(k: integer) { mk(k); note("F"); }; f(40); }
+fn gen() -> iterator<integer> { mk(50); yield 1; mk(51); yield 2; }
+fn c_gen() { for y in gen() { note("y{y}"); } }
+fn c_held() { x = mk(60); x; note("x"); }
+fn c_member() { w = W { h: mk(61) }; w.h; note("x"); }
+
+fn main() {
+  drain();
+  c_call(); ok("call", drain(), "m1,d1,x");
+  c_method(); ok("method", drain(), "m12,d12,x");
+  c_literal(); ok("literal", drain(), "d3,x");
+  c_linked(); ok("linked", drain(), "r4,x");
+  c_vector(); ok("vector", drain(), "m5,m6,d5,d6,x");
+  c_maybe(); ok("maybe", drain(), "m7,d7,x,y");
+  c_if(true); ok("if true", drain(), "m8,d8,x");
+  c_if(false); ok("if false", drain(), "m9,d9,x");
+  c_match(2); ok("match", drain(), "m11,d11,x");
+  c_coalesce(); ok("coalesce", drain(), "m12,d12,x,m13,d13,y");
+  c_loop(); ok("loop", drain(), "m20,d20,L,m21,d21,L");
+  c_loop_literal(); ok("loop literal", drain(), "d30,L,d31,L");
+  c_lambda(); ok("lambda", drain(), "m40,d40,F");
+  c_gen(); ok("generator", drain(), "m50,d50,y1,m51,d51,y2");
+  c_held(); ok("held", drain(), "m60,x,d60");
+  c_member(); ok("member", drain(), "m61,x,d61");
+  delete(trace_path());
+  println("ok");
+}

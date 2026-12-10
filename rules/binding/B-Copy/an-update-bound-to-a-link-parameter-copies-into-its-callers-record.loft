@@ -1,0 +1,61 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @catches: LOFT_NO_UPDATE_THROUGH_LINK — the switch binds the update as the literal's own type, which re-points the `&` parameter at its base: the named fields are written into the base, and its store is freed twice.
+//
+// AN UPDATE BOUND TO A `&` PARAMETER COPIES INTO ITS CALLER'S RECORD (`@FR-B-Copy`,
+// `@FR-B-Ref-Write`; @C194, @C185).  `u = Unit { hp: 4, ..w }` with `u: &Unit` is the bind
+// `u = w` followed by `u.hp = 4`, and a whole write to a `&` parameter copies into the record it
+// links: the caller's record takes `w`'s fields and the named ones, and `w` keeps its own.
+//
+// Axes this file MOVES:  the base (a local, another by-value parameter, a call); a write to the
+//   destination after the update; the base written after it (a by-value parameter's field write
+//   reaches its caller, the copy does not see it).
+// Axes it HOLDS FIXED:   the destination is a `&` parameter; the caller's place is a local.
+// Values by hand: each message names the cell.
+//
+// CHANNEL: the asserts, under the suite's leak gate.
+// ARMED: `LOFT_LEAK_CHECK=1` (the suite arms it on every run).
+// WITNESS: each assert prints the base and the caller's record.
+// HOLDS: every cell on both backends.
+//
+// @falsified-by: tests/falsified/an-update-bound-to-a-link-parameter-copies-into-its-callers-record.patch — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 2 assertion failures -> 0
+// (scored with `LOFT_POISON=1` armed.)
+
+struct Unit { hp: integer, name: text, items: vector<integer> }
+
+fn show(u: Unit) -> text { "{u.hp} {u.name} {u.items}" }
+fn mk(n: integer) -> Unit { Unit { hp: n, name: "m{n}", items: [n] } }
+
+fn from_local(u: &Unit) -> text {
+  w = Unit { hp: 3, name: "w", items: [1] };
+  u = Unit { hp: 4, ..w };
+  u.items += [2];
+  show(w)
+}
+
+fn from_param(u: &Unit, b: Unit) -> text {
+  u = Unit { name: "u", ..b };
+  b.hp += 1;
+  show(b)
+}
+
+fn from_call(u: &Unit) { u = Unit { hp: 9, ..mk(6) }; }
+
+fn test_a_local_base() {
+  u = Unit { hp: 7, name: "orc", items: [1, 2, 3] };
+  r = from_local(u);
+  assert_eq("{r} | {show(u)}", "3 w [1] | 4 w [1,2]", "the base keeps its record");
+}
+
+fn test_a_parameter_base() {
+  u = Unit { hp: 7, name: "orc", items: [1, 2, 3] };
+  b = Unit { hp: 30, name: "b", items: [5] };
+  r = from_param(u, b);
+  assert_eq("{r} | {show(u)} | {show(b)}", "31 b [5] | 30 u [5] | 31 b [5]", "the copy taken before the base changed");
+}
+
+fn test_a_call_base() {
+  u = Unit { hp: 7, name: "orc", items: [1, 2, 3] };
+  from_call(u);
+  assert_eq(show(u), "9 m6 [6]", "the call's record copied in");
+}

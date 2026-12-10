@@ -1,0 +1,85 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+
+// `@FR-I-Position` — A CALLEE THAT WALKS THE SAME VECTOR LEAVES THE CALLER'S WALK RUNNING.
+//
+// A walk that a removal can reach runs on the walk table.  When the loop calls a function that
+// walks the same vector, two walks of it run at once, one per frame; the callee's walk ends
+// when the callee returns, and the caller's goes on from where the removal left it.  Routes: a
+// callee that walks and removes, a function that calls itself after a removal (the recursion of
+// @PLN241 F1, three walks deep), and a recursion whose removal is made before the call while
+// only the caller walks.  Each callee answers `text`, so it is written as a work twin, whose
+// wrapper must hold the walk's frame as the ordinary wrapper does.
+//
+// @falsified-by: tests/falsified/a-callee-that-walks-the-same-vector-leaves-the-callers-walk-running.patch — native exit 1 -> 0, native 6 assertion failures -> 0; interpret INERT (expected for a
+//   backend-divergence guard — only one side can move)
+// CHANNEL: the asserts, on `--interpret` and `--native`.
+// WITNESS: every test: on a build whose work-twin wrapper raises no walk depth, the caller's
+//   walk stops at the callee's return (`1 2 g2 g3 g4 `, `0:1 0:2 1:2 2:3 2:4 `,
+//   `0:1 0:2 0:3 1:2 1:3 1:4 `) on `--native`.
+// HOLDS: every walk, at every depth, gives every element once.
+
+fn walk_and_drop(v: vector<integer>) -> text {
+  out = "";
+  for n in v {
+    out += "g{n} ";
+    if n == 2 { v.remove(0); }
+  }
+  out
+}
+
+fn test_a_callee_walks_and_removes() {
+  v = [1, 2, 3, 4];
+  out = "";
+  for n in v {
+    out += "{n} ";
+    if n == 2 {
+      v.remove(0);
+      out += walk_and_drop(v);
+    }
+  }
+  // The caller stands on 2 and removes 1: it now stands on index 0.  The callee walks [2,3,4]
+  // and removes the 2 both stand on, so the caller goes on from index 0, which is 3.
+  assert_eq(out, "1 2 g2 g3 g4 3 4 ", "both walks");
+  assert_eq("{v}", "[3,4]", "the vector after both removals");
+}
+
+fn deeper(v: vector<integer>, depth: integer) -> text {
+  out = "";
+  for n in v {
+    out += "{depth}:{n} ";
+    if n == 2 && depth < 2 {
+      v.remove(0);
+      out += deeper(v, depth + 1);
+    }
+  }
+  out
+}
+
+fn test_a_recursion_three_walks_deep() {
+  v = [1, 2, 3, 4];
+  // Depth 0 stands on 2 and removes 1; depth 1 stands on 2 and removes it; depth 2 walks
+  // [3,4].  Depths 1 and 0 then go on from index 0, which is 3.
+  assert_eq(deeper(v, 0), "0:1 0:2 1:2 2:3 2:4 1:3 1:4 0:3 0:4 ", "three walks of one vector");
+  assert_eq("{v}", "[3,4]", "the vector after both removals");
+}
+
+fn after_one(v: vector<integer>, depth: integer) -> text {
+  out = "";
+  for n in v {
+    out += "{depth}:{n} ";
+    if n == 3 && depth < 1 {
+      v.remove(0);
+      out += after_one(v, depth + 1);
+    }
+  }
+  out
+}
+
+fn test_a_recursion_after_the_callers_removal() {
+  v = [1, 2, 3, 4];
+  // Depth 0 stands on 3 (index 2) and removes 1: it stands on index 1.  Depth 1 walks [2,3,4]
+  // and removes nothing; depth 0 goes on with index 2, which is 4.
+  assert_eq(after_one(v, 0), "0:1 0:2 0:3 1:2 1:3 1:4 0:4 ", "the caller goes on with 4");
+  assert_eq("{v}", "[2,3,4]", "one removal");
+}

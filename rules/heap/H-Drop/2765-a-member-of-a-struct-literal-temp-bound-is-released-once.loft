@@ -1,0 +1,161 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @falsified-at: c8527ba0e — interpret exit 1 -> 0, native exit 1 -> 0
+// CHANNEL: the run's re-free check (exit 1: `a store was freed twice`), both backends.
+// WITNESS: the control frees the literal's store by `r` and again by `__ref_p2_1` in `bound`.
+// HOLDS: leak, panic and expectations are equal on both trees; every assertion passes after.
+// @catches: LOFT_NO_LITERAL_MEMBER_COPY — the bind aliases the literal's record, takes it for its
+//   own and frees the store the literal's work-ref frees too: a second free on every backend.
+//
+// A MEMBER OF A STRUCT-LITERAL TEMP BOUND TO A LOCAL IS RELEASED ONCE (`@FR-H-Drop`, `@FR-B-Copy`,
+// loft#2765).  `r = Q { g: G { … } }.g` binds a member of a container the literal's work-ref
+// releases whole; heap.md H-Copy-Refuse lists `mk().h` as such a member, and a plain bind of it
+// is binding.md B-Copy: `r` owns a copy, and the literal's record is released once by its
+// work-ref.  A member that owns a droppable is refused there (H-Copy-Refuse, loft#2751's cell);
+// these members own none.  Each test binds such a member and reads it: alone, a pass of a loop,
+// a vector member, written through, rebound, returned as bound and under a presence test, out of
+// an enum variant's literal, captured by a closure called here and by one handed out.  The
+// controls hand the member on, place it in a field and an element, read through it and bind a
+// call's member — shapes that were right before.  The run's re-free and leak checks catch a
+// second release or a lost one; the hook trace counts the drops of a droppable SIBLING member,
+// which the copy must leave to the literal.
+// Axes it MOVES: what takes the member (a bind, an argument, a field, an element, a read
+//   through, a return of the bound local), the enclosing block (the function, a loop pass), the
+//   member's own heap (none, a vector), the literal (a struct, an enum variant), the bound
+//   local afterwards (written, rebound, captured, captured and handed out).
+// Values by hand: bound(12) = 12 * 10 + len([12, 12]) = 122.  in_a_loop sums r.id * 10 + len(r.v)
+//   over i = 1..4 with v = [i]: 11 + 21 + 31 = 63.  written: id 70, v [7, 1]: 72.  rebound: 9 +
+//   90 = 99.  returned: G { id: 6, v: [6] } → 61; maybe(true) present (10), maybe(false) absent
+//   (100) → 110.  variant: 21.  captured: 8 * 2 = 16; handed out: f() = 8 * 2 + 2, twice → 36.
+//   Controls: arg 15, field 16 * 10 + 2 = 162, elements 4 * 10 + 5 + 1 * 100 = 145, read 17,
+//   call 11.  Hooks: `b31` from the body, then `d3` once for the sibling `H { n: 3 }`.
+
+struct G { id: integer, v: vector<integer> }
+struct Q { g: G }
+enum Sh { Dot { g: G }, Box { w: integer } }
+fn mk_q(n: integer) -> Q { Q { g: G { id: n, v: [n] } } }
+
+fn bound() -> integer {
+  r = Q { g: G { id: 12, v: [12, 12] } }.g;
+  r.id * 10 + len(r.v)
+}
+
+fn in_a_loop() -> integer {
+  s = 0;
+  for i in 1..4 {
+    r = Q { g: G { id: i, v: [i] } }.g;
+    s += r.id * 10 + len(r.v);
+  }
+  s
+}
+
+fn written() -> integer {
+  r = Q { g: G { id: 7, v: [7] } }.g;
+  r.id = 70;
+  r.v += [1];
+  r.id + len(r.v)
+}
+
+fn rebound() -> integer {
+  r = Q { g: G { id: 9, v: [9] } }.g;
+  a = r.id;
+  r = G { id: 90, v: [] };
+  a + r.id
+}
+
+fn returned() -> G {
+  r = Q { g: G { id: 6, v: [6] } }.g;
+  r
+}
+
+fn maybe(c: boolean) -> G? {
+  r = Q { g: G { id: 6, v: [6] } }.g;
+  if c { r } else { null }
+}
+
+fn variant() -> integer {
+  r = Sh::Dot { g: G { id: 21, v: [] } }.g;
+  r.id
+}
+
+fn captured() -> integer {
+  r = Q { g: G { id: 8, v: [8] } }.g;
+  f = fn() -> integer { r.id * 2 };
+  f()
+}
+
+fn handed_out() -> fn() -> integer {
+  r = Q { g: G { id: 8, v: [1, 2] } }.g;
+  fn() -> integer { r.id * 2 + len(r.v) }
+}
+
+fn use_g(g: const G) -> integer { g.id }
+
+struct H { n: integer }
+operator drop(self: H) { note("d{self.n}"); }
+struct QH { g: G, h: H }
+fn sibling() -> integer {
+  r = QH { g: G { id: 31, v: [] }, h: H { n: 3 } }.g;
+  note("b{r.id}");
+  r.id
+}
+
+fn trace_path() -> text { return "loft_hdrop_2765_trace.tmp"; }
+
+fn note(s: text) {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  if cur != "" { cur += ","; }
+  cur += s;
+  bytes: vector<u8> = [];
+  for c in cur { bytes += [c as u8 ?? 0]; }
+  if !write_bytes(trace_path(), bytes) { println("trace write failed"); }
+}
+
+fn drain() -> text {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  empty: vector<u8> = [];
+  if !write_bytes(trace_path(), empty) { println("trace clear failed"); }
+  return cur;
+}
+
+fn test_a_bound_member_is_released_once() {
+  a = bound();
+  s = in_a_loop();
+  w = written();
+  r = rebound();
+  assert("{a}|{s}|{w}|{r}" == "122|63|72|99", "bind: {a}|{s}|{w}|{r}");
+}
+
+fn test_a_bound_member_returned_is_released_once() {
+  x = returned();
+  a = x.id * 10 + len(x.v);
+  p = maybe(true);
+  q = maybe(false);
+  m = (if p == null { 0 } else { 10 }) + (if q == null { 100 } else { 0 });
+  assert("{a}|{m}|{variant()}" == "61|110|21", "return: {a}|{m}|{variant()}");
+}
+
+fn test_a_bound_member_captured_is_released_once() {
+  c = captured();
+  f = handed_out();
+  assert("{c}|{f() + f()}" == "16|36", "capture: {c}|{f() + f()}");
+}
+
+fn test_a_member_handed_on_placed_or_read_through_is_unchanged() {
+  a = use_g(Q { g: G { id: 15, v: [] } }.g);
+  w = Q { g: Q { g: G { id: 16, v: [1, 2] } }.g };
+  vs = [Q { g: G { id: 4, v: [1] } }.g, Q { g: G { id: 5, v: [] } }.g];
+  e = vs[0].id * 10 + vs[1].id + len(vs[0].v) * 100;
+  rd = Q { g: G { id: 17, v: [] } }.g.id;
+  c = mk_q(11).g;
+  assert("{a}|{w.g.id * 10 + len(w.g.v)}|{e}|{rd}|{c.id}" == "15|162|145|17|11", "controls: {a}|{e}|{rd}|{c.id}");
+}
+
+fn test_the_sibling_member_runs_its_hook_once() {
+  drain();
+  n = sibling();
+  t = drain();
+  assert("{n} {t}" == "31 b31,d3", "hooks: {n} {t}");
+}

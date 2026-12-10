@@ -1,0 +1,181 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-L-OutOfLine`, `@FR-B-OutOfLine` — A TUPLE MEMBER OF A RECURSIVE TYPE IS A CHILD WHEREVER
+// IT SITS.
+//
+// @falsified-by: tests/falsified/a-tuple-member-of-a-recursive-type-is-read-as-a-child.patch — interpret exit 1 -> 0, interpret 9 assertion failures -> 0, native exit 1 -> 0, native 22 assertion failures -> 0
+// @falsified-by: tests/falsified/a-tuple-member-of-a-recursive-type-is-written-as-a-child.patch — interpret exit 1 -> 0, interpret 2 assertion failures -> 0, native exit 1 -> 0
+//
+// A `Tree?` member of a record-backed tuple — a tuple a function returns, a tuple field of a
+// struct, a vector's tuple element — is the link word a `Tree?` field is (@C182): the tuple's
+// builder wrote it as one, but every READ took it in line, so the record number's own bytes
+// were read as a tree.  `split(t)` returning `(t.left, t.key)` panicked on a corrupt reference
+// or crashed the C backend, and a fresh leaf read back as another value with nothing said
+// (@PLN236 P2 probe `a12_tuple`); a tuple field of a struct was WRITTEN in line too, a whole
+// tree copied over the four-byte word and its neighbours.  Each read and write now asks the
+// field's own question (`Parser::out_of_line_tuple_member`, `out_of_line_tuple_member_write`).
+//
+// Axes: the read (a projection, a destructuring bind, a place pattern, a loop's destructuring,
+// a vector element, a struct field), the member (a child of the argument, a fresh tree, null,
+// a deep tree, second of three, two of them), the write (through the member, the member
+// replaced, the field assigned whole from a literal and from a call, a vector element's
+// member).  Controls: a plain `Tree` member, a non-recursive `P?` member, a tree returned
+// alone, a tuple built in the frame, a copy out of a field.  Each value is computed by hand.
+
+struct Tree { key: integer, left: Tree?, right: Tree? }
+struct H { p: (Tree?, integer) }
+struct Slot { x: integer }
+struct P { key: integer }
+struct PH { key: integer, left: P? }
+
+fn mk() -> Tree {
+  Tree { key: 4, left: Tree { key: 2, left: Tree { key: 1 }, right: Tree { key: 3 } }, right: Tree { key: 6, left: Tree { key: 5 }, right: Tree { key: 7 } } }
+}
+fn split(t: Tree) -> (Tree?, integer) { (t.left, t.key) }
+fn split_plain(t: Tree) -> (Tree, integer) { (t.left!, t.key) }
+fn fresh() -> (Tree?, integer) { (Tree { key: 8 }, 1) }
+fn fresh_deep() -> (Tree?, integer) { (Tree { key: 7, left: Tree { key: 8 } }, 3) }
+fn none() -> (Tree?, integer) { (null, 1) }
+fn three() -> (integer, Tree?, Tree?, text) { (5, Tree { key: 7 }, Tree { key: 9 }, "x") }
+fn left_of(t: Tree) -> Tree? { t.left }
+fn split_p(h: PH) -> (P?, integer) { (h.left, h.key) }
+fn read_param(p: (Tree?, integer)) -> text { "{p.0.key} {p.1}" }
+
+fn test_a_child_destructured_and_written() {
+  t = mk();
+  (l, k) = split(t);
+  a = l.key;
+  l.key = 99;
+  assert_eq("{a} {k} {l.key} {t.left.key}", "2 4 99 2", "a12");
+}
+
+fn test_a_child_projected() {
+  t = mk();
+  p = split(t);
+  assert_eq("{p.0.key} {p.1} {t.left.key}", "2 4 2", "the projection");
+}
+
+fn test_a_fresh_leaf_projected() {
+  p = fresh();
+  assert_eq("{p.0.key}", "8", "not the integer's bytes");
+}
+
+fn test_a_fresh_leaf_destructured() {
+  (l, k) = fresh();
+  assert_eq("{l.key} {k}", "8 1", "the bind");
+}
+
+fn test_a_leaf_child() {
+  t = mk();
+  (l, k) = split(t.left!);
+  a = l.key;
+  l.key = 99;
+  assert_eq("{a} {k} {l.key} {t.left.left.key}", "1 2 99 1", "a leaf");
+}
+
+fn test_a_deep_tree_read_after_the_return() {
+  (l, k) = fresh_deep();
+  assert_eq("{l.key} {l.left.key} {k}", "7 8 3", "the children follow");
+}
+
+fn test_a_null_member() {
+  p = none();
+  (l, k) = none();
+  assert_eq("{if p.0 == null { "none" } else { "some" }} {if l == null { "none" } else { "some" }} {k}", "none none 1", "absence");
+}
+
+fn test_the_second_of_three_members() {
+  p = three();
+  (a, b, c, d) = three();
+  assert_eq("{p.0} {p.1.key} {c.key} {d}", "5 7 9 x", "two link words");
+}
+
+fn test_a_place_pattern() {
+  s = Slot { x: 0 };
+  t: Tree? = null;
+  (t, s.x) = fresh();
+  assert_eq("{t.key} {s.x}", "8 1", "the place pattern");
+}
+
+fn test_a_vector_of_tuples() {
+  v: vector<(Tree?, integer)> = [(Tree { key: 1 }, 10), (Tree { key: 2 }, 20)];
+  s = "";
+  for (t, n) in v { s += "{t.key} "; }
+  assert_eq("{v[0].0.key} {v[1].0.key} | {s}", "1 2 | 1 2 ", "the element");
+}
+
+fn test_a_vector_elements_member_replaced() {
+  v: vector<(Tree?, integer)> = [(Tree { key: 1 }, 10), (Tree { key: 2 }, 20)];
+  v[0].0 = Tree { key: 9 };
+  assert_eq("{v[0].0.key} {v[1].0.key}", "9 2", "the write");
+}
+
+fn test_a_struct_field_tuple() {
+  h = H { p: (Tree { key: 3, left: Tree { key: 4 } }, 1) };
+  assert_eq("{h.p.0.key} {h.p.0.left.key}", "3 4", "built in the field");
+}
+
+fn test_a_struct_field_tuple_assigned_whole() {
+  h = H { p: (Tree { key: 3 }, 1) };
+  h.p = (Tree { key: 5, left: Tree { key: 6 } }, 2);
+  assert_eq("{h.p.0.key} {h.p.0.left.key} {h.p.1}", "5 6 2", "a literal");
+}
+
+fn test_a_struct_field_tuple_from_a_call() {
+  h = H { p: (null, 0) };
+  h.p = fresh_deep();
+  assert_eq("{h.p.0.key} {h.p.0.left.key} {h.p.1}", "7 8 3", "a call's tuple");
+}
+
+fn test_a_tuple_parameter() {
+  assert_eq(read_param((Tree { key: 3 }, 1)), "3 1", "the parameter");
+}
+
+fn test_a_member_written_and_replaced_in_a_local() {
+  p: (Tree?, integer) = (Tree { key: 5 }, 1);
+  a = p.0.key;
+  p.0.key = 50;
+  b = p.0.key;
+  p.0 = Tree { key: 6, left: Tree { key: 2 } };
+  assert_eq("{a} {b} {p.0.key} {p.0.left.key}", "5 50 6 2", "a local tuple");
+}
+
+fn test_a_plain_tree_member_control() {
+  t = mk();
+  (l, k) = split_plain(t);
+  a = l.key;
+  l.key = 99;
+  assert_eq("{a} {k} {l.key} {t.left.key}", "2 4 99 2", "held in line");
+}
+
+fn test_a_non_recursive_member_control() {
+  h = PH { key: 4, left: P { key: 2 } };
+  (l, k) = split_p(h);
+  a = l.key;
+  l.key = 99;
+  assert_eq("{a} {k} {l.key} {h.left.key}", "2 4 99 2", "a tagged payload");
+}
+
+fn test_a_tree_returned_alone_control() {
+  t = mk();
+  l = left_of(t);
+  a = l.key;
+  l.key = 99;
+  assert_eq("{a} {l.key} {t.left.key}", "2 99 2", "no tuple");
+}
+
+fn test_a_tuple_built_in_the_frame_control() {
+  t = mk();
+  (l, k) = (t.left, t.key);
+  a = l.key;
+  l.key = 99;
+  assert_eq("{a} {k} {l.key} {t.left.key}", "2 4 99 2", "a stack tuple");
+}
+
+fn test_a_copy_out_of_a_field_control() {
+  h = H { p: (Tree { key: 3 }, 1) };
+  q = h.p;
+  q.0.key = 30;
+  assert_eq("{h.p.0.key} {q.0.key}", "3 30", "the copy is its own");
+}

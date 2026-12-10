@@ -1,0 +1,98 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @catches: LOFT_NO_LOOP_REBIND_ABSENT — the switch binds a value that may be absent to the loop variable directly: an `S` variable rebound to a call answering `S?` leaks each record (the store checker: `store-leak`), and a variable walking a `vector<S?>` so rebound frees a store twice (`store-re-free`).
+// @catches: LOFT_NO_LOOP_REBIND_APART — the switch binds the value to the variable directly, which makes it an owner: the loop's free of it releases the walked store twice
+//
+// A LOOP VARIABLE REBOUND TO A VALUE THAT MAY BE ABSENT GETS A RECORD OF ITS OWN, OR NULL
+// (`@FR-I-Item`, `@FR-B-Copy`, `@FR-L-Null-Tag`; @C194).  A whole write to a loop variable gives
+// the name a record of its own and leaves the element.  When the value may be absent the name
+// reads null where it is, and a copy where it is present.  A variable walking a `vector<S?>`
+// views the element's tagged record, and a pointer `S?` or a bare `null` written to it gives it
+// a tagged record of its own, present or absent (a dense `S`: the cell beside this one).
+// `x?.n` on an absent record reads the type's zero (`types.md (N-Chain)`); `x.n` on a null `S`
+// reads null.
+//
+// Axes this file MOVES:  the variable (an `S` over a `vector<S>`, a tagged `S?` over a
+//   `vector<S?>`); the value (a call answering `S?`, a nullable field, an element of a
+//   `vector<S?>`, an `S?` variable present or absent, a bare `null`); absence on the first, a
+//   middle and no iteration; the walk once and three times; a write to the name after the
+//   rebind.
+// Axes it HOLDS FIXED:   the walk is a plain `for`; the loop variable is not captured.
+// Values by hand: `maybe(i)` answers null for `i == 2`, else `S { n: i + 6, t: "m{i}" }`.
+//
+// CHANNEL: the asserts, under the suite's leak gate.
+// ARMED: `LOFT_LEAK_CHECK=1` (the suite arms it on every run).
+// WITNESS: each assert prints what the name read and what the collection holds after the loop.
+// HOLDS: every cell on both backends.
+//
+// @falsified-by: tests/falsified/a-loop-variable-rebound-to-a-value-that-may-be-absent-gets-a-record-of-its-own-or-null.patch — interpret exit 1 -> 0, native exit 1 -> 0, native leaked kt=103 S×9 -> clean
+// (scored with `LOFT_POISON=1` armed.)
+
+struct S { n: integer, t: text }
+struct H { o: S? }
+
+fn maybe(i: integer) -> S? { if i == 2 { null } else { S { n: i + 6, t: "m{i}" } } }
+
+fn dense() -> vector<S> { [S { n: 1, t: "a" }, S { n: 2, t: "b" }, S { n: 3, t: "c" }] }
+fn tagged() -> vector<S?> { [S { n: 1, t: "a" }, S { n: 2, t: "b" }, S { n: 3, t: "c" }] }
+
+fn test_a_dense_variable_takes_a_call_that_may_answer_null() {
+  v = dense();
+  o = "";
+  for x in v { x = maybe(x.n); o += "{x.n}{x.t},"; }
+  assert_eq("{o}| {v[0].n},{v[1].n},{v[2].n}", "7m1,nullnull,9m3,| 1,2,3", "absent in the middle");
+  o = "";
+  for r in 0..3 { if r >= 0 { for x in v { x = maybe(x.n); o += "{x.n},"; } } }
+  assert_eq(o, "7,null,9,7,null,9,7,null,9,", "three walks");
+  w = [S { n: 2, t: "f" }, S { n: 3, t: "g" }];
+  o = "";
+  for x in w { x = maybe(x.n); o += "{x.n},"; }
+  assert_eq("{o}| {w[0].t}", "null,9,| f", "absent on the first");
+}
+
+fn test_a_dense_variable_takes_a_nullable_field_and_a_tagged_element() {
+  h = H { o: S { n: 4, t: "h" } };
+  g = H { o: null };
+  v = [S { n: 1, t: "a" }, S { n: 2, t: "b" }];
+  o = "";
+  k = 0;
+  for x in v { x = if k == 0 { h.o } else { g.o }; k += 1; o += "{x.n}{x.t},"; }
+  assert_eq("{o}| {v[0].t},{v[1].t} | {h.o!.n}{h.o!.t}", "4h,nullnull,| a,b | 4h", "a field");
+  u: vector<S?> = [S { n: 41, t: "p" }, null, S { n: 43, t: "r" }];
+  d = dense();
+  o = "";
+  i = 0;
+  for x in d { x = u[i]; i += 1; o += "{x.n},"; }
+  assert_eq("{o}| {d[0].t},{d[1].t},{d[2].t}", "41,null,43,| a,b,c", "an element of a vector<S?>");
+}
+
+fn test_a_dense_variable_takes_a_variable_present_or_absent() {
+  y: S? = null;
+  w: S? = S { n: 5, t: "w" };
+  v = [S { n: 1, t: "a" }, S { n: 2, t: "b" }];
+  o = "";
+  for x in v { x = y; o += "{x.n},"; }
+  assert_eq("{o}| {v[0].t},{v[1].t}", "null,null,| a,b", "absent");
+  o = "";
+  for x in v { x = w; x.n = 77; o += "{w!.n},"; }
+  assert_eq("{o}| {w!.n} | {v[0].n},{v[1].n}", "5,5,| 5 | 1,2", "a copy, not the variable");
+}
+
+fn test_a_tagged_variable_takes_a_value_that_may_be_absent() {
+  v = tagged();
+  o = "";
+  for x in v { x = maybe(x!.n); o += "{x?.n}{if x == null { \"-\" } else { x!.t }},"; }
+  assert_eq("{o}| {v[0]!.t},{v[1]!.t},{v[2]!.t}", "7m1,0-,9m3,| a,b,c", "a call answering S?");
+  y: S? = null;
+  o = "";
+  for x in v { x = y; o += "{x?.n},"; }
+  assert_eq("{o}| {v[1]!.t}", "0,0,0,| b", "an absent variable");
+  o = "";
+  for x in v { x = null; o += "{x == null},"; }
+  assert_eq("{o}| {v[2]!.t}", "true,true,true,| c", "a bare null");
+  u: vector<S?> = [S { n: 41, t: "p" }, null, S { n: 43, t: "r" }];
+  o = "";
+  i = 0;
+  for x in v { x = u[i]; i += 1; o += "{x?.n},"; }
+  assert_eq("{o}| {v[0]!.n},{v[1]!.n},{v[2]!.n} | {u[0]!.n},{u[1] == null},{u[2]!.n}", "41,0,43,| 1,2,3 | 41,true,43", "an element of another vector<S?>");
+}

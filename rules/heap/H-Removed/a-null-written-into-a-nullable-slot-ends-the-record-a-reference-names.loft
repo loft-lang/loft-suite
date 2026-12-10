@@ -1,0 +1,132 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @catches: LOFT_NO_CLEAR_RELEASE — the switch makes the clear a length reset again, so the cleared record is not ended and the reference still reads it.
+//
+// `@FR-H-Removed`, `@FR-L-Null-Tag` (loft#2762) — a null written into a `P?` slot ends the `P`
+// it held, whatever writes it, so a stored reference to that `P` reads null; a later fill is a
+// new `P` the reference does not see.  A value written over a PRESENT slot writes in place, so
+// the reference reads the new value, as it does for a field that is not nullable.  `P` is a
+// stored reference's target (`R`), so its `P?` slots keep the payload in a record of its own.
+// Each cell takes a reference, writes, and reads through it:
+//
+// - a field `h.f`: an overwrite reads `5/five`; a null written directly, through a local link
+//   `l = &b.f`, through a `&P?` parameter and through a place return `pl(d) = null` each reads
+//   null (and the slot null), and the refill after each still reads null while the slot reads
+//   the new `k` (71, 72, 73, 74);
+// - a `vector<P?>` element: the same overwrite (`5/five`) and the null of each channel but the
+//   place return, refills reading `71`, `72`, `73`;
+// - a `vector<P?>` one-field holder emptied with `clear()` (its store made again in place):
+//   null, and null after new elements;
+// - a nested `vector<Q>` local whose `Q` holds the referenced `P` records: `v.clear()` — null;
+// - a keyed holder of `H` (`sorted<H[-n]>`): removing the entry, `ss[2] = null` — null;
+// - a plain holder that no reference names: a copy, a field write and equality read as before.
+//
+// @falsified-at: c8527ba0e5 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 1 assertion failures -> 0
+//   CHANNEL: the asserts — the first failing cell ends the run, on both backends.
+//   WITNESS: `null-direct: the reference reads a P the program never built` — the payload's
+//   bytes stayed in the slot and the reference kept reading them.
+//   HOLDS: the overwrite and plain cells pass on both trees; no leak, panic or free-refusal.
+
+struct P { k: integer, name: text }
+struct H { n: integer, f: P? }
+struct R { r: reference<P> }
+struct Bag { items: vector<P?> }
+struct B2 { items: vector<P?>, other: vector<integer> }
+struct Q { ps: vector<P> }
+struct Ds { ss: sorted<H[-n]> }
+
+fn clr(s: &P?) { s = null; }
+fn pl(h: H) -> &P? { h.f }
+fn fill(n: integer) -> vector<Q> { [Q { ps: [P { k: n, name: "q" }, P { k: n + 1, name: "r" }] }] }
+
+fn field_slot() {
+  a = H { n: 1, f: P { k: 1, name: "one" } };
+  ra = R { r: a.f! };
+  a.f = P { k: 5, name: "five" };
+  assert("{ra.r.k}/{ra.r.name}" == "5/five", "over: {ra.r.k}/{ra.r.name}");
+  a.f = null;
+  assert(ra.r == null && a.f == null, "null-direct: the reference reads a P the program never built");
+  a.f = P { k: 71, name: "x" };
+  assert(ra.r == null && a.f!.k == 71, "refill-direct: {a.f!.k}");
+  b = H { n: 1, f: P { k: 2, name: "two" } };
+  rb = R { r: b.f! };
+  l = &b.f;
+  l = null;
+  assert(rb.r == null && b.f == null, "null-link");
+  b.f = P { k: 72, name: "y" };
+  assert(rb.r == null && b.f!.k == 72, "refill-link: {b.f!.k}");
+  c = H { n: 1, f: P { k: 3, name: "three" } };
+  rc = R { r: c.f! };
+  clr(c.f);
+  assert(rc.r == null && c.f == null, "null-param");
+  c.f = P { k: 73, name: "z" };
+  assert(rc.r == null && c.f!.k == 73, "refill-param: {c.f!.k}");
+  d = H { n: 1, f: P { k: 4, name: "four" } };
+  rd = R { r: d.f! };
+  pl(d) = null;
+  assert(rd.r == null && d.f == null, "null-place");
+  pl(d) = P { k: 74, name: "w" };
+  assert(rd.r == null && d.f!.k == 74, "refill-place: {d.f!.k}");
+}
+
+fn element_slot() {
+  b = B2 { items: [P { k: 1, name: "one" }, P { k: 2, name: "two" }, P { k: 3, name: "three" }], other: [] };
+  r0 = R { r: b.items[0]! };
+  r1 = R { r: b.items[1]! };
+  r2 = R { r: b.items[2]! };
+  b.items[0] = P { k: 5, name: "five" };
+  assert("{r0.r.k}/{r0.r.name}" == "5/five", "elem over: {r0.r.k}/{r0.r.name}");
+  b.items[0] = null;
+  assert(r0.r == null && b.items[0] == null, "elem null-direct");
+  b.items[0] = P { k: 71, name: "x" };
+  assert(r0.r == null && b.items[0]!.k == 71, "elem refill-direct");
+  l = &b.items[1];
+  l = null;
+  assert(r1.r == null && b.items[1] == null, "elem null-link");
+  b.items[1] = P { k: 72, name: "y" };
+  assert(r1.r == null && b.items[1]!.k == 72, "elem refill-link");
+  clr(b.items[2]);
+  assert(r2.r == null && b.items[2] == null, "elem null-param");
+  b.items[2] = P { k: 73, name: "z" };
+  assert(r2.r == null && b.items[2]!.k == 73, "elem refill-param");
+}
+
+fn cleared_root_vector() {
+  b = Bag { items: [P { k: 1, name: "a" }, P { k: 2, name: "b" }] };
+  h = R { r: b.items[1]! };
+  b.items.clear();
+  assert(h.r == null, "clear: the cleared record reads {h.r.k}");
+  b.items += [P { k: 9, name: "x" }, P { k: 8, name: "y" }];
+  assert(h.r == null && b.items[1]!.k == 8, "clear then refill: {b.items[1]!.k}");
+  v = fill(4);
+  hv = R { r: v[0].ps[1] };
+  assert(hv.r.k == 5, "nested before: {hv.r.k}");
+  v.clear();
+  assert(hv.r == null, "nested clear: {hv.r.k}");
+  v += fill(70);
+  assert(hv.r == null && v[0].ps[1].k == 71, "nested refill");
+}
+
+fn keyed_removal() {
+  ds = Ds { ss: [] };
+  ds.ss += [H { n: 1, f: P { k: 11, name: "b" } }, H { n: 2, f: P { k: 12, name: "c" } }];
+  r = R { r: ds.ss[2]!.f! };
+  assert(r.r.k == 12, "keyed before: {r.r.k}");
+  ds.ss[2] = null;
+  assert(r.r == null && len(ds.ss) == 1, "keyed removal: len {len(ds.ss)}");
+}
+
+fn plain_holder() {
+  e = H { n: 1, f: P { k: 3, name: "c" } };
+  f = e;
+  f.f!.name = "changed";
+  assert(e.f!.name == "c" && f.f!.name == "changed" && e == e && e.f == P { k: 3, name: "c" }, "plain: {e.f!.name} {f.f!.name}");
+}
+
+fn main() {
+  field_slot();
+  element_slot();
+  cleared_root_vector();
+  keyed_removal();
+  plain_holder();
+}

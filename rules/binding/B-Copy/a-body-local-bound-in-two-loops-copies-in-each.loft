@@ -1,0 +1,114 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-B-Copy`, `@FR-B-Scope` — a local bound in the body of two loops is one name with two
+// bindings, and each plain bind copies: the first loop's `m = b.left` keeps its child when
+// `b.left` is set to null, whatever the second loop binds `m` to (another record's child, in
+// the same or a sibling block, at the same type).
+//
+// Values by hand: b = N{1, left: N{4}}, d = N{1, left: N{7}}.
+//   for … { m = b.left; b.left = null; b.left = m }, then for … { m = d.left }
+//     -> b.left 4, the second loop reads 7, d.left 7
+//   the same with each loop in its own `if` block                  -> b.left 4, d.left 7
+//   the second block first, then the first                         -> b.left 4, d.left 7
+//   the first loop handing `m` through a call before it is stored back -> b.left 4
+//
+// @catches: LOFT_NO_OTHER_BIND_DEP — the switch declines the copy the walk orders for the first loop's `m`, whose deps name the second loop's source: what this program checks.
+// @falsified-at: c8527ba0e5 — interpret exit 1 -> 0, native exit 1 -> 0: the first loop's `m`
+//   stays a view of `b.left` and reads the child its null write released (a store read out of
+//   bounds, a segmentation fault).
+// CHANNEL: the asserts, and the run's store checks (a read of a released record halts).
+// HOLDS: every assert on both backends, with strict stores, poison and both leak checks.
+
+struct N { key: integer, left: N?, right: N? }
+
+fn leaf(k: integer) -> N { N { key: k } }
+fn ident(t: N?) -> N? { t }
+
+fn test_two_loops_in_one_block() {
+  b = N { key: 1, left: leaf(4) };
+  d = N { key: 1, left: leaf(7) };
+  for _k in [1, 2] {
+    m = b.left;
+    b.left = null;
+    b.left = m;
+  }
+  seen = 0;
+  for _k in [1, 2] {
+    m = d.left;
+    seen += m.key ?? 0;
+  }
+  assert(b.left.key == 4, "b keeps its child: {b.left.key}");
+  assert(seen == 14 && d.left.key == 7, "the second loop reads d: {seen} {d.left.key}");
+}
+
+fn test_two_loops_in_sibling_blocks() {
+  r = 0;
+  if true {
+    b = N { key: 1, left: leaf(4) };
+    for _k in [1, 2] {
+      m = b.left;
+      b.left = null;
+      b.left = m;
+    }
+    r += b.left.key ?? -1;
+  }
+  if true {
+    d = N { key: 1, left: leaf(7) };
+    for _k in [1, 2] {
+      m = d.left;
+      d.left = null;
+      d.left = m;
+    }
+    r = r * 100 + (d.left.key ?? -1);
+  }
+  assert(r == 407, "both children kept: {r}");
+}
+
+fn test_the_sibling_blocks_the_other_way_round() {
+  r = 0;
+  if true {
+    d = N { key: 1, left: leaf(7) };
+    for _k in [1, 2] {
+      m = d.left;
+      d.left = null;
+      d.left = m;
+    }
+    r += d.left.key ?? -1;
+  }
+  if true {
+    b = N { key: 1, left: leaf(4) };
+    for _k in [1, 2] {
+      m = b.left;
+      b.left = null;
+      b.left = m;
+    }
+    r = r * 100 + (b.left.key ?? -1);
+  }
+  assert(r == 704, "both children kept: {r}");
+}
+
+fn test_through_a_call() {
+  r = 0;
+  if true {
+    b = N { key: 1, left: leaf(4) };
+    for _k in [1, 2] {
+      m = b.left;
+      b.left = null;
+      t = ident(m);
+      b.left = t;
+    }
+    r += b.left.key ?? -1;
+  }
+  if true {
+    d = N { key: 1, left: leaf(7) };
+    for _k in [1, 2] {
+      m = d.left;
+      d.left = null;
+      t = ident(m);
+      d.left = t;
+    }
+    r = r * 100 + (d.left.key ?? -1);
+  }
+  assert(r == 407, "both children kept: {r}");
+}

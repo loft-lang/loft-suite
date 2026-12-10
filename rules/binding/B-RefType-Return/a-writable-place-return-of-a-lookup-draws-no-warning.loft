@@ -1,0 +1,106 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-B-RefType-Return`, `@FR-N-Store` — A WRITABLE PLACE RETURN OF A LOOKUP DRAWS NO WARNING.
+//
+// A place of a `τ` that may be missing — a lookup by key, an element by index, a field read off
+// either — is returned as `-> &τ` (@C182): a hit names the place, a miss names no place, so a
+// read gives null and a write is lost.  No `τ?` VALUE is stored into the return, so `(N-Store)`
+// does not ask it.  It did: every such accessor drew the gating "a nullable `τ?` is stored into
+// the return value" while `-> &τ?` is refused for that place, which left a program under
+// `LOFT_DENY_WARNINGS` no writable spelling (a consumer's `tower_at`, `ts.cells[q, r]`).  A value
+// return of the same lookup, and a place return with a `null` arm, still store a `τ?` and still
+// warn — the two expected warnings below.
+//
+// @falsified-by: tests/falsified/a-writable-place-return-of-a-lookup-draws-no-warning.patch — interpret exit 1 -> 0, native exit 1 -> 0
+// @falsified-by: tests/falsified/a-place-return-with-a-null-arm-still-warns.patch — interpret exit 1 -> 0, native exit 1 -> 0
+// CHANNEL: no warning but the two expected (`LOFT_DENY_WARNINGS`), and the asserts.
+// @ARMED: LOFT_DENY_WARNINGS=1
+
+// The two controls return types no lookup accessor here returns: `@EXPECT_WARNING` claims by
+// substring, so a `Cell` control would also claim every `Cell` accessor's warning.
+// @EXPECT_WARNING: a nullable `Bin?` is stored into the return value of the non-null type `Bin`
+// @EXPECT_WARNING: a nullable `Box?` is stored into the return value of the non-null type `Box`
+
+struct Cell { q: integer, r: integer, v: integer }
+struct Item { v: integer }
+struct Grid { cells: hash<Cell[q, r]> }
+struct Ranked { tree: sorted<Cell[q, r]> }
+struct Row { items: vector<Item> }
+struct World { grid: Grid }
+struct Bin { q: integer, r: integer, n: integer }
+struct Bins { bins: hash<Bin[q, r]> }
+struct Box { n: integer }
+struct Shelf { boxes: vector<Box> }
+
+fn mk_grid() -> Grid { Grid { cells: [Cell { q: 1, r: 2, v: 5 }, Cell { q: 3, r: 4, v: 6 }] } }
+
+fn cell_at(g: Grid, q: integer, r: integer) -> &Cell { g.cells[q, r] }
+fn ranked_at(g: Ranked, q: integer, r: integer) -> &Cell { g.tree[q, r] }
+fn item_at(w: Row, i: integer) -> &Item { w.items[i] }
+fn value_at(g: Grid, q: integer, r: integer) -> &integer { g.cells[q, r].v }
+fn tower_at(w: World, q: integer, r: integer) -> &Cell { w.grid.cells[q, r] }
+fn either(g: Grid, first: boolean) -> &Cell { if first { g.cells[1, 2] } else { g.cells[3, 4] } }
+
+// Still a `τ?` stored into a non-null return: these two warn.
+fn copy_at(g: Bins, q: integer, r: integer) -> Bin { g.bins[q, r] }
+fn box_or_none(w: Shelf, i: integer, ok: boolean) -> &Box { if ok { w.boxes[i] } else { null } }
+
+fn test_a_keyed_hit_reads_and_writes_the_element() {
+  g = mk_grid();
+  assert(cell_at(g, 1, 2).v == 5, "read");
+  cell_at(g, 1, 2).v = 50;
+  assert(g.cells[1, 2].v == 50, "the write lands in the element");
+  assert(g.cells[3, 4].v == 6, "the other element is untouched");
+}
+
+fn test_a_keyed_miss_reads_null_and_its_write_is_lost() {
+  g = mk_grid();
+  m = cell_at(g, 9, 9);
+  assert(m == null, "a miss names no place");
+  cell_at(g, 9, 9).v = 7;
+  assert(len(g.cells) == 2, "a write to a miss adds nothing");
+  assert(g.cells[1, 2].v == 5 && g.cells[3, 4].v == 6, "and changes nothing");
+}
+
+fn test_a_sorted_lookup() {
+  g = Ranked { tree: [Cell { q: 1, r: 2, v: 7 }] };
+  ranked_at(g, 1, 2).v = 70;
+  assert(g.tree[1, 2].v == 70, "hit written");
+  assert(ranked_at(g, 2, 2) == null, "miss reads null");
+}
+
+fn test_an_element_by_index() {
+  w = Row { items: [Item { v: 6 }] };
+  item_at(w, 0).v = 60;
+  assert(w.items[0].v == 60, "hit written");
+  assert(item_at(w, 5) == null, "past the end reads null");
+  item_at(w, 5).v = 1;
+  assert(len(w.items) == 1, "a write past the end is lost");
+}
+
+fn test_a_field_of_a_lookup() {
+  g = mk_grid();
+  value_at(g, 3, 4) = 66;
+  assert(g.cells[3, 4].v == 66, "the field written");
+  assert(value_at(g, 1, 2) == 5, "the field read");
+}
+
+fn test_a_lookup_in_a_nested_struct() {
+  w = World { grid: mk_grid() };
+  tower_at(w, 1, 2).v = 9;
+  assert(w.grid.cells[1, 2].v == 9, "the nested element written");
+}
+
+fn test_an_if_whose_arms_are_lookups() {
+  g = mk_grid();
+  either(g, false).v = 16;
+  assert(either(g, true).v == 5 && g.cells[3, 4].v == 16, "each arm names its element");
+}
+
+fn test_the_warned_forms_still_answer() {
+  g = Bins { bins: [Bin { q: 1, r: 2, n: 5 }] };
+  assert(copy_at(g, 1, 2).n == 5, "a value return of a hit");
+  w = Shelf { boxes: [Box { n: 4 }] };
+  assert(box_or_none(w, 0, true).n == 4, "a place return of a hit");
+}

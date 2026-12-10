@@ -1,0 +1,145 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-R-WalkPlain`, `@FR-I-Position`, `@FR-F-ParamHeap` — A MOVE THROUGH ANOTHER PARAMETER IS
+// APART BY TYPE ONLY WHEN THE MOVED PLACE CANNOT BE OR HOLD THE WALKED VECTOR (@PLN241 P1).
+//
+// Every walk here loops over a place under one parameter while a move goes through another, and
+// each caller hands the two parameters ONE value, so only the declared types can tell them apart.
+// A move reaches a walk only on the walked vector or on a vector whose elements hold it:
+//
+// - removing from a `vector<text>` while walking a `vector<integer>` reaches nothing, and the
+//   walk keeps its plain step (`apart_other_type`, the `other_*` walks);
+// - one vector through both parameters, a moved `vector<Wrap>` whose elements hold the walked
+//   vector, a variant's field read where the place names no variant, a field where another variant
+//   holds a scalar, and a capture that names the walked type where another variant holds the
+//   mover's: each may reach the walk, so it stays followed (the `same_*` walks).
+//
+// A followed walk stands on 2 when 1 is removed and goes on with 3; a plain step there answers
+// `1 2 4 `.
+//
+// @falsified-by: tests/falsified/a-move-through-another-parameter-is-apart-by-type-only-when-it-cannot-hold-the-walked-vector.patch — interpret exit 1 -> 0, interpret 5 assertion failures -> 0, native exit 1 -> 0, native 10 assertion failures -> 0
+// CHANNEL: interpret and native asserts (`loft --tests`).
+// WITNESS: `test_one_vector_through_two_parameters`, `test_the_moved_vector_holds_the_walked_one`
+//   and the `same_*` half of the three variant tests skip an element on a build that takes
+//   every move through another parameter as apart by type.
+// HOLDS: every walk sees every element once.
+
+struct Box { nums: vector<integer>, names: vector<text> }
+fn apart_other_type(a: Box, b: Box) -> text {
+  s = 0;
+  out = "";
+  for n in a.nums { if n == 2 { b.names.remove(0); } s += n; out += "{n} "; }
+  "{s} {out}"
+}
+
+fn test_another_type_through_two_parameters() {
+  x = Box { nums: [1, 2, 3, 4], names: ["p", "q"] };
+  assert_eq(apart_other_type(x, x), "10 1 2 3 4 ", "the walk over the numbers");
+  assert_eq("{x.names}", "[\"q\"]", "one name removed");
+}
+
+fn same_vector(a: vector<integer>, b: vector<integer>) -> text {
+  out = "";
+  for n in a { if n == 2 { b.remove(0); } out += "{n} "; }
+  out
+}
+
+fn test_one_vector_through_two_parameters() {
+  v = [1, 2, 3, 4];
+  assert_eq(same_vector(v, v), "1 2 3 4 ", "one vector, walked and moved");
+  assert_eq("{v}", "[2,3,4]", "its first element removed");
+}
+
+struct Wrap { inner: vector<integer> }
+fn same_holder(a: vector<integer>, b: vector<Wrap>) -> text {
+  out = "";
+  for n in a { if n == 2 { b.insert(0, Wrap { inner: [9] }); } out += "{n} "; }
+  out
+}
+
+fn test_the_moved_vector_holds_the_walked_one() {
+  w = [Wrap { inner: [1, 2, 3, 4] }];
+  assert_eq(same_holder(w[0].inner, w), "1 2 3 4 ", "the walk over an element's vector");
+  assert_eq("{w[0].inner}", "[9]", "the new element first");
+  assert_eq("{w[1].inner}", "[1,2,3,4]", "the walked vector second, whole");
+}
+
+enum ItemD { LeafD { v: integer }, GroupD { kids: vector<integer>, tags: vector<text> } }
+fn drop_kid_d(b: ItemD) { match b { GroupD { kids, tags } => { if len(tags) >= 0 { kids.remove(0); } }, _ => {} } }
+fn drop_tag_d(b: ItemD) { match b { GroupD { kids, tags } => { if len(kids) >= 0 { tags.remove(0); } }, _ => {} } }
+fn same_variant_field(a: ItemD, b: ItemD) -> text {
+  out = "";
+  match a { GroupD { kids, tags } => { for n in kids { if n == 2 and len(tags) >= 0 { drop_kid_d(b); } out += "{n} "; } }, _ => {} }
+  out
+}
+fn other_variant_field(a: ItemD, b: ItemD) -> text {
+  out = "";
+  match a { GroupD { kids, tags } => { for n in kids { if n == 2 and len(tags) >= 0 { drop_tag_d(b); } out += "{n} "; } }, _ => {} }
+  out
+}
+fn kids_d(i: ItemD) -> text { match i { GroupD { kids, tags } => if len(tags) >= 0 { "{kids}" } else { "" }, _ => "" } }
+fn tags_d(i: ItemD) -> integer { match i { GroupD { kids, tags } => if len(kids) >= 0 { len(tags) } else { 0 }, _ => 0 } }
+
+fn test_a_variants_field_through_two_parameters() {
+  x = GroupD { kids: [1, 2, 3, 4], tags: ["p"] };
+  assert_eq(same_variant_field(x, x), "1 2 3 4 ", "the kids, moved through the other parameter");
+  assert_eq(kids_d(x), "[2,3,4]", "the first kid removed");
+  y = GroupD { kids: [1, 2, 3, 4], tags: ["p"] };
+  assert_eq(other_variant_field(y, y), "1 2 3 4 ", "the kids, the tags moved");
+  assert_eq(kids_d(y), "[1,2,3,4]", "the kids whole");
+  assert_eq(tags_d(y), 0, "the one tag removed");
+}
+
+struct RowE { kids: vector<integer>, tags: vector<text> }
+enum ItemE { LeafE { v: integer }, MarkE { name: text }, GroupE { rows: vector<RowE> } }
+fn drop_kid_e(b: ItemE) { match b { GroupE { rows } => { rows[0].kids.remove(0); }, _ => {} } }
+fn drop_tag_e(b: ItemE) { match b { GroupE { rows } => { rows[0].tags.remove(0); }, _ => {} } }
+fn same_scalar_beside(a: ItemE, b: ItemE) -> text {
+  out = "";
+  match a { GroupE { rows } => { for n in rows[0].kids { if n == 2 { drop_kid_e(b); } out += "{n} "; } }, _ => {} }
+  out
+}
+fn other_scalar_beside(a: ItemE, b: ItemE) -> text {
+  out = "";
+  match a { GroupE { rows } => { for n in rows[0].kids { if n == 2 { drop_tag_e(b); } out += "{n} "; } }, _ => {} }
+  out
+}
+fn kids_e(i: ItemE) -> text { match i { GroupE { rows } => "{rows[0].kids}", _ => "" } }
+fn tags_e(i: ItemE) -> integer { match i { GroupE { rows } => len(rows[0].tags), _ => 0 } }
+
+fn test_a_variant_without_the_vector() {
+  x = GroupE { rows: [RowE { kids: [1, 2, 3, 4], tags: ["p"] }] };
+  assert_eq(same_scalar_beside(x, x), "1 2 3 4 ", "the kids, moved through the other parameter");
+  assert_eq(kids_e(x), "[2,3,4]", "the first kid removed");
+  y = GroupE { rows: [RowE { kids: [1, 2, 3, 4], tags: ["p"] }] };
+  assert_eq(other_scalar_beside(y, y), "1 2 3 4 ", "the kids, the tags moved");
+  assert_eq(kids_e(y), "[1,2,3,4]", "the kids whole");
+  assert_eq(tags_e(y), 0, "the one tag removed");
+}
+
+struct RowF { kids: vector<text> }
+struct TabF { kids: vector<integer> }
+enum ItemF { GroupF { rows: vector<RowF> }, TableF { tabs: vector<TabF> } }
+fn same_capture(a: ItemF, stack: vector<text>) -> text {
+  out = "";
+  match a { GroupF { rows } => { for k in rows[0].kids { if k == "b" { stack.remove(0); } out += "{k} "; } }, _ => {} }
+  out
+}
+fn other_capture(a: ItemF, stack: vector<integer>) -> text {
+  out = "";
+  match a { GroupF { rows } => { for k in rows[0].kids { if k == "b" { stack.remove(0); } out += "{k} "; } }, _ => {} }
+  out
+}
+fn run_same_capture(x: ItemF) -> text { match x { GroupF { rows } => same_capture(x, rows[0].kids), _ => "" } }
+fn kids_f(i: ItemF) -> text { match i { GroupF { rows } => "{rows[0].kids}", _ => "" } }
+
+fn test_a_capture_names_the_walked_type() {
+  x = GroupF { rows: [RowF { kids: ["a", "b", "c", "d"] }] };
+  assert_eq(run_same_capture(x), "a b c d ", "the walked vector handed in as the mover");
+  assert_eq(kids_f(x), "[\"b\",\"c\",\"d\"]", "its first element removed");
+  y = GroupF { rows: [RowF { kids: ["a", "b", "c", "d"] }] };
+  nums = [7, 8];
+  assert_eq(other_capture(y, nums), "a b c d ", "the walk, a vector of integers moved");
+  assert_eq(len(nums), 1, "one integer removed");
+}

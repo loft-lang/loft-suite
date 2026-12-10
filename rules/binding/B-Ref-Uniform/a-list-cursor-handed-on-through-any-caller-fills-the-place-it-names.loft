@@ -1,0 +1,92 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-B-Ref-Uniform`, `@FR-B-Ref-Repoint`, `@FR-B-Ref-Write`, `@FR-F-ParamRef`, `@FR-B-OutOfLine` — A LIST
+// CURSOR HANDED ON THROUGH ANY CALLER FILLS THE PLACE IT NAMES.
+//
+// A cursor that writes a node and steps into the node's `next` (`slot = L { v: x }; slot =
+// &slot.next`) fills a list from an absent slot.  Each write lands in the place the cursor names
+// at that moment, however the cursor got there: a place return (`nx(l)`) handed to a `&`
+// parameter or bound to a local link, a call through a function value or a lambda, or an element
+// of a `vector<L?>`.  A write through a function value reaches the caller's place as a direct
+// call's does.
+//
+// The cells vary one axis each: the start (a place return, a local, an element), the carrier (a
+// `&` parameter, a function value, a lambda, a local link), the operation (fill, insert, field
+// write, read at depth).  Every value is computed by hand.
+//
+// @falsified-at: d17636f3c8 — interpret exit 1 -> 0, native exit 1 -> 0
+// CHANNEL: the asserts and the leak gate.
+// ARMED: none beyond `falsify.sh`'s own `LOFT_NATIVE_LEAK_CHECK=1` — the control moved on
+//   the exit (an assert), which a plain run shows.
+// HOLDS: panic and free-refusal are equal on both trees; only the exit moves, on the
+//   asserts.
+
+struct L { v: integer, next: L? }
+
+fn show(l: L?) -> text { if l == null { return "."; } "{l.v},{show(l.next)}" }
+fn mk() -> L { L { v: 1, next: L { v: 2, next: L { v: 3 } } } }
+fn nx(l: L) -> &L? { l.next }
+fn fill(slot: &L?) { for x in [8, 9] { slot = L { v: x }; slot = &slot.next; } }
+fn insert_at_one(slot: &L?) { slot = &slot.next; slot = L { v: 9, next: slot }; }
+
+fn test_a_place_return_handed_to_a_ref_parameter() {
+  l = L { v: 0, next: mk() };
+  fill(nx(l));
+  assert(show(l) == "0,8,9,.", "place param: {show(l)}");
+}
+
+fn test_a_place_return_through_a_function_value() {
+  l = L { v: 0, next: mk() };
+  g = fill;
+  g(nx(l));
+  assert(show(l) == "0,8,9,.", "place fn value: {show(l)}");
+}
+
+fn test_a_place_return_bound_to_a_local_link() {
+  l = L { v: 0, next: mk() };
+  cur = &nx(l);
+  for x in [8, 9] { cur = L { v: x }; cur = &cur.next; }
+  assert(show(l) == "0,8,9,.", "place link: {show(l)}");
+}
+
+fn test_a_local_through_a_lambda() {
+  head: L? = mk();
+  g = fn(slot: &L?) { for x in [8, 9] { slot = L { v: x }; slot = &slot.next; } };
+  g(head);
+  assert(show(head) == "8,9,.", "lambda fill: {show(head)}");
+}
+
+fn test_a_local_through_a_function_value_inserts_at_depth_one() {
+  head: L? = mk();
+  g = insert_at_one;
+  g(head);
+  assert(show(head) == "1,9,2,3,.", "fn value insert: {show(head)}");
+}
+
+fn test_a_lambda_writes_a_field_at_depth_two() {
+  head: L? = mk();
+  g = fn(slot: &L?) { slot = &slot.next; slot = &slot.next; slot.v = 30; };
+  g(head);
+  assert(show(head) == "1,2,30,.", "lambda field write: {show(head)}");
+}
+
+fn test_an_element_bound_to_a_local_link() {
+  vs: vector<L?> = [mk(), null];
+  cur = &vs[0];
+  for x in [8, 9] { cur = L { v: x }; cur = &cur.next; }
+  assert(show(vs[0]) == "8,9,." && show(vs[1]) == ".", "element link: {show(vs[0])} {show(vs[1])}");
+}
+
+fn test_an_element_handed_to_a_ref_parameter() {
+  vs: vector<L?> = [null, mk()];
+  fill(vs[0]);
+  assert(show(vs[0]) == "8,9,." && show(vs[1]) == "1,2,3,.", "element param: {show(vs[0])} {show(vs[1])}");
+}
+
+fn test_an_element_link_reads_at_depth_one() {
+  vs: vector<L?> = [mk(), null];
+  cur = &vs[0];
+  cur = &cur.next;
+  assert(cur.v == 2 && show(vs[0]) == "1,2,3,.", "element read: {show(vs[0])}");
+}

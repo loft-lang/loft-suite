@@ -1,0 +1,56 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A SLICE WRITTEN TO A `vector<T>?` FIELD REPLACES IT (`@FR-Slice-Value`, `@FR-L-Null`).  A
+// field that may be absent is a vector all the same, so `o.a = o.a[1..]` replaces it with the
+// slice as a `vector<T>` field's write does, and a field that was absent reads present after
+// the write.  It was refused: *"Cannot assign iterator<integer> to a field of type
+// vector<integer>?"*, in a concrete body and a generic one alike.
+//
+// Axes this file MOVES:  the body (concrete, generic); the slice's subject (the field itself,
+//   another vector); the field before the write (present, absent); the element (an integer, a
+//   text, a struct); the place (a local's field, a copy's field, a field through a `&`
+//   parameter); an empty slice.
+// Axes it HOLDS FIXED:   the bounds run forward.
+// Values by hand: each message names the cell.
+//
+// CHANNEL: the asserts, under the suite's leak gate.
+// ARMED: `LOFT_LEAK_CHECK=1` (the suite arms it on every run).
+// WITNESS: each assert prints the field and whether it reads null.
+// HOLDS: every cell on both backends.
+//
+// @falsified-by: tests/falsified/a-slice-written-to-a-nullable-vector-field-replaces-it.patch — interpret exit 1 -> 0, native exit 1 -> 0
+// (scored with `LOFT_POISON=1` armed.)
+
+struct P { x: integer, s: text }
+struct Opt { a: vector<integer>?, t: vector<text>?, p: vector<P>? }
+struct G<T> { items: vector<T>?, n: integer }
+
+fn fill(o: Opt, v: vector<integer>) -> Opt { q = o; q.a = v[1..]; q }
+fn gtl<T>(b: G<T>) -> G<T> { q = b; q.items = q.items[1..]; q }
+fn gfill<T>(b: G<T>, v: vector<T>) -> G<T> { q = b; q.items = v[1..]; q }
+fn gdrop<T>(b: &G<T>) { b.items = b.items[1..]; }
+
+fn test_a_concrete_body() {
+  o = Opt { a: [0, 1], t: ["a", "b"], p: [P { x: 1, s: "a" }, P { x: 2, s: "b" }] };
+  o.a = o.a[1..];
+  o.t = o.t[1..];
+  o.p = o.p[1..];
+  assert_eq("{o.a} {o.t} {o.p[0].x}{o.p[0].s} {len(o.p)}", "[1] [\"b\"] 2b 1", "the field's own slice");
+  n = Opt { a: null, t: null, p: null };
+  c = fill(n, [7, 8, 9]);
+  e = fill(n, [7]);
+  assert_eq("{c.a} {c.a == null} {n.a == null} {e.a} {e.a == null}", "[8,9] false true [] false",
+    "an absent field, another vector, an empty slice");
+}
+
+fn test_a_generic_body() {
+  b = G { items: [1, 2, 3], n: 0 };
+  assert_eq("{gtl(b).items} {b.items}", "[2,3] [1,2,3]", "the field's own slice");
+  a: G<integer> = G { items: null, n: 0 };
+  g = gfill(a, [7, 8, 9]);
+  assert_eq("{g.items} {g.items == null}", "[8,9] false", "an absent field");
+  gdrop(b);
+  gdrop(b);
+  assert_eq("{b.items}", "[3]", "through a `&` parameter");
+}
