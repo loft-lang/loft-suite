@@ -1,0 +1,81 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A RECORD OPERAND BUILT WHERE IT STANDS RUNS BEFORE A LATER OPERAND (`@FR-E-Left`,
+// `@FR-F-Args`).  A later operand that calls a function answering a record is hoisted ahead of
+// the statement, and every earlier operand that reads state is taken into a temp ahead of it.
+// A record built in the operand — a literal, an update, an `if`, a `match`, a block, a `??` —
+// was left in the call, so its side effects ran after the later call's: `T { x: f() } + g()`
+// ran `g` first, and where the left read what the right wrote the answer changed.  @PLN236
+// P5-D5.
+//
+// Every log and value by hand: "L" is the left operand's side effect, "R" the right's, and
+// left to right is "LR".
+//
+// Axes this file MOVES:  the form of the left operand; the kind (a struct, a value struct, a
+//                        struct with a text field, an enum with fields); the position (an
+//                        operator, a function's arguments, a comparison, a `while`
+//                        condition); whether the left reads what the right writes.
+// Axes it HOLDS FIXED:   the right operand is a call answering a record; two operands.
+//
+// @falsified-by: tests/falsified/a-built-record-operand-runs-before-a-later-call.patch — interpret exit 1 -> 0, interpret 5 assertion failures -> 0, native exit 1 -> 0, native 10 assertion failures -> 0
+// CHANNEL: the asserts — the log, and the value.
+// ARMED: nothing.
+// WITNESS: "RL" for every form; 4 for 3 where the left reads what the right writes.
+
+struct T { x: integer, y: integer }
+value struct V { x: integer, y: integer }
+struct H { x: integer, tag: text }
+enum E { Pt { x: integer, y: integer }, Nil }
+struct Ctr { log: text = "", n: integer = 1 }
+operator plus(self: T, o: T) -> T { T { x: self.x + o.x, y: self.y + o.y } }
+operator compare(self: T, o: T) -> Ordering { self.x <=> o.x }
+operator plus(self: V, o: V) -> V { V { x: self.x + o.x, y: self.y + o.y } }
+operator plus(self: H, o: H) -> H { H { x: self.x + o.x, tag: self.tag + o.tag } }
+fn add(p: T, q: T) -> T { T { x: p.x + q.x, y: p.y + q.y } }
+fn ex(e: E) -> integer { match e { Pt { x, y } => x * 10 + y, Nil => 0 } }
+fn join(p: E, q: E) -> integer { ex(p) * 100 + ex(q) }
+fn mk(c: Ctr) -> T { c.log += "R"; T { x: 10, y: 20 } }
+fn mkv(c: Ctr) -> V { c.log += "R"; V { x: 10, y: 20 } }
+fn mkh(c: Ctr) -> H { c.log += "R"; H { x: 10, tag: "r" } }
+fn mke(c: Ctr) -> E { c.log += "R"; Pt { x: 3, y: 4 } }
+fn at(c: Ctr, i: integer) -> integer { c.log += "L"; i }
+fn yes(c: Ctr) -> boolean { c.log += "L"; true }
+fn bump(c: Ctr) -> T { c.n += 1; T { x: c.n, y: 0 } }
+
+fn test_every_form_of_a_built_left_operand() {
+  c = Ctr {}; a = T { x: 1, y: 2 }; b = T { x: 5, y: 6 }; v = [a];
+  r1 = T { x: at(c, 1), y: 2 } + mk(c); o1 = c.log; c.log = "";
+  r2 = (if yes(c) { a } else { b }) + mk(c); o2 = c.log; c.log = "";
+  r3 = (match at(c, 2) { 2 => a, _ => b }) + mk(c); o3 = c.log; c.log = "";
+  r4 = { c.log += "L"; a } + mk(c); o4 = c.log; c.log = "";
+  r5 = (v[at(c, 9)] ?? b) + mk(c); o5 = c.log; c.log = "";
+  r6 = T { y: at(c, 2), ..a } + mk(c); o6 = c.log; c.log = "";
+  assert_eq("{o1} {o2} {o3} {o4} {o5} {o6}", "LR LR LR LR LR LR", "order");
+  assert_eq("{r1.x} {r2.x} {r3.x} {r4.x} {r5.x} {r6.y}", "11 11 11 11 15 22", "values");
+}
+fn test_a_functions_arguments() {
+  c = Ctr {}; a = T { x: 1, y: 2 };
+  r1 = add(T { x: at(c, 1), y: 2 }, mk(c)); o1 = c.log; c.log = "";
+  r2 = add(if yes(c) { a } else { a }, mk(c)); o2 = c.log;
+  assert_eq("{o1} {o2} / {r1.x} {r2.y}", "LR LR / 11 22", "arguments");
+}
+fn test_every_kind() {
+  c = Ctr {};
+  rv = V { x: at(c, 1), y: 2 } + mkv(c); ov = c.log; c.log = "";
+  rh = H { x: at(c, 1), tag: "l" } + mkh(c); oh = c.log; c.log = "";
+  re = join(Pt { x: at(c, 1), y: 2 }, mke(c)); oe = c.log;
+  assert_eq("{ov} {oh} {oe} / {rv.x} {rh.tag} {re}", "LR LR LR / 11 lr 1234", "kinds");
+}
+fn test_a_comparison_and_a_condition() {
+  c = Ctr {}; s = 0;
+  if T { x: at(c, 1), y: 0 } < mk(c) { s = 1; }
+  o1 = c.log; c.log = ""; n = 0;
+  while T { x: at(c, 1), y: 0 } < mk(c) && n < 2 { n += 1; }
+  assert_eq("{o1} {s} / {c.log} {n}", "LR 1 / LRLRLR 2", "positions");
+}
+fn test_the_left_reads_before_the_right_writes() {
+  c = Ctr {};
+  r = T { x: c.n, y: 0 } + bump(c);
+  assert_eq("{r.x}", "3", "value read first");
+}

@@ -1,0 +1,63 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @catches: LOFT_NO_LOOP_REBIND_APART — the switch binds the operator's answer to the loop variable directly, and the store the operator minted for it is never freed: one per round.
+//
+// A LOOP VARIABLE REBOUND BY A COMPOUND OPERATOR GETS A RECORD OF ITS OWN (`@FR-I-Item`,
+// `@FR-B-Copy`; @C194).  `e += d` on a loop variable is `e = e + d`: the name is rebound to the
+// operator's answer, a record of its own, and the element is left as it was.  The answer is
+// built apart, as for `e = e + d`; bound directly, the store the operator minted for it was
+// dropped every round (@PLN236 P5-D1).
+//
+// Axes this file MOVES:  the operator (`+=`, `-=`, `*=` with a scalar right side); the record
+//   (fields, a text field, a struct-enum); the rebind on every round, on some, twice in one;
+//   the walked collection (a vector local, a vector field of a parameter, a hash).
+// Axes it HOLDS FIXED:   the walk is a plain `for`; the loop variable is not captured.
+// Values by hand: `[1, 2]` plus `d = 10` reads 11 and 12; the collection still reads 1 and 2.
+//
+// @falsified-by: tests/falsified/a-loop-variable-rebound-by-a-compound-operator-gets-a-record-of-its-own.patch — interpret exit 1 -> 0, interpret leaked kt=103 M×6 -> clean, native exit 1 -> 0, native leaked kt=103 M×6 -> clean
+// CHANNEL: the asserts, under the suite's leak gate.
+// ARMED: `LOFT_LEAK_CHECK=1` (the suite arms it on every run).
+// WITNESS: the values are right on the build with the defect; the leak gate stops the run.
+
+struct M { k: integer, c: integer }
+struct Mt { c: integer, t: text }
+struct W { ms: vector<M> }
+struct Hm { m: hash<M[k]> }
+enum S { Ci { r: integer }, Sq { s: integer } }
+operator plus(self: M, o: M) -> M { M { k: self.k, c: self.c + o.c } }
+operator minus(self: M, o: M) -> M { M { k: self.k, c: self.c - o.c } }
+operator times(self: M, n: integer) -> M { M { k: self.k, c: self.c * n } }
+operator plus(self: Mt, o: Mt) -> Mt { Mt { c: self.c + o.c, t: self.t + o.t } }
+operator plus(self: S, o: S) -> S {
+  match self { Ci { r } => Ci { r: r + sz(o) }, Sq { s } => Sq { s: s + sz(o) } }
+}
+fn sz(v: S) -> integer { match v { Ci { r } => r, Sq { s } => s } }
+fn two() -> vector<M> { [M { k: 1, c: 1 }, M { k: 2, c: 2 }] }
+
+fn test_every_round() {
+  v = two(); d = M { k: 0, c: 10 }; s = "";
+  for e in v { e += d; s += "{e.c} "; }
+  for e in v { e -= d; s += "{e.c} "; }
+  for e in v { e *= 3; s += "{e.c} "; }
+  assert_eq("{s}/ {v[0].c} {v[1].c}", "11 12 -9 -8 3 6 / 1 2", "every round");
+}
+fn test_some_rounds_and_twice_in_one() {
+  v = two(); d = M { k: 0, c: 10 }; s = "";
+  for e in v { if e.c > 1 { e += d; } s += "{e.c} "; }
+  for e in v { e += d; e += d; s += "{e.c} "; }
+  assert_eq("{s}/ {v[0].c} {v[1].c}", "1 12 21 22 / 1 2", "some rounds, twice");
+}
+fn test_a_record_with_text_and_a_struct_enum() {
+  v = [Mt { c: 1, t: "a" }, Mt { c: 2, t: "b" }]; d = Mt { c: 10, t: "!" }; s = "";
+  for e in v { e += d; s += "{e.c}{e.t} "; }
+  w = [Ci { r: 1 }, Sq { s: 2 }]; g = Sq { s: 5 };
+  for e in w { e += g; s += "{sz(e)} "; }
+  assert_eq("{s}/ {v[0].t} {sz(w[1])}", "11a! 12b! 6 7 / a 2", "text and struct-enum");
+}
+fn total(w: W, d: M) -> integer { n = 0; for e in w.ms { e += d; n += e.c; } n }
+fn test_a_field_of_a_parameter_and_a_hash() {
+  w = W { ms: two() }; d = M { k: 0, c: 10 };
+  h = Hm { m: [M { k: 1, c: 1 }, M { k: 2, c: 2 }] }; n = 0;
+  for e in h.m { e += d; n += e.c; }
+  assert_eq("{total(w, d)} {n} / {w.ms[0].c} {h.m[1]!.c}", "23 23 / 1 1", "field and hash");
+}
