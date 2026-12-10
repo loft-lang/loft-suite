@@ -1,0 +1,133 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A TUPLE'S CLOSURE MEMBER IS ONE OF THE FRAME'S NAMES FOR ITS RECORD (`@FR-L-CapKeep`,
+// `@FR-L-CapOwn`).  `t = q()` holds the record `q` built; `x = t.0` and `u = t` name it again; a
+// rebind of `t` and `t`'s end let go of it; `return t` hands it out; a tuple parameter's member is
+// the caller's.  The record is released once, by the last name to let go, exactly as it is when
+// the same closure sits in a fn local.  A tuple bound whole from a call held a record nothing
+// released, and a tuple built from a closure, rebound, copied or read into a local released it
+// twice or under a name still calling it.
+//
+// Every expected value is hand-computed: a closure over `[1, 2, 3]` that appends and answers the
+// length answers 4 on its first call and one more on each next call through any name that
+// shares its record; a fresh build starts at 4 again.
+//
+// @falsified-at: c8527ba0e5 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 1 assertion failures -> 0
+// CHANNEL: a leak, a double free and a read of a freed record.
+// ARMED: the suite's leak gate.
+// WITNESS: each record is called after the event that would have freed it, and counted at exit.
+// HOLDS: clean under `LOFT_STRICT_STORES=1` and `LOFT_POISON=1`.
+// @catches: LOFT_NO_TUPLE_FN_MIRROR — the switch leaves a tuple's closure member with no name of its own, so a whole bind leaks the record and a copy, a rebind or a bound member releases it under a name still calling it: what this program checks.
+
+fn q() -> (fn() -> integer, integer) {
+  v = [1, 2, 3];
+  (fn() -> integer { v += [9]; len(v) }, 3)
+}
+
+fn mkf() -> fn() -> integer {
+  v = [1, 2, 3];
+  fn() -> integer { v += [9]; len(v) }
+}
+
+// Returns the tuple local whole: its record leaves with it.
+fn passed_on() -> (fn() -> integer, integer) {
+  t = q();
+  t
+}
+
+// A tuple parameter's member is the caller's record: bound here, it is still the caller's.
+fn call_member(p: (fn() -> integer, integer)) -> integer {
+  x = p.0;
+  x()
+}
+
+fn member_of(p: (fn() -> integer, integer)) -> fn() -> integer {
+  p.0
+}
+
+fn whole_bind() {
+  t = q();
+  a = t.0();
+  b = t.0();
+  assert_eq(a * 100 + b * 10 + t.1, 453, "a whole bind from a call");
+}
+
+fn rebind() {
+  t = q();
+  a = t.0();
+  t = q();
+  b = t.0();
+  assert_eq(a * 10 + b, 44, "a rebind lets go of the first record");
+}
+
+fn in_a_loop() {
+  s = 0;
+  for _ in 0..3 {
+    t = q();
+    s += t.0();
+  }
+  assert_eq(s, 12, "each pass binds and releases its own record");
+}
+
+fn copies() {
+  t = q();
+  u = t;
+  x = t.0;
+  a = t.0();
+  b = u.0();
+  c = x();
+  assert_eq(a * 100 + b * 10 + c, 456, "a copy and a bound member share the record");
+}
+
+fn literal_from_a_local() {
+  g = mkf();
+  t = (g, 3);
+  g = mkf();
+  a = t.0();
+  b = g();
+  assert_eq(a * 10 + b, 44, "a rebound local leaves the tuple its record");
+}
+
+fn handed_on() {
+  t = passed_on();
+  a = t.0();
+  b = t.0();
+  assert_eq(a * 10 + b, 45, "a returned tuple local hands its record out");
+}
+
+fn through_a_parameter() {
+  (g, n) = q();
+  t = (g, n);
+  a = call_member(t);
+  k = member_of(t);
+  b = k();
+  c = g();
+  assert_eq(a * 100 + b * 10 + c, 456, "a parameter's member stays the caller's");
+}
+
+fn a_temporary() {
+  a = q().0();
+  assert_eq(a, 4, "a temporary tuple releases its record");
+}
+
+fn on_one_arm() {
+  t = q();
+  if len("x") == 1 {
+    t = q();
+  }
+  a = t.0();
+  assert_eq(a, 4, "a rebind on one arm");
+}
+
+fn main() {
+  whole_bind();
+  rebind();
+  in_a_loop();
+  copies();
+  literal_from_a_local();
+  handed_on();
+  through_a_parameter();
+  a_temporary();
+  on_one_arm();
+}
