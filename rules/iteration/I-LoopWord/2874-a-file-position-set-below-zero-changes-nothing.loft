@@ -1,0 +1,81 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A File's `f#after` is no loop word: it is the file's position, and `f#after = pos` seeks
+// (`@FR-I-LoopWord`).  So the assignment answers as `f.seek(pos)` does: a position below zero
+// changes nothing, on a file with no handle yet and on one already read, and the next write
+// lands where it would have without it (loft#2874).
+//
+// Each case writes the file `A B C D E F` (65 to 70) and then 90 (hand-computed):
+//   c1  a fresh File, `#after = 3`: the write replaces D → 65 66 67 90 69 70
+//   c2  a fresh File, `#after = -1`: no position (`#after` null), the write lands at the
+//       end, as after `seek(-1)` → 65 66 67 68 69 70 90
+//   c3  a File read two bytes in, `#after = -1`: the position stays 2, the write replaces
+//       C → 65 66 90 68 69 70
+//   c4  `seek(-1)` on a fresh File answers false; the write lands at the end, as in c2
+//
+// @falsified-at: 5ea498bc26 — by hand: interpret exit 1 -> 0, native exit 1 -> 0, each failing
+//   c2 (the control spells the operator `#next`, so it ran this cell with that spelling;
+//   `make falsify` would score a parse error)
+//   CHANNEL: the assertions.
+//   WITNESS: on the control c2 reads `#after` -1 on both backends; the interpreter then
+//   writes over byte 0 (90 66 67 68 69 70) and native says `file write error` and writes
+//   nothing (65 66 67 68 69 70).
+//   HOLDS: c1 and c4 pass on both trees; leak, panic and refusals are clean on both.
+
+fn bytes_of(p: text) -> text {
+  r = file(p);
+  r#format = LittleEndian;
+  b = r#read(r#size) as vector<u8>;
+  s = "";
+  for x in b { s += "{x as integer} "; }
+  s
+}
+
+fn fresh(p: text) {
+  w = file(p);
+  w.set_file_size(0);
+  w#format = LittleEndian;
+  for x in [65, 66, 67, 68, 69, 70] { w += (x as u8?) ?? (0 as u8); }
+}
+
+fn main() {
+  p = "{temp_dir() ?? "/tmp"}/loft_2874_{now()}_{ticks()}.bin";
+
+  fresh(p);
+  g1 = file(p);
+  g1#format = LittleEndian;
+  g1#after = 3;
+  g1 += 90 as u8;
+  c1 = bytes_of(p);
+
+  fresh(p);
+  g2 = file(p);
+  g2#format = LittleEndian;
+  g2#after = -1;
+  at2 = g2#after;
+  g2 += 90 as u8;
+  c2 = bytes_of(p);
+
+  fresh(p);
+  g3 = file(p);
+  g3#format = LittleEndian;
+  two = g3#read(2) as vector<u8>;
+  g3#after = -1;
+  at3 = g3#after;
+  g3 += 90 as u8;
+  c3 = bytes_of(p);
+
+  fresh(p);
+  g4 = file(p);
+  g4#format = LittleEndian;
+  ok4 = g4.seek(-1);
+  g4 += 90 as u8;
+  c4 = bytes_of(p);
+  delete(p);
+
+  assert(c1 == "65 66 67 90 69 70 ", "c1: {c1}");
+  assert(at2 == null && c2 == "65 66 67 68 69 70 90 ", "c2: after {at2}, {c2}");
+  assert(len(two) == 2 && at3 == 2 && c3 == "65 66 90 68 69 70 ", "c3: after {at3}, {c3}");
+  assert(!ok4 && c4 == "65 66 67 68 69 70 90 ", "c4: {ok4}, {c4}");
+}

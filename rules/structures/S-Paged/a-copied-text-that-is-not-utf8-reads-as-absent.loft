@@ -1,0 +1,54 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A paged reader never walks the whole image, so each value it copies out is held to the
+// checks the whole-image walk makes for that value (`@FR-S-Paged`, `@FR-S-Sound`): a text
+// whose bytes are not UTF-8 reads as absent, and the record's other fields load as written.
+// The whole load of the same image refuses it, so no path hands the program a text that is
+// not UTF-8.
+//
+// The cell saves two records, changes the second byte of one text to 0xFF (found by its
+// neighbours' bytes, not by an offset) and loads (hand-computed):
+//   c1  the whole load refuses the image: false, nothing loaded
+//   c2  the paged load of key 7: true, `name` null, `v` 41
+//   c3  the paged load of key 8, whose text was left alone: true, `name` "fine"
+//
+// @falsified-at: 5ea498bc26 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 1 assertion failures -> 0
+//   CHANNEL: the assertions.
+//   WITNESS: the control's paged load of key 7 answers `name` "Z\xFFXWV" on both backends.
+//   HOLDS: c1 and c3 pass on both trees; leak, panic and refusals are clean on both.
+
+struct R { k: integer, name: text, v: integer }
+
+fn main() {
+  p = "{temp_dir() ?? "/tmp"}/loft_paged_utf8_{now()}_{ticks()}.store";
+  h: hash<R[k]> = [R { k: 7, name: "ZQXWV", v: 41 }, R { k: 8, name: "fine", v: 42 }];
+  assert(store_persist_copy(h, p), "the image is written");
+  f = file(p);
+  f#format = LittleEndian;
+  b = f#read(f#size) as vector<u8>;
+  at = -1;
+  for i in 0..len(b) - 5 {
+    if at < 0 && (b[i] ?? 0) == 0x5A && (b[i + 1] ?? 0) == 0x51 && (b[i + 2] ?? 0) == 0x58 && (b[i + 3] ?? 0) == 0x57 {
+      at = i + 1;
+    }
+  }
+  assert(at > 0, "the text's bytes are in the image");
+  g = file(p);
+  g#format = LittleEndian;
+  assert(g.seek(at), "the seek lands");
+  g += 0xFF as u8;
+
+  w: hash<R[k]> = [];
+  whole = store_load(w, p);
+  k: hash<R[k]> = [];
+  paged = store_load_key(k, p, 7);
+  o: hash<R[k]> = [];
+  other = store_load_key(o, p, 8);
+  delete(p);
+  delete("{p}.dschema");
+
+  assert(!whole && len(w) == 0, "c1: whole {whole}, length {len(w)}");
+  assert(paged && k[7].name == null && k[7].v == 41, "c2: paged {paged}, name {k[7].name}, v {k[7].v}");
+  assert(other && o[8].name == "fine", "c3: paged {other}, name {o[8].name}");
+}
