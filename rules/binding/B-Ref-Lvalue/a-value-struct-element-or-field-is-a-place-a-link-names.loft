@@ -1,0 +1,73 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A VALUE STRUCT'S ELEMENT OR FIELD IS A PLACE A LINK NAMES (`@FR-B-Ref-Lvalue`,
+// `@FR-B-Ref-Intro`).  A `&` parameter given `v[0]` or `s.h`, and a local `r = &v[0]`, link the
+// place: a write through the link — a field or the whole record — lands in it.  A value struct
+// copies where it is BOUND by value (`c = a`, `e = v[0]`: @F95, "the copy is the bind"), and the
+// copy pass read the `&` bind as one of those: the writes went to the copy and the place kept its
+// value, with no word (the C backend refused the `&` argument instead).  @PLN236 P5-D2.
+//
+// Every value by hand; `bump` adds 1 and a `!`, `setv` writes the whole record.
+//
+// Axes this file MOVES:  the link (a `&` parameter, a local link); the place (an element, a
+//                        field, a nested field, an element of a field, one in a loop); the write
+//                        (a field, the whole record, a whole record read from another element).
+// Axes it HOLDS FIXED:   the struct is a value struct with a text field; the vector and the
+//                        holder are locals.
+//
+// @falsified-by: tests/falsified/a-value-struct-element-or-field-is-a-place-a-link-names.patch — interpret exit 1 -> 0, interpret 3 assertion failures -> 0, native exit 1 -> 0
+// CHANNEL: the asserts, and the leak check of the run.
+// ARMED: nothing.
+// WITNESS: every place keeps its value: "5a 7h" where "6a! 8h!" is asked.
+// HOLDS: a by-value bind of a value struct still copies.
+
+value struct V { x: integer, t: text }
+struct Hold { h: V, vs: vector<V> }
+struct Outer { o: Hold }
+
+fn bump(q: &V) { q.x += 1; q.t += "!"; }
+fn setv(q: &V) { q = V { x: 40, t: "new" }; }
+
+fn test_a_ref_parameter_writes_the_element_and_the_field() {
+  v = [V { x: 5, t: "a" }];
+  bump(v[0]);
+  n = Outer { o: Hold { h: V { x: 7, t: "h" }, vs: [V { x: 1, t: "e" }] } };
+  bump(n.o.h);
+  bump(n.o.vs[0]);
+  assert_eq("{v[0].x}{v[0].t} {n.o.h.x}{n.o.h.t} {n.o.vs[0].x}{n.o.vs[0].t}", "6a! 8h! 2e!", "field writes");
+  setv(v[0]);
+  setv(n.o.h);
+  assert_eq("{v[0].x}{v[0].t} {n.o.h.x}{n.o.h.t} {len(v)}", "40new 40new 1", "whole writes");
+}
+
+fn test_a_local_link_writes_the_element_and_the_field() {
+  w = [V { x: 5, t: "a" }, V { x: 9, t: "b" }];
+  s = Hold { h: V { x: 7, t: "h" }, vs: [] };
+  r = &w[0];
+  r.x += 1;
+  q = &s.h;
+  q.t += "?";
+  assert_eq("{w[0].x} {s.h.t}", "6 h?", "field writes");
+  k = &w[0];
+  k = w[1];
+  w[1].x = 99;
+  assert_eq("{w[0].x}{w[0].t} {w[1].x}", "9b 99", "a whole write copies the value in");
+}
+
+fn test_in_a_loop_each_element_is_written() {
+  v = [V { x: 1, t: "a" }, V { x: 2, t: "b" }, V { x: 3, t: "c" }];
+  for i in 0..len(v) { bump(v[i]); }
+  for i in 0..len(v) { r = &v[i]; r.x *= 2; }
+  assert_eq("{v[0].x}{v[0].t} {v[1].x}{v[1].t} {v[2].x}{v[2].t}", "4a! 6b! 8c!", "every element");
+}
+
+fn test_a_bind_by_value_still_copies() {
+  a = V { x: 1, t: "l" };
+  c = a;
+  bump(c);
+  v = [V { x: 5, t: "a" }];
+  e = v[0];
+  e.x = 1000;
+  assert_eq("{a.x}{a.t} {c.x}{c.t} {v[0].x} {e.x}", "1l 2l! 5 1000", "copies");
+}
