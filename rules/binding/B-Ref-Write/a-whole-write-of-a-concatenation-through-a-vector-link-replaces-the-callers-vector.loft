@@ -1,0 +1,93 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A WHOLE WRITE OF A CONCATENATION THROUGH A VECTOR LINK REPLACES THE CALLER'S VECTOR
+// (`@FR-B-Ref-Write`, with `@FR-Col-Concat`).  B-Ref-Write: `p = e` on `p: &τ` writes the value
+// of `e` into what `p` names.  Col-Concat: `a + b` is a new vector, a's elements then b's, and
+// neither operand changes.  So `walls = other + [7]` on `walls: &vector<integer>` leaves the
+// caller holding `other`'s elements and 7, and `other` as it was.  The concatenation reads the
+// caller's vector as it was before the write, wherever the destination stands in it.
+//
+// ── a-concatenation-not-starting-with-the-destination-replaces-it ──
+//
+// A CONCATENATION NOT STARTING WITH THE DESTINATION REPLACES IT (`@FR-B-Ref-Write`).
+// `walls = other + [7]` with other [4, 4]: the caller reads [4, 4, 7] and `other` [4, 4].  A
+// call first (`mk() + [7]`, mk answering [5, 6]) gives [5, 6, 7]; a slice of the destination
+// (`walls[1..] + [7]` on [1, 2]) gives [2, 7].
+//
+// @falsified-at: 7d213fce5a — interpret exit 1 -> 0, native exit 1 -> 0
+// CHANNEL: the compile diagnostic — the form refused as a concatenation built into the link.
+// ARMED: no instrument.
+// WITNESS: the caller's `v` reads [4,4,7], [5,6,7], [2,7]; `o` stays [4,4].
+// HOLDS: `walls += [7]` on the same link, which always appended.
+//
+// ── a-concatenation-ending-with-the-destination-reads-it-before-the-write ──
+//
+// A CONCATENATION ENDING WITH THE DESTINATION READS IT BEFORE THE WRITE (`@FR-Col-Concat`).
+// `walls = [9] + walls` on [1, 2] is [9, 1, 2]; `walls = other + walls` with other [4, 4] is
+// [4, 4, 1, 2].  Read after the destination is cleared for the write, `[9] + walls` answers
+// [9, 9] with no diagnostic.
+//
+// @falsified-at: 7d213fce5a — interpret exit 1 -> 0, native exit 1 -> 0
+// CHANNEL: the assertion — [9, 9] for `[9] + walls`; the compile diagnostic for `other + walls`.
+// ARMED: no instrument.
+// WITNESS: [9,1,2] and [4,4,1,2].
+// HOLDS: `walls = [9] + [8]`, which reads no destination: [9, 8] on both builds.
+//
+// ── a-compound-append-of-a-concatenation-appends-its-value ──
+//
+// A COMPOUND APPEND OF A CONCATENATION APPENDS ITS VALUE (`@FR-B-Ref-Write`, `@FR-E-Asgn-Compound`).
+// `walls += other + [7]` on [1, 2] with other [4, 4] is [1, 2, 4, 4, 7], `other` unchanged.
+//
+// @falsified-at: 7d213fce5a — interpret exit 1 -> 0, native exit 1 -> 0
+// CHANNEL: the compile diagnostic.
+// ARMED: no instrument.
+// WITNESS: [1,2,4,4,7] and [4,4].
+// HOLDS: the replace section above.
+
+fn wc_mk() -> vector<integer> { [5, 6] }
+fn wc_other(walls: &vector<integer>, other: vector<integer>) { walls = other + [7]; }
+fn wc_call(walls: &vector<integer>) { walls = wc_mk() + [7]; }
+fn wc_slice(walls: &vector<integer>) { walls = walls[1..] + [7]; }
+fn wc_lit_first(walls: &vector<integer>) { walls = [9] + walls; }
+fn wc_dest_last(walls: &vector<integer>, other: vector<integer>) { walls = other + walls; }
+fn wc_no_dest(walls: &vector<integer>) { walls = [9] + [8]; }
+fn wc_append(walls: &vector<integer>, other: vector<integer>) { walls += other + [7]; }
+
+#test
+fn test_a_concatenation_not_starting_with_the_destination_replaces_it() {
+  o = [4, 4];
+  v = [1, 2];
+  wc_other(v, o);
+  assert("{v}" == "[4,4,7]", "other + [7]: {v}");
+  assert("{o}" == "[4,4]", "other kept: {o}");
+  c = [1, 2];
+  wc_call(c);
+  assert("{c}" == "[5,6,7]", "mk() + [7]: {c}");
+  s = [1, 2];
+  wc_slice(s);
+  assert("{s}" == "[2,7]", "walls[1..] + [7]: {s}");
+}
+
+#test
+fn test_a_concatenation_ending_with_the_destination_reads_it_before_the_write() {
+  a = [1, 2];
+  wc_lit_first(a);
+  assert("{a}" == "[9,1,2]", "[9] + walls: {a}");
+  o = [4, 4];
+  b = [1, 2];
+  wc_dest_last(b, o);
+  assert("{b}" == "[4,4,1,2]", "other + walls: {b}");
+  n = [1, 2];
+  wc_no_dest(n);
+  assert("{n}" == "[9,8]", "[9] + [8]: {n}");
+}
+
+#test
+fn test_a_compound_append_of_a_concatenation_appends_its_value() {
+  o = [4, 4];
+  v = [1, 2];
+  wc_append(v, o);
+  assert("{v}" == "[1,2,4,4,7]", "+= other + [7]: {v}");
+  assert("{o}" == "[4,4]", "other kept: {o}");
+}
