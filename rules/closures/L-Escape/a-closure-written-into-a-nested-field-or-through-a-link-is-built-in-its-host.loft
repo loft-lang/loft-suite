@@ -1,0 +1,114 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// @FR-L-Escape, with @FR-L-CapOwn — a closure written into a fn field is built in the record
+// of the struct that field belongs to, wherever that struct is reached from: a local's record,
+// a field of another struct (`o.h.f = …`), or a `&` parameter (`h.f = …` in a callee).  The
+// field's struct is the one the place names, not the type of a local, so each spelling
+// compiles, the closure answers through the field, and what the field held before is released
+// as the new value replaces it.  A named fn and a closure capturing nothing take the same
+// field.  Each capturing write here has a struct of its own: a field that lambdas written from
+// several frames share one union record, whose rewrite leaks the replaced capture (loft#2884).
+//
+// Hand-computed: `mk(k)` captures `[k, k, k]`, so its `f()` answers `3 + k`; `plain` answers
+// 6; a closure over `w` answers `len(w)`, and in the loop `len(w) + i` with `len(w) == 5`.
+//
+// @falsified-at: none — the compiler always answered these; the cell guards the self-hosted
+//   port, which refused the nested and the `&` spellings and faulted on a nested fn write
+//   (`lil_check.py` fails the cell at main 7d213fce5a).
+// CHANNEL: the assertions and the store checks (a store freed twice or never), both backends.
+// ARMED: the suite's leak gate.
+// WITNESS: each case calls the closure through the field after the write.
+// HOLDS: clean under `LOFT_STRICT_STORES=1` and `LOFT_POISON=1`, on both backends.
+
+struct H { f: fn() -> integer, n: integer }
+struct O { h: H }
+struct HL { f: fn() -> integer, n: integer }
+struct HN { f: fn() -> integer, n: integer }
+struct ON { h: HN }
+struct HP { f: fn() -> integer, n: integer }
+struct OP { h: HP }
+
+fn mk(k: integer) -> H {
+  v = [k, k, k];
+  H { f: fn() -> integer { len(v) + k }, n: k }
+}
+
+fn mk_l(k: integer) -> HL {
+  v = [k, k, k];
+  HL { f: fn() -> integer { len(v) + k }, n: k }
+}
+
+fn mk_n(k: integer) -> HN {
+  v = [k, k, k];
+  HN { f: fn() -> integer { len(v) + k }, n: k }
+}
+
+fn mk_p(k: integer) -> HP {
+  v = [k, k, k];
+  HP { f: fn() -> integer { len(v) + k }, n: k }
+}
+
+fn plain() -> integer {
+  6
+}
+
+fn nested_capturing() -> integer {
+  o = ON { h: mk_n(1) };
+  w = [7, 7];
+  o.h.f = fn() -> integer { len(w) };
+  o.h.f()
+}
+
+fn set(h: &HL, w: vector<integer>) {
+  h.f = fn() -> integer { len(w) };
+}
+
+fn through_a_link() -> integer {
+  h = mk_l(1);
+  set(h, [7, 7, 7]);
+  h.f()
+}
+
+fn nested_capturing_nothing() -> integer {
+  o = O { h: mk(1) };
+  o.h.f = fn() -> integer { 9 };
+  o.h.f()
+}
+
+fn nested_named() -> integer {
+  o = O { h: mk(1) };
+  o.h.f = plain;
+  o.h.f()
+}
+
+fn put(h: &H) {
+  h.f = plain;
+}
+
+fn named_over_a_closure_through_a_link() -> integer {
+  h = mk(2);
+  before = h.f();
+  put(h);
+  before * 10 + h.f()
+}
+
+fn nested_rewritten_in_a_loop() -> integer {
+  o = OP { h: mk_p(1) };
+  s = 0;
+  for i in 0..4 {
+    w = [i, i, i, i, i];
+    o.h.f = fn() -> integer { len(w) + i };
+    s += o.h.f();
+  }
+  s
+}
+
+fn main() {
+  assert_eq(nested_capturing(), 2, "a capturing closure written into a nested field");
+  assert_eq(through_a_link(), 3, "a capturing closure written through a `&` parameter");
+  assert_eq(nested_capturing_nothing(), 9, "a closure capturing nothing, nested");
+  assert_eq(nested_named(), 6, "a named fn, nested");
+  assert_eq(named_over_a_closure_through_a_link(), 56, "a named fn over a closure, through a link: 5 then 6");
+  assert_eq(nested_rewritten_in_a_loop(), 26, "each pass replaces the nested closure: 5 + 6 + 7 + 8");
+}
