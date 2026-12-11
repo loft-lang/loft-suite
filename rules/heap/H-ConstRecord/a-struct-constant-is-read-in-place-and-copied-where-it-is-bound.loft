@@ -1,0 +1,135 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A STRUCT CONSTANT IS READ IN PLACE AND COPIED WHERE IT IS BOUND (`@FR-H-ConstRecord`).
+// `ORIGIN = Cr2 { x: 3, y: 4 }` is the one element of a constant vector: a read reads it, and a
+// bind, a writing parameter, a return, a field and an append each take a copy, so the constant
+// keeps the value it was declared with.  Every value is computed by hand.
+//
+// ── a-read-reads-the-constant ──
+//
+// A READ READS THE CONSTANT (`@FR-H-ConstRecord`).  A field (`ORIGIN.x + ORIGIN.y` is 7), an
+// operator operand (`ORIGIN + ORIGIN * 2` is (9, 12)), a rendering (`{x:3,y:4}`), a closure's
+// read (6), a scalar constant built from a field (`OX` is 3) and a `value struct` constant's
+// field (`VC.y` is 6).
+//
+// @falsified-by: tests/falsified/a-struct-constant-is-built-from-its-literal-fields.patch — interpret exit 1 -> 0, interpret 4 assertion failures -> 0, native exit 1 -> 0
+// CHANNEL: the assertion — a field read 0 or null where the store was not built.
+// ARMED: no instrument.
+// WITNESS: `ORIGIN.x + ORIGIN.y == 7`, `q.x == 9 && q.y == 12`, `"{ORIGIN}"` renders `{x:3,y:4}`.
+// HOLDS: the same reads of `[Cr2 { … }][0]`.
+//
+// ── a-bind-copies-the-constant ──
+//
+// A BIND COPIES THE CONSTANT (`@FR-H-ConstRecord`, `@FR-B-View-Base`).  `p = ORIGIN; p.x = 9`
+// writes the copy (`ORIGIN.x` stays 3), and so does a rebind over a built local, a bind through
+// a value branch, a rebind on each pass of a loop (3 + 4 + 5 = 12) and a text field's append
+// (`"ab!"`, the constant keeps `"ab"`).
+//
+// @falsified-by: tests/falsified/a-struct-constant-is-read-in-place-and-copied-where-it-is-bound.patch — interpret exit 1 -> 0, native exit 1 -> 0, native 2 assertion failures -> 0
+// CHANNEL: the assertion — the write landed in the constant, or the run halted at a write to the
+// read-only constant store.
+// ARMED: no instrument.
+// WITNESS: `p.x == 9 && ORIGIN.x == 3`, `s == 12`, `n.s == "ab!" && NAMED.s == "ab"`.
+// HOLDS: the same binds of a local struct, which already copied.
+//
+// ── a-writing-parameter-gets-a-copy ──
+//
+// A WRITING PARAMETER GETS A COPY (`@FR-H-ConstRecord`, `@FR-H-WriteLocked-Static`).  `bump(ORIGIN)`
+// answers 8 and `ORIGIN.x` stays 3; a `value struct` constant handed on the same way answers 6
+// and keeps 5; a parameter that only reads answers 7.
+//
+// @falsified-by: tests/falsified/a-struct-constant-is-read-in-place-and-copied-where-it-is-bound.patch — interpret exit 1 -> 0, native exit 1 -> 0, native 2 assertion failures -> 0
+// CHANNEL: the assertion — the callee's write landed in the constant, or the run halted.
+// ARMED: no instrument.
+// WITNESS: `bump(ORIGIN) == 8 && ORIGIN.x == 3`, `vbump(VC) == 6 && VC.x == 5`.
+// HOLDS: a local handed to the same functions.
+//
+// ── a-return-a-field-and-an-append-copy-it ──
+//
+// A RETURN, A FIELD AND AN APPEND COPY IT (`@FR-H-ConstRecord`).  A function returning `ORIGIN`
+// hands back a record whose write (1) leaves the constant; a struct literal's field
+// (`Seg { a: ORIGIN, … }`) and a vector's appended element (`v += [ORIGIN]`) are copies, written
+// 8 and 6 while `ORIGIN.x` stays 3.
+//
+// @falsified-by: tests/falsified/a-struct-constant-is-read-in-place-and-copied-where-it-is-bound.patch — interpret exit 1 -> 0, native exit 1 -> 0, native 2 assertion failures -> 0
+// CHANNEL: the assertion — a write through the returned, stored or appended record reached the
+// constant, or the run halted.
+// ARMED: no instrument.
+// WITNESS: `r.x == 1`, `l.a.x == 8`, `v[0].x == 6`, each with `ORIGIN.x == 3`.
+// HOLDS: the same from a local.
+
+struct Cr2 { x: integer, y: integer }
+struct Seg { a: Cr2, b: integer }
+struct CNamed { s: text, n: integer }
+value struct CVal { x: integer, y: integer }
+
+operator plus(self: Cr2, o: Cr2) -> Cr2 { Cr2 { x: self.x + o.x, y: self.y + o.y } }
+operator times(self: Cr2, k: integer) -> Cr2 { Cr2 { x: self.x * k, y: self.y * k } }
+
+ORIGIN = Cr2 { x: 3, y: 4 };
+NAMED = CNamed { s: "ab", n: 2 };
+VC = CVal { x: 5, y: 6 };
+OX = ORIGIN.x;
+
+fn total(p: Cr2) -> integer { p.x + p.y }
+fn bump(p: Cr2) -> integer { p.x += 5; p.x }
+fn vbump(p: CVal) -> integer { p.x += 1; p.x }
+fn origin() -> Cr2 { ORIGIN }
+
+#test
+fn test_a_read_reads_the_constant() {
+  assert(ORIGIN.x + ORIGIN.y == 7, "field: {ORIGIN.x} {ORIGIN.y}");
+  q = ORIGIN + ORIGIN * 2;
+  assert(q.x == 9 && q.y == 12, "operator: {q.x} {q.y}");
+  assert("{ORIGIN}" == "{{x:3,y:4}}", "render: {ORIGIN}");
+  f = fn() -> integer { ORIGIN.x * 2 };
+  assert(f() == 6, "closure: {f()}");
+  assert(OX == 3 && VC.y == 6, "scalar and value struct: {OX} {VC.y}");
+}
+
+#test
+fn test_a_bind_copies_the_constant() {
+  p = ORIGIN;
+  p.x = 9;
+  assert(p.x == 9 && ORIGIN.x == 3, "bind: {p.x} {ORIGIN.x}");
+  r = Cr2 { x: 0, y: 0 };
+  z = r.x;
+  r = ORIGIN;
+  r.x = 1;
+  assert(r.x == 1 && z == 0 && ORIGIN.x == 3, "rebind: {r.x} {ORIGIN.x}");
+  b = if ORIGIN.y > 1 { ORIGIN } else { Cr2 { x: 0, y: 0 } };
+  b.x = 2;
+  assert(b.x == 2 && ORIGIN.x == 3, "branch: {b.x} {ORIGIN.x}");
+  s = 0;
+  for i in 0..3 {
+    l = ORIGIN;
+    l.x += i;
+    s += l.x;
+  }
+  assert(s == 12 && ORIGIN.x == 3, "loop: {s} {ORIGIN.x}");
+  n = NAMED;
+  n.s += "!";
+  assert(n.s == "ab!" && NAMED.s == "ab", "text: {n.s} {NAMED.s}");
+}
+
+#test
+fn test_a_writing_parameter_gets_a_copy() {
+  assert(bump(ORIGIN) == 8 && ORIGIN.x == 3, "record: {ORIGIN.x}");
+  assert(vbump(VC) == 6 && VC.x == 5, "value struct: {VC.x}");
+  assert(total(ORIGIN) == 7, "reading: {total(ORIGIN)}");
+}
+
+#test
+fn test_a_return_a_field_and_an_append_copy_it() {
+  r = origin();
+  r.x = 1;
+  assert(r.x == 1 && ORIGIN.x == 3, "return: {r.x} {ORIGIN.x}");
+  l = Seg { a: ORIGIN, b: 5 };
+  l.a.x = 8;
+  assert(l.a.x == 8 && ORIGIN.x == 3, "field: {l.a.x} {ORIGIN.x}");
+  v: vector<Cr2> = [];
+  v += [ORIGIN];
+  v[0].x = 6;
+  assert(v[0].x == 6 && ORIGIN.x == 3, "append: {v[0].x} {ORIGIN.x}");
+}

@@ -1,0 +1,105 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A BIND OF A CONSTANT'S ELEMENT IS ITS OWN COPY (`@FR-B-Copy`, `@FR-B-View-Base`).
+// `p = PTS[0]` projects out of a top-level vector constant, a borrowed base, so it binds as any
+// projection does: (B-Copy) is its meaning, and the view (B-View) is kept only where no write
+// through the binding can be seen.  Each function writes through its binding and then reads the
+// constant, which keeps the value it was declared with.  Every value is computed by hand.
+//
+// ── a-written-bind-leaves-the-constant ──
+//
+// A WRITTEN BIND LEAVES THE CONSTANT (`@FR-B-Copy`).  `p = PTS[0]; p.x = 99` writes the copy:
+// `p.x` is 99, `PTS[0].x` stays 1.  The typed spelling `q: Cv2 = PTS[1]` is the same bind.
+//
+// @falsified-by: tests/falsified/a-bind-of-a-constants-element-is-its-own-copy.patch — interpret exit 1 -> 0, native exit 1 -> 0, native 8 assertion failures -> 0
+// CHANNEL: the assertion — the write landed in the constant (`PTS[0].x` read 99), or the run
+// halted at a write to the read-only constant store.
+// ARMED: no instrument.
+// WITNESS: `p.x == 99 && PTS[0].x == 1`, `q.x == 77 && PTS[1].x == 10`.
+// HOLDS: `p = v[0]` off a local vector, which already copied.
+//
+// ── a-bind-through-a-value-branch-leaves-the-constant ──
+//
+// A BIND THROUGH A VALUE BRANCH LEAVES THE CONSTANT (`@FR-B-Copy`).  `p = if c { PTS[0] } else
+// { … }` and `p = PTS[0] ?? …` bind the element as the plain bind does: 99, and `PTS[0].x` 1.
+//
+// @falsified-by: tests/falsified/a-constants-element-is-copied-as-an-element-read.patch — interpret exit 1 -> 0, native exit 1 -> 0, native 8 assertion failures -> 0
+// CHANNEL: the assertion, as above.
+// ARMED: no instrument.
+// WITNESS: `a.x == 99 && n.x == 98 && PTS[0].x == 1`.
+// HOLDS: the plain bind above.
+//
+// ── a-rebind-in-a-loop-copies-each-element ──
+//
+// A REBIND IN A LOOP COPIES EACH ELEMENT (`@FR-B-Copy`).  `for i in 0..2 { p = PTS[i]; p.x +=
+// 100; s += p.x }` sums 101 + 110 = 211, and both elements keep 1 and 10.  A second bind of the
+// same local after a write (`p = PTS[1]; p.x = 6`) copies again: 5, then 6, constants 1 and 10.
+//
+// @falsified-by: tests/falsified/a-bind-of-a-constants-element-is-its-own-copy.patch — interpret exit 1 -> 0, native exit 1 -> 0, native 8 assertion failures -> 0
+// CHANNEL: the assertion — the constant's elements read 101 and 110.
+// ARMED: no instrument.
+// WITNESS: `s == 211`, `a == 5 && p.x == 6`, the elements 1 and 10.
+// HOLDS: the plain bind above.
+//
+// ── a-text-field-written-through-the-copy-leaves-the-constant ──
+//
+// A TEXT FIELD WRITTEN THROUGH THE COPY LEAVES THE CONSTANT (`@FR-B-Copy`).  `n = NT[0]; n.s =
+// "zz"` reads "zz" in `n` and "a" in the constant.
+//
+// @falsified-by: tests/falsified/a-constants-element-is-copied-as-an-element-read.patch — interpret exit 1 -> 0, native exit 1 -> 0, native 8 assertion failures -> 0
+// CHANNEL: the assertion — the constant's field read "zz".
+// ARMED: no instrument.
+// WITNESS: `n.s == "zz" && NT[0].s == "a"`.
+// HOLDS: the plain bind above.
+
+struct Cv2 { x: integer, y: integer }
+struct CNm { s: text, n: integer }
+
+PTS = [Cv2 { x: 1, y: 2 }, Cv2 { x: 10, y: 20 }];
+NT = [CNm { s: "a", n: 1 }];
+
+#test
+fn test_a_written_bind_leaves_the_constant() {
+  p = PTS[0];
+  p.x = 99;
+  assert(p.x == 99 && PTS[0].x == 1, "plain: {p.x} {PTS[0].x}");
+  q: Cv2 = PTS[1];
+  q.x = 77;
+  assert(q.x == 77 && PTS[1].x == 10, "typed: {q.x} {PTS[1].x}");
+}
+
+#test
+fn test_a_bind_through_a_value_branch_leaves_the_constant() {
+  c = len(PTS) > 1;
+  a = if c { PTS[0] } else { Cv2 { x: 5, y: 5 } };
+  a.x = 99;
+  n = PTS[0] ?? Cv2 { x: 0, y: 0 };
+  n.x = 98;
+  assert(a.x == 99 && n.x == 98 && PTS[0].x == 1, "branch: {a.x} {n.x} {PTS[0].x}");
+}
+
+#test
+fn test_a_rebind_in_a_loop_copies_each_element() {
+  s = 0;
+  for i in 0..2 {
+    p = PTS[i];
+    p.x += 100;
+    s += p.x;
+  }
+  assert(s == 211 && PTS[0].x == 1 && PTS[1].x == 10, "loop: {s} {PTS[0].x} {PTS[1].x}");
+  q = PTS[0];
+  q.x = 5;
+  a = q.x;
+  q = PTS[1];
+  q.x = 6;
+  assert(a == 5 && q.x == 6 && PTS[0].x == 1 && PTS[1].x == 10, "rebind: {a} {q.x}");
+}
+
+#test
+fn test_a_text_field_written_through_the_copy_leaves_the_constant() {
+  n = NT[0];
+  n.s = "zz";
+  n.n = 7;
+  assert(n.s == "zz" && n.n == 7 && NT[0].s == "a" && NT[0].n == 1, "text: {n.s} {NT[0].s}");
+}

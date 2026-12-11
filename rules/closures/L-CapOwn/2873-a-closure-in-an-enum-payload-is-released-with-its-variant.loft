@@ -1,0 +1,73 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// @FR-L-CapOwn, @FR-L-FieldCall — a closure in an enum variant's payload is a struct field's
+// closure: built in the variant's record, it adopts what it captured when the variant leaves
+// the frame that built it, and the variant's release releases it.  The enum's drop dispatched
+// only to a variant with a droppable FIELD, so a variant holding a capturing closure was never
+// released and its capture leaked (loft#2873).  The closure is called where it is read,
+// `e.f()`, in a `match` arm too, the field matched as `f: _` (a binding is refused).
+//
+// Hand-computed: the closure answers `len(v)` over `[1, 2, 3]`, 3; three passes add 9; `two`
+// in a plain fn payload field answers 2.
+//
+// @falsified-by: tests/falsified/2873-a-closure-in-an-enum-payload-is-released-with-its-variant.patch — interpret leaked kt=20 main_vector<integer>×8 -> clean, native leaked kt=20 main_vector<integer>×8 -> clean
+// CHANNEL: the store checks: a store not freed at exit.
+// ARMED: the suite's leak gate.
+// WITNESS: every case builds the variant in a callee and releases it in the caller.
+// HOLDS: clean under `LOFT_STRICT_STORES=1` and `LOFT_POISON=1`, on both backends.
+
+enum E { F { f: fn() -> integer }, N }
+// A payload field only plain fns are ever written to: no closure record, so it binds.
+enum Op { G { g: fn() -> integer }, M }
+
+fn mk() -> E {
+  v = [1, 2, 3];
+  F { f: fn() -> integer { len(v) } }
+}
+
+fn two() -> integer {
+  2
+}
+
+fn kept() -> integer {
+  e = mk();
+  e.f()
+}
+
+fn in_an_arm() -> integer {
+  e = mk();
+  match e {
+    F { f: _ } => e.f(),
+    N => 0
+  }
+}
+
+fn rebound_in_a_loop() -> integer {
+  s = 0;
+  e = mk();
+  for _ in 0..3 {
+    s += e.f();
+    e = mk();
+  }
+  s
+}
+
+fn replaced() -> integer {
+  e = mk();
+  e = N;
+  match e {
+    F { f: _ } => 1,
+    N => 0
+  }
+}
+
+fn main() {
+  mk();
+  assert_eq(kept(), 3, "a variant built by a callee, called in place");
+  assert_eq(in_an_arm(), 3, "called in a match arm");
+  assert_eq(rebound_in_a_loop(), 9, "each pass releases the variant it replaces");
+  assert_eq(replaced(), 0, "a variant replaced by a unit variant");
+  p = G { g: two };
+  assert_eq(match p { G { g } => g(), M => 0 }, 2, "a plain fn payload field binds");
+}
