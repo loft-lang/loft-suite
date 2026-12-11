@@ -1,0 +1,140 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// loft#2884, `@FR-L-CapOwn`, `@FR-H-FreeTwice` — A FN FIELD WRITTEN AGAIN RELEASES WHAT THE
+// CLOSURE IT REPLACES OWNED.  A capturing lambda written into a fn field builds its record in
+// the field and replaces the record the field held.  That record is released by its cascade:
+// every capture it OWNS (a local of the frame that built it) is freed once, whichever lambda
+// and whichever frame built it, and a capture it only BORROWS (a parameter of that frame) is
+// left to its owner.  Before, a slot the new lambda writes was not released when the old record
+// came from another call (`set(h, 10); set(h, 3)` leaked the first `w`), and a borrowed
+// parameter's slot was freed — by a write of another lambda, or of the same one — under the
+// caller, which then read a reused store.
+//
+// Expected, hand-computed: `set(h, k)` captures `w = [k, k]` and answers `len(w) * k = 2k`;
+// `mk(k)` answers `3 + k`; `setp(h, e)` answers `len(e)`; `setv(h, v)` answers `v.a`;
+// `setg(h, k)` answers `k`.
+//
+// @catches: LOFT_NO_FIELD_WRITE_RELEASE
+// @falsified-at: 7d213fce5a — interpret exit 1 -> 0, interpret 2 assertion failures -> 0, native exit 1 -> 0, native 4 assertion failures -> 0, native leaked kt=20 main_vector<integer>×1 -> clean
+// CHANNEL: the answered values, and the leak check every suite run arms (a store left behind
+//   fails the cell; a store freed twice is a run-time error), on both backends.
+// HOLDS: every assertion passes on both backends, nothing leaks, nothing is freed twice.
+
+struct H { f: fn() -> integer, n: integer }
+struct O { h: H, tag: integer }
+struct G { id: integer, log: vector<integer> }
+
+operator drop(self: G) { }
+
+fn mk(k: integer) -> H {
+  v = [k, k, k];
+  H { f: fn() -> integer { len(v) + k }, n: k }
+}
+
+fn zero() -> integer { 0 }
+
+fn set(h: &H, k: integer) {
+  w = [k, k];
+  h.f = fn() -> integer { len(w) * k };
+}
+
+fn set_plain(h: H, k: integer) {
+  w = [k, k];
+  h.f = fn() -> integer { len(w) * k };
+}
+
+fn set_nested(r: &O, k: integer) {
+  w = [k, k];
+  r.h.f = fn() -> integer { len(w) * k };
+}
+
+fn setp(h: &H, e: vector<integer>) { h.f = fn() -> integer { len(e) }; }
+
+struct V { a: integer }
+
+fn setv(h: H, q: V) { h.f = fn() -> integer { q.a }; }
+
+struct HG { f: fn() -> integer, n: integer }
+
+fn setg(h: &HG, k: integer) {
+  g = G { id: k, log: [k, k, k] };
+  h.f = fn() -> integer { g.id };
+}
+
+#test
+fn test_twice_through_a_ref_parameter() {
+  h = mk(1);
+  assert(h.f() == 4, "e0 {h.f()}, want 4");
+  set(h, 10);
+  assert(h.f() == 20, "e1 {h.f()}, want 20");
+  set(h, 3);
+  assert(h.f() == 6, "e2 {h.f()}, want 6");
+}
+
+#test
+fn test_twice_through_a_plain_parameter() {
+  h = mk(2);
+  set_plain(h, 10);
+  set_plain(h, 5);
+  assert(h.f() == 10, "p1 {h.f()}, want 10");
+}
+
+#test
+fn test_twice_into_a_nested_host() {
+  o = O { h: mk(2), tag: 9 };
+  set_nested(o, 100);
+  set_nested(o, 7);
+  assert(o.h.f() == 14 && o.tag == 9, "n1 {o.h.f()} {o.tag}, want 14 9");
+}
+
+#test
+fn test_a_borrowed_parameter_is_left_to_its_owner() {
+  e = [1, 2, 3, 4, 5, 6, 7];
+  h = mk(1);
+  setp(h, e);
+  assert(h.f() == 7, "b1 {h.f()}, want 7");
+  set(h, 5);
+  w2 = [8, 8, 8];
+  assert(h.f() == 10, "b2 {h.f()}, want 10");
+  assert(len(e) == 7 && e[6] == 7 && len(w2) == 3, "b3 {len(e)} {len(w2)}, want 7 3");
+}
+
+#test
+fn test_a_borrowed_record_parameter_is_left_to_its_owner() {
+  v1 = V { a: 11 };
+  v2 = V { a: 22 };
+  h = H { f: zero, n: 0 };
+  setv(h, v1);
+  setv(h, v2);
+  x = V { a: 99 };
+  assert(h.f() == 22, "r1 {h.f()}, want 22");
+  assert(v1.a == 11 && x.a == 99, "r2 {v1.a} {x.a}, want 11 99");
+}
+
+#test
+fn test_a_field_only_one_lambda_writes() {
+  h = H { f: zero, n: 0 };
+  set(h, 5);
+  set(h, 6);
+  set(h, 7);
+  assert(h.f() == 14, "o1 {h.f()}, want 14");
+}
+
+#test
+fn test_a_capture_with_a_drop_hook() {
+  h = HG { f: zero, n: 0 };
+  setg(h, 5);
+  setg(h, 6);
+  setg(h, 7);
+  assert(h.f() == 7, "g1 {h.f()}, want 7");
+}
+
+#test
+fn test_the_same_frame_in_a_loop() {
+  h = mk(1);
+  for i in 1..4 {
+    w = [i, i, i, i, i];
+    h.f = fn() -> integer { len(w) * i };
+  }
+  assert(h.f() == 15, "l1 {h.f()}, want 15");
+}
