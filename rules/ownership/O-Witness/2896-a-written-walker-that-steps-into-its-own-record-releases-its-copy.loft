@@ -1,0 +1,138 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @catches: LOFT_NO_SELF_STEP_WITNESS — a written local that steps into its own record is left unwitnessed: the copy its first bind took is released by nobody (one store per walk, both backends).
+//
+// `@FR-O-Witness` — a heap-record local that is WRITTEN and steps into its own record
+// (`cur = l; cur = cur.next; cur.v = 99`) releases the copy it started from through its owner
+// witness (loft#2896).
+//
+// The write makes the copy rule materialise the local (`@FR-B-Copy`): each bind that reads
+// another place copies into a store of its own.  The step `cur = cur.next` is the exception
+// every writer keeps a view, since a copy would be read out of the store the bind replaces.
+// So the local owns after one bind and views a child of that store after the next, which is
+// the mixed ownership only store identity releases.  The first bind that projects another
+// place (`cur = l.next`) still copies: a write through `cur` never reaches `l`.
+//
+// Values by hand, `mk()` is 0 → 10 → 20 and `show` lists the `v`s:
+//   `step_then_write`: `cur` copies `l`, steps to the copy's 10 node, writes 99 → "99 0,10,20,."
+//   `walk_writing` over `mk()`: three nodes each written 1 → "3 0,10,20,."
+//   `walk_writing_a_copy` of `l`: the same over a copy → "3 0,10,20,."
+//   `project_then_step`: `cur` copies `l.next` (10 → 20), writes 1, steps to the 20 node,
+//     writes 99 → "99 0,10,20,."
+//   `step_twice`: `cur.next.next` is the 20 node → "99 0,10,20,."
+//   `step_then_project`: step, write 3, rebind to a copy of `l.next.next`, write 7 →
+//     "7 0,10,20,."
+//   `stepped_parameter`: a parameter bound to a local, then stepped → 99, the caller's list
+//     unchanged.
+//
+// Axes it MOVES: the first bind (a whole local, a call, a projection of another local), one
+// step or two, a step in a loop, a rebind to another place after the step, a parameter.
+// Held FIXED: a record type with one child field of its own kind; no capture.
+
+struct L { v: integer, next: L? }
+
+fn mk() -> L { L { v: 0, next: L { v: 10, next: L { v: 20 } } } }
+
+fn show(l: L?) -> text {
+  if l == null { return "."; }
+  "{l.v},{show(l.next)}"
+}
+
+fn step_then_write() -> text {
+  l = mk();
+  cur = l;
+  cur = cur.next;
+  cur.v = 99;
+  "{cur.v ?? -1} {show(l)}"
+}
+
+fn walk_writing() -> text {
+  l = mk();
+  cur = mk();
+  k = 0;
+  while cur != null {
+    cur.v = 1;
+    k += cur.v;
+    cur = cur.next;
+  }
+  "{k} {show(l)}"
+}
+
+fn walk_writing_a_copy() -> text {
+  l = mk();
+  cur = l;
+  k = 0;
+  while cur != null {
+    cur.v = 1;
+    k += cur.v;
+    cur = cur.next;
+  }
+  "{k} {show(l)}"
+}
+
+fn project_then_step() -> text {
+  l = mk();
+  cur = l.next;
+  cur.v = 1;
+  cur = cur.next;
+  cur.v = 99;
+  "{cur.v ?? -1} {show(l)}"
+}
+
+fn step_twice() -> text {
+  l = mk();
+  cur = l;
+  cur = cur.next.next;
+  cur.v = 99;
+  "{cur.v ?? -1} {show(l)}"
+}
+
+fn step_then_project() -> text {
+  l = mk();
+  cur = l;
+  cur = cur.next;
+  cur.v = 3;
+  cur = l.next.next;
+  cur.v = 7;
+  "{cur.v ?? -1} {show(l)}"
+}
+
+fn stepped(c_in: L?) -> integer {
+  cur = c_in;
+  cur = cur.next;
+  cur.v = 99;
+  cur.v ?? -1
+}
+
+#test
+fn test_a_step_after_a_copy_releases_the_copy() {
+  assert_eq(step_then_write(), "99 0,10,20,.", "the step views the copy, the write stays in it");
+  assert_eq(step_twice(), "99 0,10,20,.", "two levels in one step");
+}
+
+#test
+fn test_a_walk_that_writes_releases_each_store_once() {
+  assert_eq(walk_writing(), "3 0,10,20,.", "a walker over a call's list");
+  assert_eq(walk_writing_a_copy(), "3 0,10,20,.", "a walker over a copy of a local");
+}
+
+#test
+fn test_a_projection_bind_still_copies() {
+  assert_eq(project_then_step(), "99 0,10,20,.", "the first bind copied l.next");
+  assert_eq(step_then_project(), "7 0,10,20,.", "the rebind after the step copied l.next.next");
+}
+
+#test
+fn test_a_parameter_bound_to_a_local_and_stepped() {
+  l = mk();
+  assert_eq(stepped(l), 99, "the step and the write are the callee's");
+  assert_eq(show(l), "0,10,20,.", "the caller's list is unchanged");
+}
+
+// The program the store-lifetime sweep runs as C (`own_sweep.py --native`): the interpreter's
+// test runner releases a test's stores with the test, so only a whole run shows the leak.
+fn main() {
+  l = mk();
+  got = "{step_then_write()} {walk_writing()} {walk_writing_a_copy()} {project_then_step()} {step_twice()} {step_then_project()} {stepped(l)} {show(l)}";
+  assert_eq(got, "99 0,10,20,. 3 0,10,20,. 3 0,10,20,. 99 0,10,20,. 99 0,10,20,. 7 0,10,20,. 99 0,10,20,.", "every walker at once");
+}
