@@ -1,0 +1,163 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// loft#2885, `@FR-L-CapOwn`, `@FR-H-FreeTwice` — A CLOSURE IN A STRUCT HANDED TO A CALL BORROWS
+// THE FRAME'S LOCALS.  A capturing lambda written into a fn field of a struct the frame keeps
+// builds its record in that field.  When the frame passes the struct to a call, the callee may
+// write the field again and release the record it replaces.  That record then ends inside the
+// callee, while the frame still names what it captured, so it does not outlive the capture's
+// owner: it borrows every capture (a vector, a struct, text, a scalar the closure writes) and
+// the frame keeps their release.  Before, the record adopted them and the callee's rewrite
+// freed them, so the frame read a store a later allocation reused.  Each test captures a name
+// of its own: two lambdas of one fn field that capture one name share a slot, which is
+// loft#2886's subject.
+//
+// Expected, hand-computed: `set(h, k)` captures `w = [k, k]` and answers `len(w) * k = 2k`;
+// `keep(h)` writes nothing and answers `h.n + 1`; `set_in(o, k)` writes `o.h.f` as `set` does.
+//
+// @catches: LOFT_NO_HANDED_HOST_BORROW
+// @falsified-at: 7d213fce5a — interpret exit 1 -> 0, interpret 9 failed tests -> 0, native exit 1 -> 0, native 9 failed tests -> 0
+// CHANNEL: the answered values, and the leak check every suite run arms (a store left behind
+//   fails the cell; a store freed twice is a run-time error), on both backends.
+// HOLDS: every assertion passes on both backends, nothing leaks, nothing is freed twice.
+
+struct H { f: fn() -> integer, n: integer }
+struct S { v: integer }
+struct O { h: H, tag: integer }
+
+fn set(h: H, k: integer) {
+  w = [k, k];
+  h.f = fn() -> integer { len(w) * k };
+}
+
+fn set_link(h: &H, k: integer) {
+  w = [k, k];
+  h.f = fn() -> integer { len(w) * k };
+}
+
+fn keep(h: H) -> integer { h.n + 1 }
+
+fn set_in(o: O, k: integer) {
+  w = [k, k];
+  o.h.f = fn() -> integer { len(w) * k };
+}
+
+#test
+fn test_a_vector() {
+  za = [9, 9, 9, 9];
+  h = H { f: fn() -> integer { len(za) }, n: 0 };
+  set(h, 3);
+  x = [1, 2];
+  assert(h.f() == 6, "the new closure: {h.f()}");
+  assert(len(za) == 4 && za[3] == 9, "the captured vector: {len(za)}");
+  assert(len(x) == 2, "a later vector: {len(x)}");
+}
+
+#test
+fn test_b_a_link_parameter() {
+  zb = [9, 9, 9, 9];
+  h = H { f: fn() -> integer { len(zb) }, n: 0 };
+  set_link(h, 3);
+  x = [1, 2];
+  assert(h.f() == 6 && len(zb) == 4 && len(x) == 2, "through &H: {h.f()} {len(zb)} {len(x)}");
+}
+
+#test
+fn test_c_a_struct() {
+  zc = S { v: 4 };
+  h = H { f: fn() -> integer { zc.v }, n: 0 };
+  set(h, 3);
+  x = S { v: 2 };
+  assert(h.f() == 6 && zc.v == 4 && x.v == 2, "a struct: {h.f()} {zc.v} {x.v}");
+}
+
+#test
+fn test_d_text() {
+  zd = "abcd";
+  h = H { f: fn() -> integer { len(zd) }, n: 0 };
+  set(h, 3);
+  x = "xy";
+  assert(h.f() == 6 && zd == "abcd" && x == "xy", "text: {h.f()} {zd} {x}");
+}
+
+#test
+fn test_e_a_scalar_the_closure_writes() {
+  c = 1;
+  h = H { f: fn() -> integer { c += 1; c }, n: 0 };
+  t = h.f();
+  set(h, 3);
+  x = [1, 2];
+  assert(t == 2 && c == 2, "the written scalar: {t} {c}");
+  assert(h.f() == 6 && len(x) == 2, "after: {h.f()} {len(x)}");
+}
+
+#test
+fn test_f_text_the_closure_writes() {
+  t = "abcd";
+  h = H { f: fn() -> integer { t += "e"; len(t) }, n: 0 };
+  a = h.f();
+  set(h, 3);
+  x = "xy";
+  assert(a == 5 && t == "abcde" && x == "xy", "the written text: {a} {t} {x}");
+}
+
+#test
+fn test_g_a_lambda_written_after_the_literal() {
+  zg = [9, 9, 9, 9];
+  h = H { f: fn() -> integer { 0 }, n: 0 };
+  h.f = fn() -> integer { len(zg) };
+  set(h, 3);
+  x = [1, 2];
+  assert(h.f() == 6 && len(zg) == 4 && len(x) == 2, "written after: {h.f()} {len(zg)} {len(x)}");
+}
+
+#test
+fn test_h_rewritten_twice() {
+  zh = [9, 9, 9, 9];
+  h = H { f: fn() -> integer { len(zh) }, n: 0 };
+  set(h, 3);
+  set(h, 5);
+  x = [1, 2];
+  assert(h.f() == 10 && len(zh) == 4 && len(x) == 2, "twice: {h.f()} {len(zh)} {len(x)}");
+}
+
+#test
+fn test_i_a_call_that_does_not_write() {
+  zi = [9, 9, 9, 9];
+  h = H { f: fn() -> integer { len(zi) }, n: 0 };
+  k = keep(h);
+  x = [1, 2];
+  assert(h.f() == 4 && len(zi) == 4 && len(x) == 2 && k == 1, "unwritten: {h.f()} {len(zi)} {k}");
+}
+
+#test
+fn test_j_a_call_on_one_branch() {
+  zj = [9, 9, 9, 9];
+  h = H { f: fn() -> integer { len(zj) }, n: 0 };
+  if len(zj) > 2 {
+    set(h, 3);
+  }
+  x = [1, 2];
+  assert(h.f() == 6 && len(zj) == 4 && len(x) == 2, "a branch: {h.f()} {len(zj)}");
+}
+
+#test
+fn test_k_in_a_loop() {
+  s = 0;
+  for i in 1..4 {
+    zk = [i, i, i];
+    h = H { f: fn() -> integer { len(zk) + i }, n: 0 };
+    set(h, i);
+    x = [1, 2];
+    s += h.f() * 100 + len(zk) * 10 + len(x);
+  }
+  assert(s == 1296, "a loop: {s}");
+}
+
+#test
+fn test_l_a_struct_nested_in_another() {
+  zl = [9, 9, 9, 9];
+  o = O { h: H { f: fn() -> integer { len(zl) }, n: 0 }, tag: 1 };
+  set_in(o, 3);
+  x = [1, 2];
+  assert(o.h.f() == 6 && len(zl) == 4 && len(x) == 2, "nested: {o.h.f()} {len(zl)} {len(x)}");
+}
