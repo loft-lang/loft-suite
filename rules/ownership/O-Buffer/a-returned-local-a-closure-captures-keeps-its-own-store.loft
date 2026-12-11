@@ -1,0 +1,90 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @catches: LOFT_NO_CAPTURED_RETURN_COPY — the store the frame minted for the renamed buffer is displaced by a rebind after the capture and never freed
+//
+// `@FR-O-Buffer` crossed with `@FR-L-CapHeap`: a returned record local that a closure captures
+// keeps its own store and is copied into the caller's buffer.  The rename onto the buffer
+// rests on every bind building into it in place, and a bind after the capture is built apart
+// (the closure keeps the store it shares).  Rebound once and twice after the capture, returned
+// by a `return` statement and by the tail, rebound per pass of a loop, returned as nullable,
+// written through the closure, and not rebound at all: the closure reads the store it captured,
+// the caller receives the last value, and no store is left behind.
+//
+// CHANNEL: the VALUES (hand-computed) and the store-lifetime gate (use after free, leak).
+// HOLDS: every cell, on every backend.
+// Axes this file MOVES:  the number of rebinds after the capture (0, 1, 2, per pass); the exit
+//                        (tail, `return`, a nullable join); who writes (the body, the closure).
+// Axes it HOLDS FIXED:   the record carries a vector; the rebinds are literals; one closure.
+//
+// @ARMED: LOFT_STRICT_STORES=1
+// @falsified-by: tests/falsified/a-returned-local-a-closure-captures-keeps-its-own-store.patch — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 2 assertion failures -> 0, native leaked kt=102 S×3 -> clean (LOFT_STRICT_STORES=1)
+
+struct S { n: integer, v: vector<integer> }
+
+fn rebound_twice() -> S {
+  a = S { n: 7, v: [] };
+  f = fn() -> integer { a.n };
+  t = f();
+  a = S { n: 49, v: [1] };
+  a = S { n: t * 100 + 50, v: [1, 2] };
+  a
+}
+fn returned_early(c: boolean) -> S {
+  a = S { n: 7, v: [] };
+  f = fn() -> integer { a.n };
+  t = f();
+  if c {
+    a = S { n: t * 100 + 50, v: [3] };
+    return a;
+  }
+  a.n = t + 1;
+  a
+}
+fn per_pass(k: integer) -> S {
+  a = S { n: 9, v: [] };
+  t = 0;
+  for i in 0..k { a = S { n: i + 1, v: [] }; f = fn() -> integer { a.n }; a = S { n: 50 + i, v: [i] }; t = t * 10 + f(); }
+  a.n = a.n * 1000 + t;
+  a
+}
+fn maybe(c: boolean) -> S? {
+  a = S { n: 7, v: [] };
+  f = fn() -> integer { a.n };
+  t = f();
+  a = S { n: t + 50, v: [4, 5, 6] };
+  if c { a } else { null }
+}
+fn written_by_the_closure() -> S {
+  a = S { n: 7, v: [8] };
+  f = fn() { a.n = 5; };
+  f();
+  a
+}
+
+#test
+fn test_rebound_after_the_capture() {
+  r = rebound_twice();
+  assert(r.n == 750 && len(r.v) == 2 && r.v[1] == 2, "rebound twice: {r.n} {len(r.v)}");
+  e = returned_early(true);
+  assert(e.n == 750 && len(e.v) == 1 && e.v[0] == 3, "returned early: {e.n} {len(e.v)}");
+  l = returned_early(false);
+  assert(l.n == 8 && len(l.v) == 0, "returned at the tail: {l.n} {len(l.v)}");
+}
+
+#test
+fn test_rebound_per_pass() {
+  p = per_pass(3);
+  assert(p.n == 52123 && len(p.v) == 1 && p.v[0] == 2, "per pass: {p.n} {len(p.v)}");
+  t = 0;
+  for _ in 0..40 { t += rebound_twice().n; }
+  assert(t == 30000, "called 40 times: {t}");
+}
+
+#test
+fn test_nullable_and_written_through_the_closure() {
+  m = maybe(true);
+  assert(m!.n == 57 && len(m!.v) == 3, "nullable: {m!.n}");
+  assert(maybe(false) == null, "the null arm");
+  w = written_by_the_closure();
+  assert(w.n == 5 && len(w.v) == 1 && w.v[0] == 8, "written through the closure: {w.n} {len(w.v)}");
+}
