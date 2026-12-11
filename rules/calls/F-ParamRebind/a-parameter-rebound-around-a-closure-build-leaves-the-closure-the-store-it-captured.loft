@@ -1,0 +1,76 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @catches: LOFT_NO_CAPTURED_PARAM_HANDOVER — the parameter's next rebind frees the store the closure record still reads
+//
+// `@FR-F-ParamRebind` crossed with `@FR-L-CapHeap`: a whole rebind of a heap parameter is the
+// callee's own (a fresh store), and a closure that captures the parameter shares what the
+// parameter names AT THE BUILD.  So a parameter rebound before a closure is built and again
+// after it leaves the closure reading the store of the first rebind — called in the frame,
+// called after the frame returned it, per pass of a loop, kept from an earlier pass, for a
+// record and a vector — while a write through the parameter before any rebind still reaches
+// the caller (`@FR-F-ParamHeap`) and the caller's own value never changes.
+//
+// CHANNEL: the VALUES (hand-computed) and the store-lifetime gate (use after free, leak).
+// HOLDS: every cell, on every backend.
+// Axes this file MOVES:  the parameter's type (a record, a vector); where the closure is called
+//                        (in the frame, returned, per pass, kept from pass 0); a write through the
+//                        parameter before the first rebind; a vector grown in place before it.
+// Axes it HOLDS FIXED:   the rebinds are literals; one closure per build site.
+//
+// @ARMED: LOFT_STRICT_STORES=1
+// @falsified-by: tests/falsified/a-parameter-rebound-around-a-closure-build-leaves-the-closure-the-store-it-captured.patch — interpret exit 1 -> 0, native exit 1 -> 0, native 4 assertion failures -> 0 (LOFT_STRICT_STORES=1)
+
+struct S { n: integer, v: vector<integer> }
+
+fn called_here(a: S) -> integer { a = S { n: 7, v: [] }; f = fn() -> integer { a.n }; a = S { n: 50, v: [1] }; f() * 100 + a.n }
+fn handed_out(a: S) -> fn() -> integer { a = S { n: 7, v: [] }; f = fn() -> integer { a.n }; a = S { n: 50, v: [] }; f }
+fn per_pass(a: S, k: integer) -> integer {
+  t = 0;
+  for i in 0..k { a = S { n: i + 1, v: [] }; f = fn() -> integer { a.n }; a = S { n: 50, v: [] }; t = t * 10 + f(); }
+  t * 100 + a.n
+}
+fn kept_from_the_first_pass(a: S) -> integer {
+  g = fn() -> integer { -1 };
+  t = 0;
+  for i in 0..3 { a = S { n: i + 1, v: [] }; f = fn() -> integer { a.n }; if i == 0 { g = f; } a = S { n: 50, v: [] }; t = t * 10 + f(); }
+  g() * 1000 + t
+}
+fn written_first(p: S) -> integer { p.n = 5; f = fn() -> integer { p.n }; p = S { n: 9, v: [] }; f() * 10 + p.n }
+fn a_vector(v: vector<integer>) -> integer { v = [7]; f = fn() -> integer { v[0] }; v = [50, 1]; f() * 100 + len(v) }
+fn a_vector_out(v: vector<integer>) -> fn() -> integer { v = [7, 7]; f = fn() -> integer { len(v) * 10 + v[0] }; v = [50]; f }
+fn a_vector_grown_first(v: vector<integer>) -> integer { v += [4]; f = fn() -> integer { len(v) }; v = [1]; f() * 10 + len(v) }
+fn a_vector_per_pass(v: vector<integer>) -> integer {
+  g = fn() -> integer { -1 };
+  t = 0;
+  for i in 0..3 { v = [i + 1]; f = fn() -> integer { v[0] }; if i == 0 { g = f; } v = [50]; t = t * 10 + f(); }
+  g() * 1000 + t
+}
+
+#test
+fn test_a_record_parameter_rebound_around_the_build() {
+  s = S { n: 3, v: [2] };
+  assert(called_here(s) == 750, "called here: {called_here(s)}");
+  g = handed_out(s);
+  h = handed_out(s);
+  assert(g() == 7 && h() == 7 && s.n == 3 && len(s.v) == 1, "handed out: {g()} {h()} {s.n}");
+  assert(per_pass(s, 3) == 12350, "per pass: {per_pass(s, 3)}");
+  assert(kept_from_the_first_pass(s) == 1123, "kept from the first pass: {kept_from_the_first_pass(s)}");
+  assert(s.n == 3, "the caller's record: {s.n}");
+}
+
+#test
+fn test_a_write_before_the_rebind_reaches_the_caller() {
+  s = S { n: 3, v: [] };
+  assert(written_first(s) == 59 && s.n == 5, "written first: {s.n}");
+}
+
+#test
+fn test_a_vector_parameter_rebound_around_the_build() {
+  v = [3];
+  assert(a_vector(v) == 702 && len(v) == 1 && v[0] == 3, "a vector: {len(v)}");
+  g = a_vector_out(v);
+  assert(g() == 27 && len(v) == 1, "handed out: {g()}");
+  w = [1, 2];
+  assert(a_vector_grown_first(w) == 31 && len(w) == 3, "grown first: {len(w)}");
+  assert(a_vector_per_pass(v) == 1123 && v[0] == 3, "per pass: {a_vector_per_pass(v)}");
+}
