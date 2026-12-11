@@ -1,0 +1,107 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-R-Rebind`, `@FR-O-Buffer` — A COMPOSITION WHOSE OUTER CALLEE ANSWERS ITS PARAMETER KEEPS
+// THE CALLER'S BUFFER.
+// `fn via_on(src: text) -> R { on(mk("dflt"), src) }`, where `on` updates its parameter and
+// answers it: the composition clause would hand `mk` the buffer `via_on` was given, so the
+// inner result IS the caller's store.  But `on` answers a view of its parameter, which the
+// caller copies into a store of its own, so the inner result's free would release the caller's
+// buffer while the caller still holds it — and a caller in a loop offers that buffer again on
+// its next pass.  So the composition declines and the inner call keeps its own record: every
+// answer is the copy's, in a loop, with an early `return` of the parameter, two levels deep,
+// and at a rebind of the caller's own local.
+//
+// Axes this file MOVES:  the outer callee's exits (the tail, an early `return` of the
+//   parameter); the depth (one composition, two); the call (in a loop, at a rebind, once).
+// Axes it HOLDS FIXED:   one by-value parameter of the returned type; a struct of an integer and
+//   a text.
+// Cross-backend; `main` runs every cell so the leak gate reads the file.
+//
+// @falsified-at: pending
+// @catches: LOFT_NO_COMPOSE_VIEW_DECLINE — the switch admits the composition again, so the inner result, filled in the caller's buffer, is freed against the caller's copy of the answer and the caller's next pass reads a freed store.
+// CHANNEL: the asserts, the leak gate, and LOFT_STRICT_STORES=1 (a use after free).
+// ARMED: no instrument.
+// WITNESS: each message prints the record it read.
+// HOLDS: `a-composition-of-updates-builds-the-inner-one-in-the-outer-buffer` beside it.
+
+struct R { n: integer, msg: text }
+
+fn mk(d: text) -> R {
+  R { n: 0, msg: d }
+}
+
+fn sh(r: R) -> text {
+  "{r.n}/{r.msg}"
+}
+
+fn bump(r: R) -> R {
+  r.n += 1;
+  r
+}
+
+fn on(r: R, src: text) -> R {
+  for w in src.split(' ') {
+    if w == "bad" {
+      r.msg = "bad word";
+      return r;
+    }
+    r.n += len(w);
+  }
+  r
+}
+
+fn via_bump() -> R {
+  bump(mk("b"))
+}
+
+fn via_on(src: text, d: text = "dflt") -> R {
+  on(mk(d), src)
+}
+
+fn twice() -> R {
+  bump(bump(mk("t")))
+}
+
+#test
+fn test_a_composition_alone_in_a_loop() {
+  // Each pass offers `via_bump` the buffer the pass before handed back.
+  for _ in 0..3 {
+    x = via_bump();
+    assert_eq(sh(x), "1/b", "via_bump");
+  }
+}
+
+#test
+fn test_two_compositions_in_a_loop() {
+  for _ in 0..3 {
+    y = via_on("ab c");
+    assert_eq(sh(y), "3/dflt", "via_on");
+    z = via_on("a bad", "q");
+    assert_eq(sh(z), "1/bad word", "via_on with an early return");
+  }
+}
+
+#test
+fn test_a_composition_two_deep() {
+  for _ in 0..2 {
+    t = twice();
+    assert_eq(sh(t), "2/t", "twice");
+  }
+}
+
+#test
+fn test_a_rebind_of_the_callers_local() {
+  a = mk("r");
+  for _ in 0..3 {
+    a = bump(a);
+  }
+  assert_eq(sh(a), "3/r", "a rebind three times");
+}
+
+fn main() {
+  test_a_composition_alone_in_a_loop();
+  test_two_compositions_in_a_loop();
+  test_a_composition_two_deep();
+  test_a_rebind_of_the_callers_local();
+}
