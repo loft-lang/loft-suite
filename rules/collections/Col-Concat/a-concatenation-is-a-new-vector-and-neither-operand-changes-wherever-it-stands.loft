@@ -6,7 +6,8 @@
 // and neither operand changes, however the operands relate to where the result goes: assigned
 // back into an operand it reads (loft#2387), its first operand a view of another vector
 // (loft#2399), a slice of its own destination (whose scratch store is freed), or a local at the
-// end of the function that answers it.  Five sections, each with its cells and receipt.
+// end of the function that answers it, or itself before an append to it.  Six sections, each
+// with its cells and receipt.
 //
 // ── a-concat-is-a-value-in-every-expression-position ──
 //
@@ -139,6 +140,27 @@
 //   2026.11.20261108, and the same wrong answers came from the interpreter and the C backend
 //   at 5e0fc7aa5.  With the cure all eight pass on the interpreter, the C backend and rustc.
 //   HOLDS: the four controls pass on both trees.
+
+// ── a-concat-into-itself-then-an-append-keeps-every-element ──
+//
+// The rule this cell guards: `@FR-Col-Concat`.
+//
+// `v = v + [x]` grows `v` where it stands, so a later `v += [y]` appends to what `v` holds:
+// `v = ["a"]; v = v + ["b"]; v += ["c"]` is `["a","b","c"]`.  The concatenation typed `v` as
+// depending on `v` itself, and the append read that as "no backing yet": it minted a fresh
+// empty store, and every element before `[y]` was gone (`["c"]`), on both backends, no
+// diagnostic (loft#2895).
+//
+// Axes this file MOVES:  the element (an integer, a text, a record); the self-concatenation's
+//                        count (once, twice, once per loop turn); the first binding (a literal,
+//                        a plain parameter).
+// Axes it HOLDS FIXED:   the destination is a local; the append's operand is a literal.
+// The control was already right: an append of a variable (`v += w`).
+//
+// @catches: LOFT_NO_SELF_SLICE_DEPS — the concatenation types `v` with the operand's deps again
+// @falsified-at: pending
+//   CHANNEL: the VALUES (hand-computed).
+//   HOLDS: every cell, on every backend.
 
 struct V { s: text, n: integer }
 struct H { k: integer, v: vector<integer>, vs: vector<V> }
@@ -282,7 +304,9 @@ fn tail_of(v: vector<integer>) -> vector<integer> {
   [v[-1] ?? 0, 7]
 }
 
-fn rewrite(l: vector<N>) -> vector<N> {
+// A parameter is not assigned (`@FR-F-ParamNoAssign`): the local bound to it is the destination.
+fn rewrite(l_in: vector<N>) -> vector<N> {
+  l = l_in;
   l = l[..-1] + [wrap(l[-1])];
   l
 }
@@ -617,4 +641,37 @@ fn test_s5_the_controls() {
   assert("{in_an_arm(true)}" == "[1,2,3,4]" && "{in_an_arm(false)}" == "[3,4,1,2]", "an arm: {in_an_arm(true)} {in_an_arm(false)}");
   assert("{parameter_first([1, 2])}" == "[1,2,3,4]", "a parameter first: {parameter_first([1, 2])}");
   assert("{literal_first()}" == "[1,2,3,4]", "a literal first: {literal_first()}");
+}
+
+fn self_grown_texts() -> vector<text> { v = ["a"]; v = v + ["b"]; v += ["c"]; v }
+
+fn self_grown_records() -> vector<V> {
+  v = [V { s: "a", n: 1 }];
+  v = v + [V { s: "b", n: 2 }];
+  v += [V { s: "c", n: 3 }];
+  v
+}
+
+fn self_grown_twice() -> vector<integer> { v = [1]; v = v + [7]; v = v + [8]; v += [9]; v }
+
+fn self_grown_per_turn() -> vector<integer> {
+  v = [1];
+  for i in 0..3 { v = v + [i]; v += [10 + i]; }
+  v
+}
+
+fn self_grown_from(a: vector<integer>) -> vector<integer> { v = a; v = v + [7]; v += [8]; v }
+
+fn self_grown_by_a_variable() -> vector<integer> { w = [9]; v = [1]; v = v + [7]; v += w; v }
+
+#test
+fn test_s6_a_concat_into_itself_then_an_append() {
+  assert("{self_grown_texts()}" == "[\"a\",\"b\",\"c\"]", "texts: {self_grown_texts()}");
+  r = self_grown_records();
+  assert(len(r) == 3 && r[0].s == "a" && r[1].n == 2 && r[2].s == "c", "records: {len(r)}");
+  assert("{self_grown_twice()}" == "[1,7,8,9]", "twice: {self_grown_twice()}");
+  assert("{self_grown_per_turn()}" == "[1,0,10,1,11,2,12]", "per turn: {self_grown_per_turn()}");
+  a = [4];
+  assert("{self_grown_from(a)}" == "[4,7,8]" && "{a}" == "[4]", "from a parameter: {self_grown_from(a)} {a}");
+  assert("{self_grown_by_a_variable()}" == "[1,7,9]", "the control: {self_grown_by_a_variable()}");
 }
