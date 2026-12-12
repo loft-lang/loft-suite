@@ -1,0 +1,82 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-B-Ref-Uniform`, `@FR-Slice-Value` — A SLICE WRITTEN THROUGH A `&vector` PARAMETER IS
+// THE FRESH VECTOR IT BINDS.  `v = v[1..3]` through `v: &vector<T>` replaces the caller's
+// vector with the slice, as the same statement does to a local.  It is the cure the refusal of
+// an assigned parameter prints (`@FR-F-ParamNoAssign`), and it was refused as a type change
+// to `iterator<T>`: the bare slice reached the write-back still a cursor.
+//
+// Rows, each with its answer by hand, the caller starting from [1, 2, 3, 4, 5]:
+//   self      v = v[1..3]                     → [2, 3]
+//   other     v = b[1..3], b = [7, 8, 9, 10]  → [8, 9]
+//   grow      v = v[1..3]; v += [9]           → [2, 3, 9]; the callee answers 14·100 + 3 = 1403
+//   records   v = v[1..3] over P { n }        → n 2 and 3 (the temporary route, not in place)
+//   negative  v = v[-2..]                     → [4, 5]
+//   empty     v = v[3..1]                     → [] (length 0)
+//   texts     v = v[0..1] over ["a","b","c"]  → ["a"]
+//   control   r = &a; r = r[1..3]             → [2, 3] (a local link)
+//   loop      20 rounds of `grow` on fresh vectors, round r with v[1] = 2 + r: each answers
+//             (14 + r)·100 + 3, so 20·1403 + 100·(0 + … + 19) = 28060 + 19000 = 47060, and
+//             nothing is left behind.
+//
+// CHANNEL: the run's assertions and the leak check.
+// ARMED: every run.
+// WITNESS: with `&vector` destinations kept off the slice route, the file does not compile:
+//   "Variable 'v' cannot change type from &vector<integer> to iterator<integer>".
+// HOLDS: every row's values on both backends.
+//
+// @falsified-by: tests/falsified/a-slice-written-through-a-ref-vector-parameter-is-the-fresh-vector-it-binds.patch — interpret exit 1 -> 0, native exit 1 -> 0
+
+struct P { n: integer }
+
+fn self_slice(v: &vector<integer>) { v = v[1..3]; }
+fn other_slice(v: &vector<integer>, b: vector<integer>) { v = b[1..3]; }
+fn grow(v: &vector<integer>) -> integer {
+  v = v[1..3];
+  v += [9];
+  t = 0;
+  for x in v { t += x; }
+  t * 100 + len(v)
+}
+fn record_slice(v: &vector<P>) { v = v[1..3]; }
+fn negative_slice(v: &vector<integer>) { v = v[-2..]; }
+fn empty_slice(v: &vector<integer>) { v = v[3..1]; }
+fn text_slice(v: &vector<text>) { v = v[0..1]; }
+
+fn five() -> vector<integer> { [1, 2, 3, 4, 5] }
+
+fn main() {
+  a = five();
+  self_slice(a);
+  assert(len(a) == 2 && a[0] == 2 && a[1] == 3, "self: {a}");
+  a = five();
+  other_slice(a, [7, 8, 9, 10]);
+  assert(len(a) == 2 && a[0] == 8 && a[1] == 9, "other: {a}");
+  a = five();
+  g = grow(a);
+  assert(g == 1403 && len(a) == 3 && a[2] == 9, "grow: {g} {a}");
+  ps = [P { n: 1 }, P { n: 2 }, P { n: 3 }, P { n: 4 }];
+  record_slice(ps);
+  assert(len(ps) == 2 && ps[0].n == 2 && ps[1].n == 3, "records: {len(ps)}");
+  a = five();
+  negative_slice(a);
+  assert(len(a) == 2 && a[0] == 4 && a[1] == 5, "negative: {a}");
+  a = five();
+  empty_slice(a);
+  assert(len(a) == 0, "empty: {a}");
+  ts = ["a", "b", "c"];
+  text_slice(ts);
+  assert(len(ts) == 1 && ts[0] == "a", "texts: {len(ts)}");
+  c = five();
+  r = &c;
+  r = r[1..3];
+  assert(len(c) == 2 && c[0] == 2 && c[1] == 3, "control: {c}");
+  total = 0;
+  for round in 0..20 {
+    w = five();
+    w[1] = 2 + round;
+    total += grow(w);
+  }
+  assert(total == 47060, "loop: {total}");
+}
