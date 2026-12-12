@@ -1,0 +1,78 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-H-Drop`, `@FR-F-Unread` — A FRESH VALUE DROPPED WITH `_ =` DIES AT THE END OF ITS
+// STATEMENT, AS THE BARE DROP DOES (@C201).
+//
+// `_ = make(1)` is the discard written out: the warning `dropped-result` names it as the cure
+// for `make(1);`, so it must release where `make(1);` does, before anything after the
+// statement runs, and not at the end of the function that would otherwise home the `_` slot.
+// The cells of `2861-a-discarded-value-runs-its-hook-at-the-end-of-its-statement`, each drop
+// spelled `_ = `: a call, a method, a record holding a reference, a vector, a nullable both
+// ways, a loop body and a lambda; and the boundary that must not move, `_ = x` of a value a
+// local still holds, which is no death.  Every trace is worked out by hand and equals the bare
+// drop's.
+//
+// @falsified-by: tests/falsified/a-value-dropped-with-underscore-dies-at-its-statement.patch — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 1 assertion failures -> 0
+// CHANNEL: the assertion channel — the drop hook writes a trace file the cell reads back.
+// ARMED: every run.
+// WITNESS: with `LOFT_NO_DISCARD_SCOPE=1` the `_` slot lives to the function's end and the
+//   first cell reads `call: m1,x,d1, want m1,d1,x` on both backends.
+// HOLDS: `2861-a-discarded-value-runs-its-hook-at-the-end-of-its-statement` beside it.
+
+fn trace_path() -> text { return "loft_underscore_discard_trace.tmp"; }
+
+fn note(s: text) {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  if cur != "" { cur += ","; }
+  cur += s;
+  bytes: vector<u8> = [];
+  for c in cur { bytes += [c as u8 ?? 0]; }
+  if !write_bytes(trace_path(), bytes) { println("trace write failed"); }
+}
+
+fn drain() -> text {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  empty: vector<u8> = [];
+  if !write_bytes(trace_path(), empty) { println("trace clear failed"); }
+  return cur;
+}
+
+fn ok(nm: text, got: text, want: text) { assert(got == want, "{nm}: {got}, want {want}"); }
+
+struct H { id: integer }
+operator drop(self: H) { note("d{self.id}"); }
+fn mk(id: integer) -> H { note("m{id}"); return H { id: id }; }
+fn maybe(id: integer) -> H? { if id > 0 { return mk(id); } return null; }
+fn mkv(id: integer) -> vector<H> { return [mk(id), mk(id + 1)]; }
+
+struct K { base: integer }
+fn made(self: K, n: integer) -> H { return mk(n + self.base); }
+struct R { k: reference<K>, id: integer }
+operator drop(self: R) { note("r{self.id}"); }
+fn linked(self: K, n: integer) -> R { return R { k: self, id: n }; }
+
+fn c_call() { _ = mk(1); note("x"); }
+fn c_method() { k = K { base: 10 }; _ = k.made(2); note("x"); }
+fn c_linked() { k = K { base: 0 }; _ = k.linked(4); note("x"); }
+fn c_vector() { _ = mkv(5); note("x"); }
+fn c_maybe() { _ = maybe(7); note("x"); _ = maybe(0); note("y"); }
+fn c_loop() { for i in 0..2 { _ = mk(20 + i); note("L"); } }
+fn c_lambda() { f = fn(k: integer) { _ = mk(k); note("F"); }; f(40); }
+fn c_held() { x = mk(60); _ = x; note("x"); }
+
+fn main() {
+  _ = drain();
+  c_call(); ok("call", drain(), "m1,d1,x");
+  c_method(); ok("method", drain(), "m12,d12,x");
+  c_linked(); ok("linked", drain(), "r4,x");
+  c_vector(); ok("vector", drain(), "m5,m6,d5,d6,x");
+  c_maybe(); ok("maybe", drain(), "m7,d7,x,y");
+  c_loop(); ok("loop", drain(), "m20,d20,L,m21,d21,L");
+  c_lambda(); ok("lambda", drain(), "m40,d40,F");
+  c_held(); ok("held", drain(), "m60,x,d60");
+  _ = delete(trace_path());
+  println("ok");
+}
