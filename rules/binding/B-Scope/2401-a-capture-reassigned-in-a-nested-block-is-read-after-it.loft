@@ -2,31 +2,34 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //
 // loft#2401 — a pattern's capture is bound by the pattern for its whole arm (`@FR-M-Variant`,
-// `@FR-B-Scope`), so a reassignment inside a block nested in the arm is a write to the capture,
-// and the read after that block reads what it wrote.  The capture was never recorded as bound,
-// so the first such write was recorded as a binding of the inner block and the read after it
-// was refused as `local-out-of-scope`, on both backends.
+// `@FR-B-Scope`), and so is a local the arm binds from it: a reassignment of that local inside a
+// block nested in the arm is a write to it, and the read after that block reads what it wrote.
+// A capture itself is not assigned (`@FR-P-CapNoAssign`); a compound write to it in a nested
+// block is the same case on the capture.  The capture was never recorded as bound, so the first
+// write in a nested block was recorded as a binding of the inner block and the read after it was
+// refused as `local-out-of-scope`, on both backends.
 //
 // Cells, each asserting the value on both paths (written, and not written):
-// - a variant field (`A { n }`), a vector-pattern element (`[a, ..]`), an `is` capture
-//   (`x is A { n }`) and a plain-struct pattern (`P { n }`), reassigned in an `if` block;
+// - a local bound from a variant field (`A { n }`), a vector-pattern element (`[a, ..]`), an
+//   `is` capture (`x is A { n }`) and a plain-struct pattern (`P { n }`), reassigned in an `if`
+//   block;
 // - a vector-pattern element compound-assigned inside a `for` in the arm;
 // - an outer local of the capture's spelling, which names the outer local again after the
 //   match (`n = 5` before it reads 5 after it, whatever the arm wrote).
 //
-// @falsified-at: 52fe0ca44 — interpret exit 1 -> 0, native exit 1 -> 0
-//   CHANNEL: the exit — the control refuses the file at compile time (`local-out-of-scope`).
+// @falsified-at: none — the receipt (52fe0ca44) measured the capture reassigned in the nested
+//   block, which `@FR-P-CapNoAssign` refuses; the compound cell still guards the capture.
 // HOLDS: leak and panic are clean on both backends.
 
 enum N { A { n: integer }, B }
 struct P { n: integer }
 
-fn variant(x: N, k: integer) -> integer { match x { A { n } => { if k > 0 { n = 41; } n }, B => 0 } }
-fn element(v: vector<integer>, k: integer) -> integer { match v { [a, ..] => { if k > 0 { a = 42; } a }, _ => 0 } }
-fn is_capture(x: N, k: integer) -> integer { if x is A { n } { if k > 0 { n = 43; } return n; } 0 }
-fn plain(x: P, k: integer) -> integer { match x { P { n } => { if k > 0 { n = 44; } n } } }
+fn variant(x: N, k: integer) -> integer { match x { A { n: n_in } => { n = n_in; if k > 0 { n = 41; } n }, B => 0 } }
+fn element(v: vector<integer>, k: integer) -> integer { match v { [a_in, ..] => { a = a_in; if k > 0 { a = 42; } a }, _ => 0 } }
+fn is_capture(x: N, k: integer) -> integer { if x is A { n } { m = n; if k > 0 { m = 43; } return m; } 0 }
+fn plain(x: P, k: integer) -> integer { match x { P { n: n_in } => { n = n_in; if k > 0 { n = 44; } n } } }
 fn in_loop(v: vector<integer>) -> integer { match v { [a, ..] => { for i in 0..3 { if i == 1 { a += 10; } } a }, _ => 0 } }
-fn outer(x: N, k: integer) -> integer { n = 5; r = match x { A { n } => { if k > 0 { n = 41; } n }, B => 0 }; r * 100 + n }
+fn outer(x: N, k: integer) -> integer { n = 5; r = match x { A { n } => { m = n; if k > 0 { m = 41; } m }, B => 0 }; r * 100 + n }
 
 fn main() {
   assert(variant(A { n: 7 }, 1) == 41 && variant(A { n: 7 }, 0) == 7, "variant: {variant(A { n: 7 }, 1)} {variant(A { n: 7 }, 0)}");
