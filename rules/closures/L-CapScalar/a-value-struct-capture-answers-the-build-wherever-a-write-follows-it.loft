@@ -1,0 +1,174 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-L-CapScalar`, `@FR-L-CapOwn` — A VALUE-STRUCT CAPTURE ANSWERS THE BUILD WHEREVER A WRITE
+// FOLLOWS IT (@C198).
+// A closure that reads a value struct answers the value the variable had when the closure was
+// built, wherever the later write sits: inside an `if`, a nested block or a loop around the
+// build (a later pass), a compound step, a `&` hand-off, a `&self` method, and after a build
+// made inside an `if` or a `while`.  Where nothing writes the variable after the build the
+// answer is the same value, held for as long as the closure lives: returned out of the frame,
+// relayed through a lambda, inside a struct's fn field, a `V?`, a text field over 1000 frames,
+// and one closure per loop pass.  Each store is released once.  Every value is computed by hand.
+//
+// @falsified-by: tests/falsified/a-value-struct-capture-answers-the-build-wherever-a-write-follows-it.patch — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 1 assertion failures -> 0 (LOFT_STRICT_STORES=1)
+// CHANNEL: the assertion — a write the compiler did not see after the build reaches the closure;
+//   the run — a store released twice, or read after its release.
+// ARMED: no instrument; the text closures over 1000 frames show a store not released on the
+//   leak check.
+// WITNESS: `loop_write_before_build() == 11`, `handed() == "1 | 2"`, `escaped() == "8 9 7 6"`.
+// HOLDS: the straight-line writes (a-value-struct-capture-the-closure-only-reads-keeps-its-moment).
+
+value struct V { x: integer }
+value struct T { s: text }
+struct H { f: fn() -> integer }
+
+fn bump(v: &V) {
+  v.x += 1;
+}
+
+fn inc(self: &V) {
+  self.x += 1;
+}
+
+fn loop_write_before_build() -> integer {
+  a = V { x: 1 };
+  f = fn() -> integer { 0 };
+  for i in 0..2 {
+    a.x += 10;
+    if i == 0 {
+      f = fn() -> integer { a.x };
+    }
+  }
+  f()
+}
+
+fn in_if() -> integer {
+  a = V { x: 1 };
+  f = fn() -> integer { a.x };
+  if a.x > 0 {
+    a.x = 5;
+  }
+  f()
+}
+
+fn in_block() -> integer {
+  a = V { x: 1 };
+  f = fn() -> integer { a.x };
+  {
+    a.x = 5;
+  }
+  f()
+}
+
+fn compound() -> text {
+  a = V { x: 1 };
+  f = fn() -> integer { a.x };
+  a.x *= 8;
+  "{f()} | {a.x}"
+}
+
+fn handed() -> text {
+  a = V { x: 1 };
+  f = fn() -> integer { a.x };
+  bump(a);
+  "{f()} | {a.x}"
+}
+
+fn method() -> text {
+  a = V { x: 1 };
+  f = fn() -> integer { a.x };
+  a.inc();
+  "{f()} | {a.x}"
+}
+
+fn built_in_if() -> integer {
+  a = V { x: 1 };
+  g = if a.x > 0 { fn() -> integer { a.x } } else { fn() -> integer { 0 } };
+  a.x = 5;
+  g()
+}
+
+fn built_in_while() -> integer {
+  a = V { x: 1 };
+  f = fn() -> integer { 0 };
+  i = 0;
+  while i < 2 {
+    f = fn() -> integer { a.x };
+    i += 1;
+  }
+  a.x = 5;
+  f()
+}
+
+fn mk(n: integer) -> fn() -> integer {
+  a = V { x: n };
+  fn() -> integer { a.x }
+}
+
+fn mk_field() -> H {
+  a = V { x: 7 };
+  H { f: fn() -> integer { a.x } }
+}
+
+fn mk_relay() -> fn() -> integer {
+  a = V { x: 6 };
+  fn() -> integer { g = fn() -> integer { a.x }; g() }
+}
+
+fn escaped() -> text {
+  f = mk(8);
+  g = mk(9);
+  h = mk_field();
+  r = mk_relay();
+  "{f()} {g()} {h.f()} {r()}"
+}
+
+fn optional() -> text {
+  a: V? = V { x: 3 };
+  b: V? = null;
+  f = fn() -> integer { a?.x ?? 0 };
+  g = fn() -> integer { b?.x ?? 0 };
+  "{f()} {g()}"
+}
+
+fn mk_text(i: integer) -> fn() -> text {
+  a = T { s: "hello {i % 3}" };
+  fn() -> text { a.s }
+}
+
+fn texts() -> integer {
+  n = 0;
+  for i in 0..1000 {
+    f = mk_text(i);
+    if f() == "hello {i % 3}" {
+      n += 1;
+    }
+  }
+  n
+}
+
+fn per_pass() -> integer {
+  a = V { x: 3 };
+  t = 0;
+  for i in 0..3 {
+    f = fn() -> integer { a.x + i };
+    t += f();
+  }
+  t
+}
+
+fn main() {
+  assert(loop_write_before_build() == 11, "a write in the loop around the build: got {loop_write_before_build()}");
+  assert(in_if() == 1, "a write in an `if` after the build: got {in_if()}");
+  assert(in_block() == 1, "a write in a nested block: got {in_block()}");
+  assert(compound() == "1 | 8", "a compound step: got {compound()}");
+  assert(handed() == "1 | 2", "a `&` hand-off: got {handed()}");
+  assert(method() == "1 | 2", "a `&self` method: got {method()}");
+  assert(built_in_if() == 1, "a build inside an `if`: got {built_in_if()}");
+  assert(built_in_while() == 1, "a build inside a `while`: got {built_in_while()}");
+  assert(escaped() == "8 9 7 6", "returned, in a fn field, relayed: got {escaped()}");
+  assert(optional() == "3 0", "a `V?` nothing writes: got {optional()}");
+  assert(texts() == 1000, "a text field over 1000 frames: got {texts()}");
+  assert(per_pass() == 12, "a closure per pass over one value: got {per_pass()}");
+}

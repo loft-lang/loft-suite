@@ -1,0 +1,129 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// EACH FRAME WRITING A FN FIELD OWNS ITS OWN CAPTURE SLOTS (`@FR-L-CapOwn`, `@FR-H-FreeTwice`,
+// loft#2886).  Every lambda written into one fn field shares the field's closure record, and a
+// captured store is freed once, by whichever of the record and its owner outlives the other.
+// Whether a slot owns its store is the verdict of the frame that builds the record, so two
+// functions that capture one NAME — a local in one, a parameter in the other, or a local each
+// where only one hands its struct to a call — keep their own slots: one frame's borrow never
+// stops the release of what the other frame handed over, and a different type never shares.
+// Axes it MOVES: what each frame captures under the shared name (a local vector, a parameter,
+// a struct, text, a fn-ref and its closure, a scalar the closure writes); the frames (two,
+// three, a lambda nested in a lambda); the order the frames run in; a frame handing its struct
+// to a call.
+// Values by hand: each answer is the length or value its own frame captured.
+//
+// @catches: LOFT_NO_FRAME_CAPTURE_SLOTS
+// @falsified-at: 7d213fce5a — interpret exit 1 -> 0, interpret 8 failed tests -> 0, native exit 1 -> 0, native 8 failed tests -> 0
+// CHANNEL: the answered values, and the leak check every suite run arms (a store left
+//   behind fails the cell; a store freed twice is a run-time error), on both backends.
+// ARMED: the leak check (`LOFT_LEAK_CHECK=1`, `LOFT_NATIVE_LEAK_CHECK=1`) every suite run sets.
+// HOLDS: every assertion passes on both backends, nothing leaks, nothing is freed twice.
+
+struct H { f: fn() -> integer, n: integer }
+
+struct S { v: integer }
+
+fn mk(k: integer) -> H { v = [k, k, k]; H { f: fn() -> integer { len(v) + k }, n: k } }
+
+fn setp(h: H, v: vector<integer>) { h.f = fn() -> integer { len(v) }; }
+
+fn setl(h: H) { v = [7, 7, 7, 7]; h.f = fn() -> integer { len(v) * 10 }; }
+
+fn mks(k: integer) -> H { v = S { v: k * 3 }; H { f: fn() -> integer { v.v + k }, n: k } }
+
+fn sets(h: H, v: S) { h.f = fn() -> integer { v.v }; }
+
+fn mkt(k: integer) -> H { v = "abc{k}"; H { f: fn() -> integer { len(v) + k }, n: k } }
+
+fn sett(h: H, v: text) { h.f = fn() -> integer { len(v) }; }
+
+fn mkg(k: integer) -> H { w = [k, k, k]; g = fn() -> integer { len(w) }; H { f: fn() -> integer { g() + k }, n: k } }
+
+fn setg(h: H, g: fn() -> integer) { h.f = fn() -> integer { g() * 10 }; }
+
+fn mkc(k: integer) -> H { v = k + 2; H { f: fn() -> integer { v += 1; v }, n: k } }
+
+fn setc(h: H, v: integer) { h.f = fn() -> integer { v * 10 }; }
+
+fn twice(h: H, k: integer) { w = [k, k]; h.f = fn() -> integer { len(w) * k }; }
+
+fn one_local() -> integer { z = [7, 7, 7]; h = H { f: fn() -> integer { len(z) }, n: 0 }; h.f() }
+
+fn test_a_local_and_a_parameter_of_one_name() {
+  h = mk(1);
+  e = [5, 5];
+  setp(h, e);
+  assert(h.f() == 2, "the parameter's capture answers: {h.f()}");
+  assert(len(e) == 2, "the argument is the caller's: {len(e)}");
+}
+
+fn test_called_before_the_rewrite() {
+  h = mk(1);
+  a = h.f();
+  e = [5, 5];
+  setp(h, e);
+  assert(a == 4 && h.f() == 2, "each frame's capture answers: {a} {h.f()}");
+}
+
+fn test_two_locals_of_one_name() {
+  h = mk(1);
+  setl(h);
+  assert(h.f() == 40, "the second frame's local answers: {h.f()}");
+}
+
+fn test_three_frames() {
+  h = mk(1);
+  e = [5, 5];
+  setp(h, e);
+  a = h.f();
+  setl(h);
+  assert(a == 2 && h.f() == 40 && len(e) == 2, "each frame in turn: {a} {h.f()} {len(e)}");
+}
+
+fn test_a_struct() {
+  h = mks(1);
+  e = S { v: 8 };
+  sets(h, e);
+  assert(h.f() == 8 && e.v == 8, "the struct parameter answers: {h.f()} {e.v}");
+}
+
+fn test_text() {
+  h = mkt(1);
+  e = "xy";
+  sett(h, e);
+  assert(h.f() == 2 && len(e) == 2, "the text parameter answers: {h.f()} {len(e)}");
+}
+
+fn test_a_fn_ref_and_its_closure() {
+  h = mkg(1);
+  a = h.f();
+  u = [4, 4];
+  setg(h, fn() -> integer { len(u) });
+  assert(a == 4 && h.f() == 20 && len(u) == 2, "the fn-ref parameter answers: {a} {h.f()} {len(u)}");
+}
+
+fn test_a_scalar_the_closure_writes() {
+  h = mkc(1);
+  a = h.f();
+  b = h.f();
+  setc(h, 7);
+  assert(a == 4 && b == 5 && h.f() == 70, "the counter, then the parameter: {a} {b} {h.f()}");
+}
+
+fn test_a_lambda_nested_in_a_lambda() {
+  h = mk(1);
+  run = fn(x: H) { v = [8, 8, 8, 8, 8]; x.f = fn() -> integer { len(v) * 100 }; };
+  run(h);
+  assert(h.f() == 500, "the nested frame's local answers: {h.f()}");
+}
+
+fn test_one_frame_hands_its_struct_and_one_does_not() {
+  z = [9, 9, 9, 9];
+  h = H { f: fn() -> integer { len(z) }, n: 0 };
+  twice(h, 3);
+  x = [1, 2];
+  assert(h.f() == 6 && len(z) == 4 && len(x) == 2, "the handed frame keeps its local: {h.f()} {len(z)} {len(x)}");
+  assert(one_local() == 3, "the other frame's local is its own: {one_local()}");
+}

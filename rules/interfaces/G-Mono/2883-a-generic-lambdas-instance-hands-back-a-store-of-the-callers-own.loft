@@ -1,0 +1,156 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A GENERIC LAMBDA'S INSTANCE HANDS BACK A STORE OF THE CALLER'S OWN (`@FR-G-Mono`,
+// `@FR-B-Copy`, `@FR-H-FreeTwice`, loft#2883).  A lambda written in a generic body answers
+// a record or a vector of type `T` as its concrete twin does: the caller gets a copy, never
+// the capture, the parameter or the element the lambda read.  The instance is the template's
+// body with `T` substituted, and it answered the captured store itself while every caller
+// read the answer as one the call made: the caller's bind adopted the argument's record (a
+// write to the argument showed through it) and both ends released it.
+// Axes it MOVES: what the lambda answers (a capture, its own parameter, an element of a
+// captured vector, a local bound from a capture, a branch of two captures, a value from a
+// generic call); `T` (a struct, a value struct, a vector, a vector of records, a struct
+// enum, a scalar); the call (resolved in the instance, through a function value in the
+// caller, twice, in a loop).
+// Values by hand: the argument is written after the call, so each answer still reads the
+// value it had at the call.
+//
+// @catches: LOFT_NO_LAMBDA_INSTANCE_COPY
+// @falsified-at: 7d213fce5a — interpret exit 1 -> 0, interpret 12 assertion failures -> 0, native exit 1 -> 0, native 24 assertion failures -> 0
+// CHANNEL: the answered values, and the leak check every suite run arms (a store left
+//   behind fails the cell; a store freed twice is a run-time error), on both backends.
+// ARMED: the leak check (`LOFT_LEAK_CHECK=1`, `LOFT_NATIVE_LEAK_CHECK=1`) every suite run sets.
+// HOLDS: every assertion passes on both backends, nothing leaks, nothing is freed twice.
+
+struct V { x: integer }
+
+value struct W { x: integer }
+
+enum Sh { Sq { s: integer }, Ci { r: integer } }
+
+fn once<T>(p: T) -> T { f = fn() -> T { p }; f() }
+
+fn param<T>(p: T) -> T { f = fn(q: T) -> T { q }; f(p) }
+
+fn first<T>(v: vector<T>) -> T { f = fn() -> T { v[0] }; f() }
+
+fn via_local<T>(p: T) -> T { f = fn() -> T { q = p; q }; f() }
+
+fn pick<T>(p: T, q: T, c: boolean) -> T { f = fn() -> T { if c { p } else { q } }; f() }
+
+fn idg<T>(p: T) -> T { p }
+
+fn through_call<T>(p: T) -> T { f = fn() -> T { idg(p) }; f() }
+
+fn twice<T>(p: T) -> T { f = fn() -> T { p }; a = f(); f() }
+
+fn keep<T>(p: T) -> fn() -> T { fn() -> T { p } }
+
+fn test_a_captured_struct() {
+  a = V { x: 4 };
+  r = once(a);
+  a.x = 40;
+  assert(r.x == 4, "the answer is a copy of the capture: {r.x}");
+  assert(a.x == 40, "the argument is the caller's: {a.x}");
+}
+
+fn test_a_value_struct() {
+  a = W { x: 4 };
+  r = once(a);
+  a.x = 40;
+  assert(r.x == 4, "a value struct answers a copy: {r.x}");
+}
+
+fn test_a_vector() {
+  a = [1, 2, 3];
+  r = once(a);
+  a += [9];
+  assert(len(r) == 3, "the answered vector is the call's: {len(r)}");
+  assert(len(a) == 4, "the argument grew on its own: {len(a)}");
+}
+
+fn test_a_vector_of_records() {
+  a = [V { x: 4 }, V { x: 5 }];
+  r = once(a);
+  a[0].x = 40;
+  assert(r[0].x == 4 && len(r) == 2, "each element is copied: {r[0].x} {len(r)}");
+}
+
+fn test_a_struct_enum() {
+  a = Sh::Sq { s: 4 };
+  r = once(a);
+  assert("{r}" == "Sq {{s:4}}", "the enum answers its value: {r}");
+}
+
+fn test_a_scalar() {
+  assert(once(4) == 4, "a scalar is answered as it is");
+}
+
+fn test_the_lambdas_own_parameter() {
+  a = V { x: 4 };
+  r = param(a);
+  a.x = 40;
+  assert(r.x == 4, "a parameter answered is copied: {r.x}");
+}
+
+fn test_an_element() {
+  a = [V { x: 4 }, V { x: 5 }];
+  r = first(a);
+  a[0].x = 40;
+  assert(r.x == 4, "an element answered is copied: {r.x}");
+}
+
+fn test_a_local_bound_from_the_capture() {
+  a = V { x: 4 };
+  r = via_local(a);
+  a.x = 40;
+  assert(r.x == 4, "a local viewing the capture is copied: {r.x}");
+}
+
+fn test_a_branch() {
+  a = V { x: 4 };
+  b = V { x: 5 };
+  r = pick(a, b, false);
+  b.x = 50;
+  assert(r.x == 5, "the branch taken is copied: {r.x}");
+}
+
+fn test_a_generic_call() {
+  a = V { x: 4 };
+  r = through_call(a);
+  a.x = 40;
+  assert(r.x == 4, "a call answering its argument is copied: {r.x}");
+}
+
+fn test_called_twice() {
+  a = V { x: 4 };
+  r = twice(a);
+  a.x = 40;
+  assert(r.x == 4, "each call answers its own copy: {r.x}");
+}
+
+fn test_through_a_function_value() {
+  a = V { x: 4 };
+  f = keep(a);
+  r = f();
+  a.x = 40;
+  assert(r.x == 4, "a call through the value answers a copy: {r.x}");
+  b = [1, 2, 3];
+  g = keep(b);
+  s = g();
+  b += [9];
+  assert(len(s) == 3, "and so does a vector: {len(s)}");
+}
+
+fn test_in_a_loop() {
+  a = V { x: 4 };
+  s = 0;
+  for _i in 0..3 {
+    r = once(a);
+    s += r.x;
+    a.x += 1;
+  }
+  assert(s == 15, "each pass answers that pass's value, 4 + 5 + 6: {s}");
+  assert(a.x == 7, "the argument is the caller's: {a.x}");
+}

@@ -1,0 +1,100 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A FN FIELD REWRITTEN IN ITS OWN FRAME OVER ONE STORE RELEASES IT ONCE (`@FR-L-CapOwn`,
+// `@FR-H-FreeTwice`).  A function writes two lambdas into one fn field, both capturing the same
+// local, and returns the struct (or was handed it).  The two records share the field's type and
+// slot, so neither owns the store, and the struct outlives the frame: the store goes, at the
+// frame's release, to the record the field holds on the way out, which frees it once.
+// Axes it MOVES: what is captured (a vector, a struct); how the field is first written (a
+// literal, an assignment); how often it is rewritten (once, twice, each pass of a loop); how the
+// struct leaves (returned, returned on one path, an argument); whether a call that writes the
+// field follows; and, as controls, builds that exclude each other, a rewrite that captures
+// another local or nothing, and a struct that does not leave.
+// Values by hand: each answer is the length or value the lambda in the field at that moment
+// captured.
+//
+// @catches: LOFT_NO_EXIT_CAPTURE_HANDOVER
+// @falsified-at: 7d213fce5a — interpret exit 1 -> 0, native exit 1 -> 0
+// CHANNEL: the answered values, and the leak check every suite run arms (a store left
+//   behind fails the cell; a store freed twice is a run-time error), on both backends.
+// ARMED: the leak check (`LOFT_LEAK_CHECK=1`, `LOFT_NATIVE_LEAK_CHECK=1`) every suite run sets.
+// HOLDS: every assertion passes on both backends, nothing leaks, nothing is freed twice.
+
+struct H { f: fn() -> integer, n: integer }
+
+struct S { v: integer }
+
+fn set(h: H, k: integer) { w = [k, k]; h.f = fn() -> integer { len(w) * k }; }
+
+fn twice() -> H { z = [9, 9, 9, 9]; h = H { f: fn() -> integer { len(z) }, n: 0 }; h.f = fn() -> integer { len(z) + 1 }; assert(len(z) == 4, "the local after the rewrite: {len(z)}"); h }
+
+fn a_struct() -> H { z = S { v: 9 }; h = H { f: fn() -> integer { z.v }, n: 0 }; h.f = fn() -> integer { z.v + 1 }; assert(z.v == 9, "the local after the rewrite: {z.v}"); h }
+
+fn assigned() -> H { z = [9, 9, 9, 9]; h = H { f: fn() -> integer { 0 }, n: 0 }; h.f = fn() -> integer { len(z) }; h.f = fn() -> integer { len(z) + 1 }; h }
+
+fn thrice_then_call() -> H { z = [9, 9, 9, 9]; h = H { f: fn() -> integer { len(z) }, n: 0 }; h.f = fn() -> integer { len(z) + 1 }; h.f = fn() -> integer { len(z) + 2 }; set(h, 3); assert(len(z) == 4, "the local after the call: {len(z)}"); h }
+
+fn in_a_loop() -> H { z = [9, 9, 9, 9]; h = H { f: fn() -> integer { len(z) }, n: 0 }; for i in 0..3 { h.f = fn() -> integer { len(z) + i }; } h }
+
+fn one_path(p: boolean) -> H { z = [9, 9, 9, 9]; h = H { f: fn() -> integer { len(z) }, n: 0 }; h.f = fn() -> integer { len(z) + 1 }; if p { return h; } H { f: fn() -> integer { 9 }, n: 1 } }
+
+fn fill(h: H) { z = [9, 9, 9, 9]; h.f = fn() -> integer { len(z) }; h.f = fn() -> integer { len(z) + 1 }; }
+
+fn exclusive(p: boolean) -> H { z = [9, 9, 9, 9]; h = H { f: fn() -> integer { 0 }, n: 0 }; if p { h.f = fn() -> integer { len(z) }; } else { h.f = fn() -> integer { len(z) + 1 }; } h }
+
+fn another_local() -> H { z = [9, 9, 9, 9]; y = [1]; h = H { f: fn() -> integer { len(z) }, n: 0 }; h.f = fn() -> integer { len(y) + 1 }; assert(len(z) == 4, "the first local: {len(z)}"); h }
+
+fn stays() -> integer { z = [9, 9, 9, 9]; h = H { f: fn() -> integer { len(z) }, n: 0 }; h.f = fn() -> integer { len(z) + 1 }; h.f() }
+
+fn test_rewritten_once() {
+  h = twice();
+  assert(h.f() == 5, "the second lambda: {h.f()}");
+}
+
+fn test_a_struct() {
+  h = a_struct();
+  assert(h.f() == 10, "the second lambda: {h.f()}");
+}
+
+fn test_first_written_by_assignment() {
+  h = assigned();
+  assert(h.f() == 5, "the second lambda: {h.f()}");
+}
+
+fn test_rewritten_twice_then_a_call_writes_it() {
+  h = thrice_then_call();
+  assert(h.f() == 6, "the callee's lambda: {h.f()}");
+}
+
+fn test_rewritten_in_a_loop() {
+  h = in_a_loop();
+  assert(h.f() == 6, "the last pass's lambda: {h.f()}");
+}
+
+fn test_returned_on_one_path() {
+  a = one_path(true);
+  b = one_path(false);
+  assert(a.f() == 5 && b.f() == 9, "each path's struct: {a.f()} {b.f()}");
+}
+
+fn test_the_struct_is_an_argument() {
+  h = H { f: fn() -> integer { 0 }, n: 0 };
+  fill(h);
+  assert(h.f() == 5, "the second lambda: {h.f()}");
+}
+
+fn test_builds_that_exclude_each_other() {
+  a = exclusive(true);
+  b = exclusive(false);
+  assert(a.f() == 4 && b.f() == 5, "each path's lambda: {a.f()} {b.f()}");
+}
+
+fn test_the_rewrite_captures_another_local() {
+  h = another_local();
+  assert(h.f() == 2, "the second lambda: {h.f()}");
+}
+
+fn test_the_struct_stays() {
+  assert(stays() == 5, "the second lambda: {stays()}");
+}
