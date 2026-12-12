@@ -1,0 +1,177 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-L-CapKeep`, `@FR-L-CapOwn` — A PASS-CONFINED RECORD REBOUND AFTER ITS BUILD IS RELEASED
+// ONCE AT THE FRAME END.
+// A closure built in a loop pass captures a struct the frame declared outside the loop, and the
+// local is rebound after the build in the same pass.  The record keeps the store its build named
+// (the closure answers the value it was built over) and gives it back once: the frame's end runs
+// the record's cascade one time, then lets go of what the last pass detached.  Shapes: one pass,
+// three passes, a `while`, a `break`, nested loops, two captured locals, a text field, the call
+// before the rebind, no call at all, two closures over one local, a rebind from another local.
+// Every value is computed by hand.
+//
+// @falsified-by: tests/falsified/a-pass-confined-record-rebound-after-its-build-is-released-once-at-the-frame-end.patch — interpret exit 1 -> 0, native exit 1 -> 0 (LOFT_STRICT_STORES=1)
+// CHANNEL: the run — a store released twice at the frame end (`LOFT_STRICT_STORES=1` faults it).
+// ARMED: no instrument; the leak check reports a store the end let go of nowhere.
+// WITNESS: `three_passes() == "0 1 2 | 2"`, `one_pass() == "0 | 2"`, `two_caps() == "0 1 2 | 2 3"`.
+// HOLDS: a closure the loop does not hold past the pass (2719-a-pass-end-release-leaves-the-store-the-captured-local-still-names).
+
+struct V { x: integer }
+struct W { x: integer, s: text }
+
+fn three_passes() -> text {
+  a = V { x: 0 };
+  t = "";
+  for i in 0..3 {
+    a = V { x: i };
+    f = fn() -> integer { a.x };
+    a = V { x: 50 };
+    t += "{f()} ";
+  }
+  "{t.trim()} | {a.x - 48}"
+}
+
+fn one_pass() -> text {
+  a = V { x: 0 };
+  t = "";
+  for i in 0..1 {
+    a = V { x: i };
+    f = fn() -> integer { a.x };
+    a = V { x: 50 };
+    t += "{f()} ";
+  }
+  "{t.trim()} | {a.x - 48}"
+}
+
+fn in_while() -> text {
+  a = V { x: 0 };
+  t = "";
+  i = 0;
+  while i < 3 {
+    a = V { x: i };
+    f = fn() -> integer { a.x };
+    a = V { x: 50 };
+    t += "{f()} ";
+    i += 1;
+  }
+  "{t.trim()} | {a.x - 48}"
+}
+
+fn with_break() -> text {
+  a = V { x: 0 };
+  t = "";
+  for i in 0..5 {
+    a = V { x: i };
+    f = fn() -> integer { a.x };
+    a = V { x: 50 };
+    t += "{f()} ";
+    if i == 1 {
+      break;
+    }
+  }
+  "{t.trim()} | {a.x - 48}"
+}
+
+fn nested() -> text {
+  a = V { x: 0 };
+  t = "";
+  for i in 0..2 {
+    for j in 0..2 {
+      a = V { x: i * 10 + j };
+      f = fn() -> integer { a.x };
+      a = V { x: 50 };
+      t += "{f()} ";
+    }
+  }
+  "{t.trim()} | {a.x - 48}"
+}
+
+fn two_caps() -> text {
+  a = V { x: 0 };
+  b = V { x: 0 };
+  t = "";
+  for i in 0..3 {
+    a = V { x: i };
+    b = V { x: i * 10 };
+    f = fn() -> integer { a.x + b.x * 0 };
+    a = V { x: 50 };
+    b = V { x: 51 };
+    t += "{f()} ";
+  }
+  "{t.trim()} | {a.x - 48} {b.x - 48}"
+}
+
+fn text_field() -> text {
+  a = W { x: 0, s: "q" };
+  t = "";
+  for i in 0..3 {
+    a = W { x: i, s: "p{i}" };
+    f = fn() -> text { "{a.s}{a.x}" };
+    a = W { x: 50, s: "r" };
+    t += "{f()} ";
+  }
+  "{t.trim()} | {a.s}{a.x - 48}"
+}
+
+fn call_before_rebind() -> text {
+  a = V { x: 0 };
+  t = "";
+  for i in 0..3 {
+    a = V { x: i };
+    f = fn() -> integer { a.x };
+    t += "{f()} ";
+    a = V { x: 50 };
+  }
+  "{t.trim()} | {a.x - 48}"
+}
+
+fn never_called() -> integer {
+  a = V { x: 0 };
+  for i in 0..3 {
+    a = V { x: i };
+    f = fn() -> integer { a.x };
+    a = V { x: 50 };
+  }
+  a.x - 48
+}
+
+fn two_closures() -> text {
+  a = V { x: 0 };
+  t = "";
+  for i in 0..3 {
+    a = V { x: i };
+    f = fn() -> integer { a.x };
+    g = fn() -> integer { a.x * 2 };
+    a = V { x: 50 };
+    t += "{f() + g()} ";
+  }
+  "{t.trim()} | {a.x - 48}"
+}
+
+fn from_local() -> text {
+  a = V { x: 0 };
+  b = V { x: 50 };
+  t = "";
+  for i in 0..3 {
+    a = V { x: i };
+    f = fn() -> integer { a.x };
+    a = b;
+    t += "{f()} ";
+  }
+  "{t.trim()} | {a.x - 48}"
+}
+
+fn main() {
+  assert(three_passes() == "0 1 2 | 2", "three passes: got {three_passes()}");
+  assert(one_pass() == "0 | 2", "one pass: got {one_pass()}");
+  assert(in_while() == "0 1 2 | 2", "a `while`: got {in_while()}");
+  assert(with_break() == "0 1 | 2", "a `break`: got {with_break()}");
+  assert(nested() == "0 1 10 11 | 2", "nested loops: got {nested()}");
+  assert(two_caps() == "0 1 2 | 2 3", "two captured locals: got {two_caps()}");
+  assert(text_field() == "p00 p11 p22 | r2", "a text field: got {text_field()}");
+  assert(call_before_rebind() == "0 1 2 | 2", "the call before the rebind: got {call_before_rebind()}");
+  assert(never_called() == 2, "no call: got {never_called()}");
+  assert(two_closures() == "0 3 6 | 2", "two closures over one local: got {two_closures()}");
+  assert(from_local() == "0 1 2 | 2", "a rebind from another local: got {from_local()}");
+}

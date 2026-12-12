@@ -1,0 +1,126 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-L-CapScalar`, `@FR-B-Copy` — A VALUE-STRUCT CAPTURE THE CLOSURE ONLY READS KEEPS ITS
+// MOMENT (@C198).
+// A value struct is a value, so a closure that only reads one holds a copy made when the
+// closure is built: a write to the variable afterwards — a field, a rebind, a `V?` set to null
+// or to a value — does not reach the closure, and the closure's copy is released with it.
+// Every spelling of the closure reaches the same answer: a local, a struct's fn field, a lambda
+// nested in one that reads it through its encloser, a closure returned out of the frame, a
+// method on `self`, a value-struct parameter, a `map` lambda and one built per loop pass.
+// Every value is computed by hand.
+//
+// @falsified-by: tests/falsified/a-value-struct-capture-the-closure-only-reads-keeps-its-moment.patch — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 1 assertion failures -> 0 (LOFT_STRICT_STORES=1)
+// CHANNEL: the assertion — a shared capture answers the variable's later value.
+// ARMED: no instrument; the loop pass builds 2000 closures over a text field, so a copy that
+//   is not released shows on the leak check.
+// WITNESS: `plain() == "1 | 5"`, `optional() == "3 | 30 | 0 | 5 | 4 true"`, `relayed() == "1 1 abc"`.
+// HOLDS: a capture the closure writes is the variable's
+//   (L-CapHeap/a-value-struct-capture-a-closure-writes-is-the-variables-own).
+
+value struct V { x: integer }
+value struct T { s: text }
+struct H { f: fn() -> integer }
+
+fn plain() -> text {
+  a = V { x: 1 };
+  f = fn() -> integer { a.x };
+  a.x = 5;
+  "{f()} | {a.x}"
+}
+
+fn rebound() -> text {
+  a = V { x: 3 };
+  f = fn() -> integer { a.x };
+  a = V { x: 7 };
+  "{f()} | {a.x}"
+}
+
+fn optional() -> text {
+  a: V? = V { x: 3 };
+  f = fn() -> integer { a?.x ?? 0 };
+  a!.x = 30;
+  b: V? = null;
+  g = fn() -> integer { b?.x ?? 0 };
+  b = V { x: 4 };
+  c: V? = V { x: 5 };
+  h = fn() -> integer { c?.x ?? 0 };
+  c = null;
+  "{f()} | {a!.x} | {g()} | {h()} | {b!.x} {c == null}"
+}
+
+fn in_field() -> text {
+  a = V { x: 6 };
+  h = H { f: fn() -> integer { a.x } };
+  a.x = 60;
+  "{h.f()} | {a.x}"
+}
+
+fn relayed() -> text {
+  a = V { x: 1 };
+  f = fn() -> integer { g = fn() -> integer { a.x }; g() };
+  a.x = 5;
+  b: V? = V { x: 1 };
+  fb = fn() -> integer { g = fn() -> integer { b?.x ?? 0 }; g() };
+  b!.x = 5;
+  t = T { s: "abc" };
+  ft = fn() -> text { g = fn() -> text { t.s }; g() };
+  t.s = "zz";
+  "{f()} {fb()} {ft()}"
+}
+
+fn made(a: V) -> fn() -> integer {
+  f = fn() -> integer { a.x };
+  a.x = 80;
+  f
+}
+
+fn getter(self: V) -> fn() -> integer {
+  fn() -> integer { self.x }
+}
+
+fn escaped() -> text {
+  a = V { x: 4 };
+  g = a.getter();
+  a.x = 40;
+  "{made(V { x: 8 })()} {g()} | {a.x}"
+}
+
+fn param(p: V) -> text {
+  g = fn() -> integer { p.x };
+  p.x = 7;
+  "{g()} | {p.x}"
+}
+
+fn mapped() -> text {
+  a = V { x: 10 };
+  w = [1, 2].map(|e| { e + a.x });
+  a.x = 50;
+  "{w} | {a.x}"
+}
+
+fn per_pass() -> integer {
+  n = 0;
+  for i in 0..2000 {
+    a = T { s: "item {i}" };
+    f = fn() -> integer { len(a.s) };
+    a.s = "zz";
+    if f() > 2 {
+      n += 1;
+    }
+  }
+  n
+}
+
+fn main() {
+  assert(plain() == "1 | 5", "a field written after the build: got {plain()}");
+  assert(rebound() == "3 | 7", "a rebind after the build: got {rebound()}");
+  assert(optional() == "3 | 30 | 0 | 5 | 4 true", "a `V?` written, set and cleared after the build: got {optional()}");
+  assert(in_field() == "6 | 60", "a struct's fn field: got {in_field()}");
+  assert(relayed() == "1 1 abc", "read through an enclosing lambda: got {relayed()}");
+  assert(escaped() == "8 4 | 40", "returned out of the frame, and a method on `self`: got {escaped()}");
+  assert(param(V { x: 2 }) == "2 | 7", "a value-struct parameter: got {param(V { x: 2 })}");
+  assert(mapped() == "[11,12] | 50", "a `map` lambda: got {mapped()}");
+  assert(per_pass() == 2000, "a closure per loop pass: got {per_pass()}");
+}
