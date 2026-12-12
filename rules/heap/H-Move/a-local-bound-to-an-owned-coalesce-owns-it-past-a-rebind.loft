@@ -1,0 +1,181 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A LOCAL BOUND TO AN OWNED COALESCE OWNS IT PAST A REBIND (`@FR-H-Move`).  `x = rk(i) ?? R { … }`
+// binds a FRESH value: the subject is the call's own store and the default one the frame mints,
+// so the bind MOVES it and `x` is its one owner.  A later rebind of `x` releases it (its hook
+// runs once, then), a `return` hands it out, a closure that captures `x` reads it while it
+// lives, and the frame releases whatever `x` holds last.  `x` was read as a VIEW of the `??`'s
+// temps instead: a rebind released nothing, so a hook was lost or the record leaked; a returned
+// buffer was rebuilt over a record without its hook; a temp and the binding both ran a hook;
+// and a captured record was freed before the closure read it.
+// Axes it MOVES: the subject (a record, an enum), the default (a record literal, a unit variant,
+//   an owned call), where `x` is rebound (after a nested `return`, in a loop, in an `if` block),
+//   what reads it (a `return`, a field read, a capturing closure, a call that hands its
+//   argument back), and an earlier bind of `x` that VIEWS a parameter, which leaves `x` mixed:
+//   the moved store is then its owner witness's, and the return copies `x`.
+// Values by hand: `G` is the caller's read and `d` the hook, each with the record's id; `rk`
+//   answers a record for an odd id and null for an even one, so an even call takes the default.
+//
+// @falsified-at: 5a0e599845 — interpret exit 1 -> 0, interpret 5 assertion failures -> 0, native exit 1 -> 0, native 10 assertion failures -> 0
+// @falsified-by: tests/falsified/a-local-bound-to-an-owned-coalesce-owns-it-past-a-rebind.patch — interpret exit 1 -> 0, interpret 5 assertion failures -> 0, native exit 1 -> 0, native 10 assertion failures -> 0
+// CHANNEL: assertion failures, both backends — the hook traces lose, repeat or misplace a
+//   release; the interpreter also reports a store freed twice.
+// ARMED: none — the channel is the traces, not the leak sweep.
+// HOLDS: leak and panic are unmoved; the two tests a view bind never reached (the first bind
+//   and the mixed local) are the control, passing before and after.
+// WITNESS: on the control, `loop: 1 d1 20 d9,d20,d9 21 …` — `d9` runs twice where the rebind
+//   should release it once.
+
+struct H { id: integer }
+struct R { h: H }
+enum E { A { h: H }, B }
+
+operator drop(self: H) { note("d{self.id}"); }
+
+fn rk(i: integer) -> R? { if i % 2 == 1 { R { h: H { id: i } } } else { null } }
+fn pk(i: integer) -> E? { if i % 2 == 1 { A { h: H { id: i } } } else { null } }
+fn mk(i: integer) -> R { R { h: H { id: i } } }
+fn eid(e: E) -> integer { match e { A { h } => h.id, B => -1 } }
+
+fn trace_path() -> text { return "loft_join_bind_move_trace.tmp"; }
+
+fn note(s: text) {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  if cur != "" { cur += ","; }
+  cur += s;
+  bytes: vector<u8> = [];
+  for c in cur { bytes += [c as u8 ?? 0]; }
+  if !write_bytes(trace_path(), bytes) { println("trace write failed"); }
+}
+
+fn drain() -> text {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  empty: vector<u8> = [];
+  if !write_bytes(trace_path(), empty) { println("trace clear failed"); }
+  return cur;
+}
+
+fn nested_return(i: integer) -> R {
+  x = rk(i) ?? R { h: H { id: 9 } };
+  if i > 2 { return x; }
+  mk(7)
+}
+
+fn loop_rebind(i: integer) -> integer {
+  x = rk(i) ?? R { h: H { id: 9 } };
+  for j in 0..3 { if j == i - 1 { return x.h.id; } x = mk(j + 20); }
+  70
+}
+
+fn block_rebind(i: integer) -> integer {
+  t = 0;
+  if i > 0 {
+    x = rk(i) ?? R { h: H { id: 9 } };
+    t = x.h.id;
+    x = mk(7);
+    t = t * 10 + x.h.id;
+  }
+  t
+}
+
+fn enum_rebind(i: integer) -> E {
+  e = pk(i) ?? B;
+  if i > 2 { return e; }
+  e = A { h: H { id: 7 } };
+  e
+}
+
+fn call_default(i: integer, k: integer) -> R {
+  x = rk(i) ?? mk(9);
+  for j in 0..3 { if j == k { return x; } x = mk(j + 20); }
+  mk(8)
+}
+
+fn captured(i: integer) -> integer {
+  x = rk(i) ?? R { h: H { id: 9 } };
+  g = fn() -> integer { x.h.id * 10 };
+  g()
+}
+
+struct P { v: integer }
+fn palt(a: P) -> P? { if a.v % 2 == 1 { P { v: a.v + 100 } } else { null } }
+fn pass(a: P) -> P { if a.v % 2 == 1 { return P { v: a.v + 200 }; } a }
+
+fn through_a_call(p: P) -> P {
+  x = palt(p) ?? P { v: 32 };
+  pass(x)
+}
+
+fn after_a_view(p: P) -> P {
+  x = palt(p) ?? p;
+  if p.v > 0 { x = palt(p) ?? P { v: 32 }; }
+  pass(x)
+}
+
+fn read_nested(i: integer) -> text { drain(); v = nested_return(i); note("G{v.h.id}"); v = mk(0); drain() }
+fn read_enum(i: integer) -> text { drain(); v = enum_rebind(i); note("G{eid(v)}"); v = B; drain() }
+fn read_call(i: integer, k: integer) -> text { drain(); v = call_default(i, k); note("G{v.h.id}"); v = mk(0); drain() }
+
+#test
+fn test_a_rebind_after_a_nested_return_releases_the_record() {
+  got = "{read_nested(1)} {read_nested(2)} {read_nested(3)} {read_nested(4)}";
+  assert(got == "d1,G7,d7 d9,G7,d7 G3,d3 G9,d9", "nested return: {got}");
+}
+
+#test
+fn test_a_rebind_in_a_loop_runs_each_hook_once() {
+  drain();
+  a = "{loop_rebind(1)}";
+  a += " {drain()} {loop_rebind(2)}";
+  a += " {drain()} {loop_rebind(3)}";
+  a += " {drain()} {loop_rebind(4)}";
+  a += " {drain()}";
+  assert(a == "1 d1 20 d9,d20 21 d3,d20,d21 70 d9,d20,d21,d22", "loop: {a}");
+}
+
+#test
+fn test_a_rebind_in_a_block_releases_both_records() {
+  drain();
+  a = "{block_rebind(1)}";
+  a += " {drain()} {block_rebind(2)}";
+  a += " {drain()}";
+  assert(a == "17 d1,d7 97 d9,d7", "block: {a}");
+}
+
+#test
+fn test_an_enum_subject_moves_into_its_binding() {
+  got = "{read_enum(1)} {read_enum(2)} {read_enum(3)} {read_enum(4)}";
+  assert(got == "d1,G7,d7 G7,d7 G3,d3 G-1", "enum: {got}");
+}
+
+#test
+fn test_a_call_default_moves_into_its_binding() {
+  got = "{read_call(1, 0)} {read_call(1, 2)} {read_call(1, 3)} {read_call(2, 0)}";
+  assert(got == "G1,d1 d1,d20,G21,d21 d1,d20,d21,d22,G8,d8 G9,d9", "call: {got}");
+}
+
+#test
+fn test_a_closure_reads_the_record_its_binding_owns() {
+  drain();
+  a = "{captured(1)}";
+  a += " {drain()} {captured(2)}";
+  a += " {drain()}";
+  assert(a == "10 d1 90 d9", "closure: {a}");
+}
+
+#test
+fn test_a_moved_binding_handed_back_by_a_call_is_released_once() {
+  got = "";
+  for v in [4, 7] { p = P { v: v }; r = through_a_call(p); got += "{r.v}/{p.v} "; }
+  assert(got == "32/4 307/7 ", "through a call: {got}");
+}
+
+#test
+fn test_a_binding_that_viewed_a_parameter_keeps_it_unchanged() {
+  got = "";
+  for v in [4, 7] { p = P { v: v }; r = after_a_view(p); got += "{r.v}/{p.v} "; }
+  assert(got == "32/4 307/7 ", "after a view: {got}");
+}
