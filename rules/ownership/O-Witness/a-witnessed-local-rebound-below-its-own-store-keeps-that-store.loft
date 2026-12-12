@@ -1,0 +1,86 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-O-Witness` — a local that owns a fresh record and is then rebound to a view keeps the
+// witness's store while the view may lie inside it.  The witness holds the store a mint of `x`
+// made, so a projection of another local `o` lands in that store only if a value of `x` flowed
+// into `o`; the release before the rebind is plain only where none can (@PLN239 P3 S5).  A local
+// bound to a projection of `x` (`p = x.sub[1]`) or a loop variable over `x`'s vector (`k`) views
+// `x`'s own store, so rebinding `x` below it must leave that store alive.  A record made after
+// the rebind takes any store the rebind freed, so a wrong release reads that record's fields.
+//
+// Cells, every value worked out by hand (`mk(n)`: node `n`, text `m<n>`, children
+// `3n+1` (text `k<n>`, leaves `5n+1`, `5n+2`) and `3n+2` (text `j<n>`, leaf `7n+1`); a leaf
+// `l` has text `l<l>`):
+//   via_bind(8)   p = x.sub[1] (node 26), x = p.sub[0]: leaf 57, "l57"      57*100 + 3 = 5703
+//   via_loop(9)   k walks x.sub, 29 % 3 == 2 picks node 29: leaf 64, "l64"  64*100 + 3 = 6403
+//   apart(5)      o = mk(6) independent of x, x = o.sub[0]: node 19, "k6"   19*100 + 2 = 1902
+//   apart_fmt(5)  as apart, after a text that reads both: "m5:m6" is 5 long 19*100 + 5 = 1905
+// The two `apart` cells are the boundary that must stay cut: `o` never holds a value of `x`, and
+// a text written from both (a format buffer, which carries no store) does not join them.
+// @falsified-at: 15a7a63ac5 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 2 assertion failures -> 0
+// @falsified-by: tests/falsified/a-witnessed-local-rebound-below-its-own-store-keeps-that-store.patch — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 2 assertion failures -> 0
+//   CHANNEL: the VALUE — `x` reads the record made after the rebind (the build where no local
+//   joins the witness's reach answers 40704 and 48404).
+//   WITNESS: on 15a7a63ac5 the release before `x = p.sub[0]` and `x = k.sub[0]` is plain;
+//   `LOFT_STRICT_STORES=1` names a use after free on both backends, and the static checker
+//   (`own_sweep --cell`) reports `x` read after its store ended.
+//   HOLDS: clean under `LOFT_STRICT_STORES=1`, `LOFT_POISON=1` and `LOFT_LEAK_CHECK=1` on this
+//   tree, both backends.
+
+struct Node { n: integer, t: text, sub: vector<Node> }
+
+fn leaf(n: integer) -> Node { Node { n: n, t: "l{n}", sub: [] } }
+
+fn mk(n: integer) -> Node {
+  Node { n: n, t: "m{n}", sub: [
+    Node { n: n * 3 + 1, t: "k{n}", sub: [leaf(n * 5 + 1), leaf(n * 5 + 2)] },
+    Node { n: n * 3 + 2, t: "j{n}", sub: [leaf(n * 7 + 1)] }
+  ] }
+}
+
+fn via_bind(n: integer) -> integer {
+  x = mk(n);
+  p = x.sub[1];
+  x = p.sub[0];
+  q = mk(n + 50);
+  x.n * 100 + len(x.t) + q.n * 0
+}
+
+fn via_loop(n: integer) -> integer {
+  x = mk(n);
+  for k in x.sub {
+    if k.n % 3 == 2 { x = k.sub[0]; break; }
+  }
+  q = mk(n + 60);
+  x.n * 100 + len(x.t) + q.n * 0
+}
+
+fn apart(n: integer) -> integer {
+  o = mk(n + 1);
+  x = mk(n);
+  x = o.sub[0];
+  q = mk(n + 70);
+  x.n * 100 + len(x.t) + q.n * 0
+}
+
+fn apart_fmt(n: integer) -> integer {
+  o = mk(n + 1);
+  x = mk(n);
+  s = "{x.t}:{o.t}";
+  x = o.sub[0];
+  q = mk(n + 80);
+  x.n * 100 + len(s) + q.n * 0
+}
+
+#test
+fn test_a_view_below_the_witnessed_store_keeps_it() {
+  assert_eq(via_bind(8), 5703, "via_bind");
+  assert_eq(via_loop(9), 6403, "via_loop");
+}
+
+#test
+fn test_an_independent_local_releases_plainly() {
+  assert_eq(apart(5), 1902, "apart");
+  assert_eq(apart_fmt(5), 1905, "apart_fmt");
+}
