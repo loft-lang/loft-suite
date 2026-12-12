@@ -1,0 +1,60 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A FN FIELD REWRITTEN AFTER A CALLEE WROTE IT RELEASES THE CALLEE'S CAPTURES (`@FR-L-CapOwn`,
+// `@FR-H-FreeTwice`).  A function writes a lambda into a fn field, hands the struct to a call
+// that writes the field again, then writes the field itself.  The record its own rewrite
+// displaces is the callee's, even where the callee's record took the place of the frame's: its
+// cascade runs and releases what the callee's lambda captured, once, and the frame's own
+// capture is released once by whoever holds it last.
+// Axes it MOVES: what the frame's rewrite captures (the frame's local, nothing); whether the
+// callee writes the field on this run; how the struct leaves (returned, not at all, an
+// argument).
+// Values by hand: each answer is the length or value the lambda in the field at that moment
+// captured.
+//
+// @catches: LOFT_NO_HANDED_BUILD_IDENTITY
+// @falsified-at: 7d213fce5a — interpret exit 1 -> 0, native exit 1 -> 0
+// CHANNEL: the answered values, and the leak check every suite run arms (a store left
+//   behind fails the cell; a store freed twice is a run-time error), on both backends.
+// ARMED: the leak check (`LOFT_LEAK_CHECK=1`, `LOFT_NATIVE_LEAK_CHECK=1`) every suite run sets.
+// HOLDS: every assertion passes on both backends, nothing leaks, nothing is freed twice.
+
+struct H { f: fn() -> integer, n: integer }
+
+fn set(h: H, k: integer) { w = [k, k]; h.f = fn() -> integer { len(w) * k }; }
+
+fn keep(h: H, k: integer) { if k > 5 { h.f = fn() -> integer { k }; } }
+
+fn over_the_local(write: boolean) -> H { z = [9, 9, 9, 9]; h = H { f: fn() -> integer { len(z) }, n: 0 }; if write { set(h, 3); } else { keep(h, 3); } h.f = fn() -> integer { len(z) + 1 }; assert(len(z) == 4, "the local after the rewrite: {len(z)}"); h }
+
+fn over_nothing(write: boolean) -> H { z = [9, 9, 9, 9]; h = H { f: fn() -> integer { len(z) }, n: 0 }; if write { set(h, 3); } else { keep(h, 3); } h.f = fn() -> integer { 5 }; h }
+
+fn stays(write: boolean) -> integer { z = [9, 9, 9, 9]; h = H { f: fn() -> integer { len(z) }, n: 0 }; if write { set(h, 3); } else { keep(h, 3); } h.f = fn() -> integer { len(z) + 1 }; h.f() }
+
+fn stays_over_nothing() -> integer { z = [9, 9, 9, 9]; h = H { f: fn() -> integer { len(z) }, n: 0 }; set(h, 3); h.f = fn() -> integer { 5 }; h.f() + len(z) }
+
+fn fill(h: H) { z = [9, 9, 9, 9]; h.f = fn() -> integer { len(z) }; set(h, 3); h.f = fn() -> integer { len(z) + 1 }; }
+
+fn test_the_rewrite_captures_the_local() {
+  a = over_the_local(true);
+  b = over_the_local(false);
+  assert(a.f() == 5 && b.f() == 5, "the frame's rewrite: {a.f()} {b.f()}");
+}
+
+fn test_the_rewrite_captures_nothing() {
+  a = over_nothing(true);
+  b = over_nothing(false);
+  assert(a.f() == 5 && b.f() == 5, "the frame's rewrite: {a.f()} {b.f()}");
+}
+
+fn test_the_struct_stays() {
+  assert(stays(true) == 5 && stays(false) == 5, "the frame's rewrite: {stays(true)} {stays(false)}");
+  assert(stays_over_nothing() == 9, "the rewrite and the local: {stays_over_nothing()}");
+}
+
+fn test_the_struct_is_an_argument() {
+  h = H { f: fn() -> integer { 0 }, n: 0 };
+  fill(h);
+  assert(h.f() == 5, "the frame's rewrite: {h.f()}");
+}
