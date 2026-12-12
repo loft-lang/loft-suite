@@ -1,16 +1,13 @@
 // Copyright (c) 2026 Jurjen Stellingwerff
 // SPDX-License-Identifier: LGPL-3.0-or-later
-// Was @catches LOFT_NO_CAPTURED_PARAM_HANDOVER, a cure only a plain parameter's `=` reaches, refused now
-// (`@FR-F-ParamNoAssign`) and admitted only by `LOFT_NO_VP_PARAM_ASSIGN=1`; this cell binds a
-// local instead, so the switch no longer moves it.  The defect it named: the parameter's next rebind frees the store the closure record still reads
-//
-// `@FR-F-ParamRebind` crossed with `@FR-L-CapHeap`: a whole rebind of a heap parameter is the
-// callee's own (a fresh store), and a closure that captures the parameter shares what the
-// parameter names AT THE BUILD.  So a parameter rebound before a closure is built and again
-// after it leaves the closure reading the store of the first rebind — called in the frame,
-// called after the frame returned it, per pass of a loop, kept from an earlier pass, for a
-// record and a vector — while a write through the parameter before any rebind still reaches
-// the caller (`@FR-F-ParamHeap`) and the caller's own value never changes.
+// `@FR-L-CapHeap`: a closure that captures a heap local shares what the local names AT THE
+// BUILD, and a whole rebind of the local is a fresh store of its own.  So a local bound from a
+// heap parameter, rebound before a closure is built and again after it, leaves the closure
+// reading the store of the first rebind — called in the frame, called after the frame
+// returned it, per pass of a loop, kept from an earlier pass, for a record and a vector —
+// while a write through the parameter before the local is bound still reaches the caller
+// (`@FR-F-ParamHeap`) and the caller's own value never changes.  (A parameter itself is never
+// the target of `=`, `@FR-F-ParamNoAssign`.)
 //
 // CHANNEL: the VALUES (hand-computed) and the store-lifetime gate (use after free, leak).
 // HOLDS: every cell, on every backend.
@@ -24,24 +21,27 @@
 
 struct S { n: integer, v: vector<integer> }
 
-fn called_here(a: S) -> integer { a = S { n: 7, v: [] }; f = fn() -> integer { a.n }; a = S { n: 50, v: [1] }; f() * 100 + a.n }
-fn handed_out(a: S) -> fn() -> integer { a = S { n: 7, v: [] }; f = fn() -> integer { a.n }; a = S { n: 50, v: [] }; f }
-fn per_pass(a: S, k: integer) -> integer {
+fn called_here(a0: S) -> integer { a = a0; a = S { n: 7, v: [] }; f = fn() -> integer { a.n }; a = S { n: 50, v: [1] }; f() * 100 + a.n }
+fn handed_out(a0: S) -> fn() -> integer { a = a0; a = S { n: 7, v: [] }; f = fn() -> integer { a.n }; a = S { n: 50, v: [] }; f }
+fn per_pass(a0: S, k: integer) -> integer {
+  a = a0;
   t = 0;
   for i in 0..k { a = S { n: i + 1, v: [] }; f = fn() -> integer { a.n }; a = S { n: 50, v: [] }; t = t * 10 + f(); }
   t * 100 + a.n
 }
-fn kept_from_the_first_pass(a: S) -> integer {
+fn kept_from_the_first_pass(a0: S) -> integer {
+  a = a0;
   g = fn() -> integer { -1 };
   t = 0;
   for i in 0..3 { a = S { n: i + 1, v: [] }; f = fn() -> integer { a.n }; if i == 0 { g = f; } a = S { n: 50, v: [] }; t = t * 10 + f(); }
   g() * 1000 + t
 }
-fn written_first(p: S) -> integer { p.n = 5; f = fn() -> integer { p.n }; p = S { n: 9, v: [] }; f() * 10 + p.n }
-fn a_vector(v: vector<integer>) -> integer { v = [7]; f = fn() -> integer { v[0] }; v = [50, 1]; f() * 100 + len(v) }
-fn a_vector_out(v: vector<integer>) -> fn() -> integer { v = [7, 7]; f = fn() -> integer { len(v) * 10 + v[0] }; v = [50]; f }
-fn a_vector_grown_first(v: vector<integer>) -> integer { v += [4]; f = fn() -> integer { len(v) }; v = [1]; f() * 10 + len(v) }
-fn a_vector_per_pass(v: vector<integer>) -> integer {
+fn written_first(p: S) -> integer { p.n = 5; q = p; f = fn() -> integer { q.n }; q = S { n: 9, v: [] }; f() * 10 + q.n }
+fn a_vector(v0: vector<integer>) -> integer { v = v0; v = [7]; f = fn() -> integer { v[0] }; v = [50, 1]; f() * 100 + len(v) }
+fn a_vector_out(v0: vector<integer>) -> fn() -> integer { v = v0; v = [7, 7]; f = fn() -> integer { len(v) * 10 + v[0] }; v = [50]; f }
+fn a_vector_grown_first(v: vector<integer>) -> integer { v += [4]; u = v; f = fn() -> integer { len(u) }; u = [1]; f() * 10 + len(u) }
+fn a_vector_per_pass(v0: vector<integer>) -> integer {
+  v = v0;
   g = fn() -> integer { -1 };
   t = 0;
   for i in 0..3 { v = [i + 1]; f = fn() -> integer { v[0] }; if i == 0 { g = f; } v = [50]; t = t * 10 + f(); }
