@@ -1,0 +1,76 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-B-Copy` — a choice whose arm names a whole local (`x = alt(n) ?? d`) binds a COPY of
+// that local on the path that takes it, also where `x` carries an owner witness
+// (`@FR-O-Witness`): a write through `x` leaves `d` as it was.  The witness releases the store
+// `x` owns and copies nothing, so the copy has to come from the arm itself; bound without it,
+// `x` aliased `d` and its write changed `d`.
+//
+// Cells, every value worked out by hand (`mk(k)`: field `k`; `alt(k)`: none when `k % 3 == 0`,
+// else `mk(2k)`; `d = mk(7)`; the answer is `d.k * 1000 + x.k` unless stated):
+//   first(1)    alt(1) = 2, +90 = 92, then x = mk(d.k + 40) = 47: 47 * 1000 + d.k 7    47007
+//   first(3)    d's copy 7, +90 = 97, d.k stays 7, the same mint                       47007
+//   rebound(1)  n <= 2: mk(41), +90                                                    7131
+//   rebound(3)  n > 2: alt(3) none, d's copy 7, +90                                    7097
+//   looped(1)   k 0: alt(0) none, d's copy 7 +1 = 8; k 1: alt(1) = 2 +1 = 3; t = 11      7011
+//   looped(3)   8, 3, then k 2: alt(2) = 4 +1 = 5, k 3: d's copy 8; t = 24              7024
+// @catches: LOFT_NO_WITNESSED_ARM_LIFT — a witnessed `x` takes the arm's record itself, so the write through `x` changes `d`.
+//
+// @falsified-by: tests/falsified/a-choice-arm-naming-a-local-copies-into-a-witnessed-binding.patch — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 2 assertion failures -> 0
+//   CHANNEL: the assertions on `d.k` after a write through `x`.
+//   WITNESS: `first(3)` answers 137097 on the control: the write through `x` reached `d`.
+//   HOLDS: `looped` answers alike on both trees (each pass binds a fresh copy).
+
+struct P { k: integer, t: text }
+
+fn mk(k: integer) -> P { P { k: k, t: "p{k}" } }
+
+fn alt(k: integer) -> P? { if k % 3 == 0 { null } else { mk(k * 2) } }
+
+fn first(n: integer) -> integer {
+  d = mk(7);
+  x = alt(n) ?? d;
+  x.k = x.k + 90;
+  y = d.k;
+  x = mk(y + 40);
+  x.k * 1000 + y
+}
+
+fn rebound(n: integer) -> integer {
+  d = mk(7);
+  x = mk(1);
+  if n > 2 {
+    x = alt(n) ?? d;
+  } else {
+    x = mk(n + 40);
+  }
+  x.k = x.k + 90;
+  d.k * 1000 + x.k
+}
+
+fn looped(n: integer) -> integer {
+  d = mk(7);
+  x = mk(1);
+  t = 0;
+  for k in 0..n + 1 {
+    x = alt(k) ?? d;
+    x.k = x.k + 1;
+    t += x.k;
+  }
+  d.k * 1000 + t
+}
+
+#test
+fn test_the_arm_copies_into_a_witnessed_binding() {
+  assert_eq(first(1), 47007, "first(1)");
+  assert_eq(first(3), 47007, "first(3)");
+  assert_eq(rebound(1), 7131, "rebound(1)");
+  assert_eq(rebound(3), 7097, "rebound(3)");
+}
+
+#test
+fn test_a_loop_pass_copies_afresh() {
+  assert_eq(looped(1), 7011, "looped(1)");
+  assert_eq(looped(3), 7024, "looped(3)");
+}

@@ -1,0 +1,120 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-O-Witness` — a local that owns a fresh record and is bound from a choice whose arm names
+// another local (`x = alt(n) ?? d`) has mixed ownership: the copy of `d` lives in a compiler
+// temp of that arm, and the `??` subject lives in the subject temp, so after the choice `x`
+// views a temp's store while the store it held before is its own.  The witness is what
+// releases that store; read as a mint, `x` took no witness, and either nobody released its
+// first store (`x` typed as a view) or both `x` and the temp released the choice's store (`x`
+// typed as an owner, which a later mint makes it).
+//
+// Cells, every value worked out by hand (`mk(k)`: field `k`; `alt(k)`: none when `k % 3 == 0`,
+// else `mk(2k)`; `d = mk(7)`):
+//   straight(1)  alt(1) = 2                                    2
+//   straight(3)  alt(3) none, the copy of d                    7
+//   looped(4)    k 1..4: 2, 4, d 7, 8                          21
+//   returned(1)  2 + the first x's 1                           3
+//   returned(3)  7 + 1                                         8
+//   then_mint(1) alt(1) = 2, then mk(2 + 40)                   42
+//   then_mint(3) d's copy 7, then mk(47)                       47
+//   branch(1)    n <= 2 takes mk(41)                           41
+//   branch(3)    n > 2: alt(3) none, d's copy                  7
+//   moved(n)     keep(x) hands x's even record 4 to y, x mints 6: 6 * 100 + 4 = 604, any n
+// `moved` is the local's store MOVED into a call (`y = keep(x)`, `x` not read again): the
+// witness holds that store too and lets it go with the move, or it releases `y`'s record at
+// `x`'s next mint.
+// @catches: LOFT_NO_WITNESS_ARM_LIFT — the witness reads the choice as an owned bind, so `x` keeps no witness: the store it held leaks, and an owner-typed `x` releases the choice's store beside the temp holding it.
+// @catches: LOFT_NO_LET_GO_WITNESS — the bound move leaves `__own_x` holding the store it moved, so `x`'s next mint releases `y`'s record.
+//
+// @falsified-by: tests/falsified/a-local-bound-from-a-choice-naming-another-local-has-one-owner.patch — interpret exit 1 -> 0, native exit 1 -> 0, native leaked kt=102 P×5 -> clean
+//   CHANNEL: a double free on both backends (`LOFT_STRICT_STORES`, which the runner sets), and
+//   the leak checks for the store a view-typed `x` held before the choice.
+//   ARMED: LOFT_STRICT_STORES=1, LOFT_LEAK_CHECK=1, which the runner sets.
+//   HOLDS: `straight`, `looped` and `returned` answer alike on both trees; `moved` is the
+//   LOFT_NO_LET_GO_WITNESS cure's, not the patch's.
+
+struct P { k: integer, t: text }
+
+fn mk(k: integer) -> P { P { k: k, t: "p{k}" } }
+
+fn alt(k: integer) -> P? { if k % 3 == 0 { null } else { mk(k * 2) } }
+
+fn keep(a: P) -> P { if a.k % 2 == 1 { return mk(a.k + 100); } a }
+
+fn straight(n: integer) -> integer {
+  d = mk(7);
+  x = mk(1);
+  x = alt(n) ?? d;
+  x.k
+}
+
+fn looped(n: integer) -> integer {
+  d = mk(7);
+  x = mk(1);
+  t = 0;
+  for k in 1..n + 1 {
+    x = alt(k) ?? d;
+    t += x.k;
+  }
+  t
+}
+
+fn returned(n: integer) -> P {
+  d = mk(7);
+  x = mk(1);
+  y = x.k;
+  x = alt(n) ?? d;
+  x.k += y;
+  x
+}
+
+fn then_mint(n: integer) -> integer {
+  d = mk(7);
+  x = alt(n) ?? d;
+  y = x.k;
+  x = mk(y + 40);
+  x.k
+}
+
+fn branch(n: integer) -> integer {
+  d = mk(7);
+  x = mk(1);
+  if n > 2 {
+    x = alt(n) ?? d;
+  } else {
+    x = mk(n + 40);
+  }
+  x.k
+}
+
+fn moved(n: integer) -> integer {
+  x = mk(4);
+  y = keep(x);
+  x = alt(n) ?? y;
+  x = mk(6);
+  x.k * 100 + y.k
+}
+
+#test
+fn test_a_view_typed_local_releases_what_it_held() {
+  assert_eq(straight(1), 2, "straight(1)");
+  assert_eq(straight(3), 7, "straight(3)");
+  assert_eq(looped(4), 21, "looped(4)");
+  assert_eq(returned(1).k, 3, "returned(1)");
+  assert_eq(returned(3).k, 8, "returned(3)");
+}
+
+#test
+fn test_an_owner_typed_local_does_not_release_the_choices_store() {
+  assert_eq(then_mint(1), 42, "then_mint(1)");
+  assert_eq(then_mint(3), 47, "then_mint(3)");
+  assert_eq(branch(1), 41, "branch(1)");
+  assert_eq(branch(3), 7, "branch(3)");
+}
+
+#test
+fn test_a_moved_store_leaves_the_witness() {
+  assert_eq(moved(1), 604, "moved(1)");
+  assert_eq(moved(3), 604, "moved(3)");
+}
