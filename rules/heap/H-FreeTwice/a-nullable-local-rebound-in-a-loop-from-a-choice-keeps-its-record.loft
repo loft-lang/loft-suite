@@ -1,0 +1,135 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @catches: LOFT_NO_STASH_DISTINCT_TAIL — the switch frees the displaced record plainly after the bind, which on a later pass is the record just bound: what this program reads.
+// @falsified-by: tests/falsified/a-nullable-local-rebound-in-a-loop-from-a-choice-keeps-its-record.patch — interpret exit 1 -> 0; native INERT (the C backend never had the defect)
+//
+// A NULLABLE LOCAL REBOUND IN A LOOP FROM A CHOICE KEEPS ITS RECORD (`@FR-H-FreeTwice`).
+// `x = if c { P { … } } else { null };` inside a loop, `x` a nullable record.  The arm that builds
+// the record builds it in a buffer of the frame's own, and `x` takes that buffer's store; on the
+// next pass the buffer is filled again and `x` takes the same store.  The rebind releases what
+// `x` held before only when it is another store than the one just bound.  Releasing it without
+// that test freed the record `x` now holds: a use after free when the loop ends normally, a
+// second free when a `return` leaves the loop on a later pass.  Each test rebinds from an `if`
+// or a `match` whose other arm is null, with and without a `return` out of the loop; the
+// controls bind a literal directly, or choose between two literals.
+//
+// Axes this file MOVES:  the choice (`if`, `match`); a `return` out of the loop (none, ahead
+//                        of the rebind, after it); the arm taken (the record, the null).
+// Axes it HOLDS FIXED:   one record type with one integer field; the loop runs 0..3.
+//
+// Values by hand: f(k) answers 0 when the loop leaves at pass k, else the last pass's record,
+// 2 + 20 = 22, or -1 for the null.  Over k in 0..4 that is 0 + 0 + 0 + 22 = 22, or -1.
+//
+//   CHANNEL: the run's re-free report ("a store was freed twice") and its use-after-free check;
+//   the leak check holds that the record is still released once.
+//   ARMED: LOFT_POISON=1 and LOFT_STRICT_STORES=1, which the suite sets on every run.
+//   HOLDS: every value is right on both trees; only the second release differs.
+
+struct P { v: integer }
+
+fn by_if(k: integer, c: boolean) -> integer {
+  x: P? = P { v: 100 };
+  for i in 0..3 {
+    if i == k { return 0; }
+    x = if c { P { v: i + 20 } } else { null };
+  }
+  if x { x.v } else { -1 }
+}
+
+fn by_match(k: integer, c: boolean) -> integer {
+  x: P? = P { v: 100 };
+  for i in 0..3 {
+    if i == k { return 0; }
+    x = match c { true => P { v: i + 20 }, false => null };
+  }
+  if x { x.v } else { -1 }
+}
+
+fn exit_after(k: integer, c: boolean) -> integer {
+  x: P? = P { v: 100 };
+  for i in 0..3 {
+    x = if c { P { v: i + 20 } } else { null };
+    if i == k { return 0; }
+  }
+  if x { x.v } else { -1 }
+}
+
+fn no_exit(c: boolean) -> integer {
+  x: P? = P { v: 100 };
+  for i in 0..3 {
+    x = if c { P { v: i + 20 } } else { null };
+  }
+  if x { x.v } else { -1 }
+}
+
+fn control_direct(k: integer) -> integer {
+  x: P? = P { v: 100 };
+  for i in 0..3 {
+    if i == k { return 0; }
+    x = P { v: i + 20 };
+  }
+  if x { x.v } else { -1 }
+}
+
+fn control_two_records(k: integer, c: boolean) -> integer {
+  x = P { v: 100 };
+  for i in 0..3 {
+    if i == k { return 0; }
+    x = if c { P { v: i + 20 } } else { P { v: i + 30 } };
+  }
+  x.v
+}
+
+#test
+fn test_an_if_with_a_null_arm() {
+  t = 0;
+  n = 0;
+  for k in 0..4 {
+    t += by_if(k, true);
+    n += by_if(k, false);
+  }
+  assert(t == 22 && n == -1, "if: {t} {n}");
+}
+
+#test
+fn test_a_match_with_a_null_arm() {
+  t = 0;
+  for k in 0..4 {
+    t += by_match(k, true);
+  }
+  assert(t == 22, "match: {t}");
+}
+
+#test
+fn test_a_return_after_the_rebind() {
+  t = 0;
+  for k in 0..4 {
+    t += exit_after(k, true);
+  }
+  assert(t == 22, "after: {t}");
+}
+
+#test
+fn test_no_return_out_of_the_loop() {
+  assert(no_exit(true) == 22 && no_exit(false) == -1, "no exit: {no_exit(true)} {no_exit(false)}");
+}
+
+#test
+fn test_control_a_literal_bound_directly() {
+  t = 0;
+  for k in 0..4 {
+    t += control_direct(k);
+  }
+  assert(t == 22, "direct: {t}");
+}
+
+#test
+fn test_control_a_choice_of_two_records() {
+  t = 0;
+  n = 0;
+  for k in 0..4 {
+    t += control_two_records(k, true);
+    n += control_two_records(k, false);
+  }
+  assert(t == 22 && n == 32, "two records: {t} {n}");
+}
