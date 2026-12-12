@@ -1,0 +1,142 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A STRUCT HANDED TO A CALL AND THEN RETURNED KEEPS EACH CAPTURE ONCE (`@FR-L-CapOwn`,
+// `@FR-H-FreeTwice`, loft#2889).  A function builds a struct whose fn field captures its own
+// local, hands the struct to a call that may write the field again, and returns the struct.
+// The local's store is freed once: by the record the field holds when the struct leaves, on
+// every run — whether the call replaced the lambda, kept it, or wrote one that captures
+// nothing — and the function may read the local after the call.
+// Axes it MOVES: what the callee writes (a capturing lambda, a lambda that captures nothing,
+// nothing on this run); what the frame captured (a vector, a struct, text, two stores); how the
+// struct leaves (returned, an argument, returned on one path only, not at all); where the build
+// sits (the body, an inner block); how often the callee runs (once, twice, in a loop); whether
+// the callee calls the field first, and whether the frame mutates the local after the call.
+// Values by hand: each answer is the length or value the lambda in the field at that moment
+// captured.
+//
+// @catches: LOFT_NO_EXIT_CAPTURE_HANDOVER
+// @falsified-at: 7d213fce5a — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 2 assertion failures -> 0
+// CHANNEL: the answered values, and the leak check every suite run arms (a store left
+//   behind fails the cell; a store freed twice is a run-time error), on both backends.
+// ARMED: the leak check (`LOFT_LEAK_CHECK=1`, `LOFT_NATIVE_LEAK_CHECK=1`) every suite run sets.
+// HOLDS: every assertion passes on both backends, nothing leaks, nothing is freed twice.
+
+struct H { f: fn() -> integer, n: integer }
+
+struct S { v: integer }
+
+fn set(h: H, k: integer) { w = [k, k]; h.f = fn() -> integer { len(w) * k }; }
+
+fn keep(h: H, k: integer) { if k > 5 { h.f = fn() -> integer { k }; } }
+
+fn seven(h: H) { h.f = fn() -> integer { 7 }; }
+
+fn peek(h: H, k: integer) -> integer { a = h.f(); w = [k, k]; h.f = fn() -> integer { len(w) * k }; a }
+
+fn vec_set() -> H { z = [9, 9, 9, 9]; h = H { f: fn() -> integer { len(z) }, n: 0 }; set(h, 3); assert(len(z) == 4, "the local after the call: {len(z)}"); h }
+
+fn vec_keep() -> H { z = [9, 9, 9, 9]; h = H { f: fn() -> integer { len(z) }, n: 0 }; keep(h, 3); assert(len(z) == 4, "the local after the call: {len(z)}"); h }
+
+fn vec_seven() -> H { z = [9, 9, 9, 9]; h = H { f: fn() -> integer { len(z) }, n: 0 }; seven(h); assert(len(z) == 4, "the local after the call: {len(z)}"); h }
+
+fn vec_peek() -> H { z = [9, 9, 9, 9]; h = H { f: fn() -> integer { len(z) }, n: 0 }; a = peek(h, 3); assert(a == 4, "the callee read the first lambda: {a}"); h }
+
+fn vec_twice() -> H { z = [9, 9, 9, 9]; h = H { f: fn() -> integer { len(z) }, n: 0 }; keep(h, 3); set(h, 4); keep(h, 1); assert(len(z) == 4, "the local after the calls: {len(z)}"); h }
+
+fn vec_loop() -> H { z = [9, 9, 9, 9]; h = H { f: fn() -> integer { len(z) }, n: 0 }; for i in 1..5 { set(h, i); } assert(len(z) == 4, "the local after the loop: {len(z)}"); h }
+
+fn vec_grown() -> H { z = [9, 9, 9, 9]; h = H { f: fn() -> integer { len(z) }, n: 0 }; keep(h, 3); z += [1]; assert(len(z) == 5, "the local grew: {len(z)}"); h }
+
+fn struct_set() -> H { z = S { v: 12 }; h = H { f: fn() -> integer { z.v }, n: 0 }; set(h, 3); assert(z.v == 12, "the local after the call: {z.v}"); h }
+
+fn struct_keep() -> H { z = S { v: 12 }; h = H { f: fn() -> integer { z.v }, n: 0 }; keep(h, 3); h }
+
+fn text_set() -> H { z = "abc"; h = H { f: fn() -> integer { len(z) }, n: 0 }; set(h, 3); assert(len(z) == 3, "the text after the call: {len(z)}"); h }
+
+fn two_keep() -> H { z = [9, 9, 9, 9]; s = S { v: 7 }; h = H { f: fn() -> integer { len(z) + s.v }, n: 0 }; keep(h, 3); h }
+
+fn two_set() -> H { z = [9, 9, 9, 9]; s = S { v: 7 }; h = H { f: fn() -> integer { len(z) + s.v }, n: 0 }; set(h, 3); assert(len(z) + s.v == 11, "the locals after the call"); h }
+
+fn one_path(p: boolean) -> H { z = [9, 9, 9, 9]; h = H { f: fn() -> integer { len(z) }, n: 0 }; set(h, 3); if p { return h; } H { f: fn() -> integer { 9 }, n: 1 } }
+
+fn not_returned() -> integer { z = [9, 9, 9, 9]; h = H { f: fn() -> integer { len(z) }, n: 0 }; set(h, 3); assert(len(z) == 4, "the local after the call: {len(z)}"); h.f() }
+
+fn inner_block() -> H { h = H { f: fn() -> integer { 0 }, n: 0 }; { z = [9, 9, 9, 9]; h.f = fn() -> integer { len(z) }; set(h, 3); } h }
+
+fn fill(h: H, replace: boolean) { z = [9, 9, 9, 9]; h.f = fn() -> integer { len(z) }; if replace { set(h, 3); } else { keep(h, 3); } }
+
+fn test_a_call_replaces_the_lambda() {
+  h = vec_set();
+  assert(h.f() == 6, "the callee's lambda: {h.f()}");
+}
+
+fn test_a_call_keeps_the_lambda() {
+  h = vec_keep();
+  assert(h.f() == 4, "the frame's lambda: {h.f()}");
+}
+
+fn test_a_call_writes_a_lambda_that_captures_nothing() {
+  h = vec_seven();
+  assert(h.f() == 7, "the callee's lambda: {h.f()}");
+}
+
+fn test_the_callee_calls_the_field_first() {
+  h = vec_peek();
+  assert(h.f() == 6, "the callee's lambda: {h.f()}");
+}
+
+fn test_three_calls() {
+  h = vec_twice();
+  assert(h.f() == 8, "the last lambda written: {h.f()}");
+}
+
+fn test_calls_in_a_loop() {
+  h = vec_loop();
+  assert(h.f() == 8, "the last lambda written: {h.f()}");
+}
+
+fn test_the_local_grows_after_the_call() {
+  h = vec_grown();
+  assert(h.f() == 5, "the frame's lambda sees the grown local: {h.f()}");
+}
+
+fn test_a_struct() {
+  a = struct_set();
+  b = struct_keep();
+  assert(a.f() == 6 && b.f() == 12, "each struct's lambda: {a.f()} {b.f()}");
+}
+
+fn test_text() {
+  h = text_set();
+  assert(h.f() == 6, "the callee's lambda: {h.f()}");
+}
+
+fn test_two_stores() {
+  a = two_set();
+  b = two_keep();
+  assert(a.f() == 6 && b.f() == 11, "each struct's lambda: {a.f()} {b.f()}");
+}
+
+fn test_returned_on_one_path() {
+  a = one_path(true);
+  b = one_path(false);
+  assert(a.f() == 6 && b.f() == 9, "each path's struct: {a.f()} {b.f()}");
+}
+
+fn test_not_returned() {
+  assert(not_returned() == 6, "the callee's lambda: {not_returned()}");
+}
+
+fn test_an_inner_block() {
+  h = inner_block();
+  assert(h.f() == 6, "the callee's lambda: {h.f()}");
+}
+
+fn test_the_struct_is_an_argument() {
+  a = H { f: fn() -> integer { 0 }, n: 0 };
+  fill(a, true);
+  b = H { f: fn() -> integer { 0 }, n: 0 };
+  fill(b, false);
+  assert(a.f() == 6 && b.f() == 4, "each struct's lambda: {a.f()} {b.f()}");
+}

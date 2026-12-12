@@ -1,0 +1,142 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#2890, `@FR-H-Drop` / `@FR-H-DropOnce` / `@FR-L-OutOfLine` — a container's death runs its
+// own hook and then its members', and a member whose type is the record's own type, or reaches
+// it through another type, is a member like any other.  Such a member is out of line (its
+// field holds the number of a child record), and the cascade reads it there; a literal built
+// for it in a store of its own is moved into the child, so its hooks run once, as the child's.
+//
+// Cells, every trace worked out by hand:
+//   c_self      a child of the record's own type                         d1,d2
+//   c_chain     three deep, built by nested literals                     d1,d2,d3
+//   c_mutual    through another type (`N.next: Link?`, `Link { n: N }`) d1,d2
+//   c_holder    a holder off the cycle, its member on it                 h1,d1,d2
+//   c_variant   a struct-enum variant holds the parent                   d1,d2
+//   c_call      the chain built inside a call and returned               d1,d2,d3
+//   c_loop      a chain grown front-first in a loop                      d3,d2,d1
+//   c_member    another hooked member beside the child: the record's hook, its other member,
+//               then the child of its own type                           n1,r1,n2,r2
+//   c_tree      two children of the own type, last declared first        t1,t3,t2,t4
+//   c_null      an absent child runs nothing                             d1
+//   c_long      11 901 links, ids 100 to 12 000 (past the 10 000-frame call limit): the child of the own type is
+//               released last, so the self-call is a jump (`@FR-R-TailSelf`); the hook notes
+//               every 4 000th id                                         d12000,d8000,d4000
+// The boundary that must NOT move: an inline nullable member of another type (c_inline) and an
+// overwritten field (`@FR-H-Drop-Not`, c_overwrite: the displaced child runs no hook).
+//
+// @falsified-at: 7d213fce5a — interpret exit 1 -> 0, interpret 5 assertion failures -> 0, native exit 1 -> 0, native 10 assertion failures -> 0
+//   CHANNEL: the assertion channel — the traces.
+//   WITNESS: on 7d213fce5a `self: a1,d1, want a1,d1,d2` (the child's hook never ran) and
+//   `long: a12000,d12000, want a12000,d12000,d8000,d4000`.
+//   HOLDS: leak and free-refusal are equal on both trees.
+//   The switch `LOFT_NO_CHILD_LITERAL_MOVE=1` fails c_mutual and c_call: a literal's own
+//   store runs its hooks a second time when the function ends.
+
+fn trace_path() -> text { return "loft_2890_cascade_trace.tmp"; }
+
+fn note(s: text) {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  if cur != "" { cur += ","; }
+  cur += s;
+  bytes: vector<u8> = [];
+  for c in cur { bytes += [c as u8 ?? 0]; }
+  if !write_bytes(trace_path(), bytes) { println("trace write failed"); }
+}
+
+fn drain() -> text {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  empty: vector<u8> = [];
+  if !write_bytes(trace_path(), empty) { println("trace clear failed"); }
+  return cur;
+}
+
+fn ok(nm: text, got: text, want: text) { assert(got == want, "{nm}: {got}, want {want}"); }
+
+struct N { id: integer, next: N? }
+operator drop(self: N) { if self.id < 100 || self.id % 4000 == 0 { note("d{self.id}"); } }
+
+struct Link { n: M }
+struct M { id: integer, next: Link? }
+operator drop(self: M) { note("d{self.id}"); }
+
+struct H { id: integer, head: N? }
+operator drop(self: H) { note("h{self.id}"); }
+
+enum Next { Done, More { n: V } }
+struct V { id: integer, next: Next }
+operator drop(self: V) { note("d{self.id}"); }
+
+struct R { id: integer }
+operator drop(self: R) { note("r{self.id}"); }
+struct P { id: integer, r: R, next: P? }
+operator drop(self: P) { note("n{self.id}"); }
+
+struct T { id: integer, l: T?, r: T? }
+operator drop(self: T) { note("t{self.id}"); }
+
+struct L { id: integer }
+operator drop(self: L) { note("l{self.id}"); }
+struct Q { id: integer, c: L? }
+operator drop(self: Q) { note("q{self.id}"); }
+
+fn three(i: integer) -> N { N { id: i, next: N { id: i + 1, next: N { id: i + 2, next: null } } } }
+
+fn c_self() { a = N { id: 1, next: N { id: 2, next: null } }; note("a{a.id}"); }
+fn c_chain() { a = N { id: 1, next: N { id: 2, next: N { id: 3, next: null } } }; note("a{a.id}"); }
+fn c_mutual() { a = M { id: 1, next: Link { n: M { id: 2, next: null } } }; note("a{a.id}"); }
+fn c_holder() { a = H { id: 1, head: N { id: 1, next: N { id: 2, next: null } } }; note("a{a.id}"); }
+fn c_variant() { a = V { id: 1, next: More { n: V { id: 2, next: Done } } }; note("a{a.id}"); }
+fn c_call() { a = three(1); note("a{a.id}"); }
+fn c_loop() { a = N { id: 1, next: null }; for i in 2..4 { a = N { id: i, next: a }; } note("a{a.id}"); }
+fn c_member() { a = P { id: 1, r: R { id: 1 }, next: P { id: 2, r: R { id: 2 }, next: null } }; note("a{a.id}"); }
+fn c_tree() { a = T { id: 1, l: T { id: 2, l: null, r: T { id: 4, l: null, r: null } }, r: T { id: 3, l: null, r: null } }; note("a{a.id}"); }
+fn c_null() { a = N { id: 1, next: null }; note("a{a.id}"); }
+fn c_long() { a = N { id: 100, next: null }; for i in 101..12001 { a = N { id: i, next: a }; } note("a{a.id}"); }
+fn c_inline() { a = Q { id: 1, c: L { id: 5 } }; note("a{a.id}"); }
+fn c_overwrite() { a = N { id: 1, next: N { id: 2, next: null } }; a.next = N { id: 9, next: null }; note("w"); }
+
+#test
+fn test_a_child_of_the_records_own_type() {
+  drain();
+  c_self(); ok("self", drain(), "a1,d1,d2");
+  c_chain(); ok("chain", drain(), "a1,d1,d2,d3");
+  c_null(); ok("null", drain(), "a1,d1");
+}
+
+#test
+fn test_a_cycle_through_another_type() {
+  drain();
+  c_mutual(); ok("mutual", drain(), "a1,d1,d2");
+  c_holder(); ok("holder", drain(), "a1,h1,d1,d2");
+  c_variant(); ok("variant", drain(), "a1,d1,d2");
+}
+
+#test
+fn test_every_way_the_chain_is_built() {
+  drain();
+  c_call(); ok("call", drain(), "a1,d1,d2,d3");
+  c_loop(); ok("loop", drain(), "a3,d3,d2,d1");
+}
+
+#test
+fn test_the_order_among_members() {
+  drain();
+  c_member(); ok("member", drain(), "a1,n1,r1,n2,r2");
+  c_tree(); ok("tree", drain(), "a1,t1,t3,t2,t4");
+}
+
+#test
+fn test_a_long_chain_takes_no_frame_per_link() {
+  drain();
+  c_long(); ok("long", drain(), "a12000,d12000,d8000,d4000");
+}
+
+#test
+fn test_the_boundary_that_does_not_move() {
+  drain();
+  c_inline(); ok("inline", drain(), "a1,q1,l5");
+  c_overwrite(); ok("overwrite", drain(), "w,d1,d9");
+}

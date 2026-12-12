@@ -1,0 +1,136 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @catches: LOFT_NO_VP_COMPOUND_PLACE — the switch rebinds the shared name to the operator's answer: the caller's record keeps its value and the record the rebind displaced is never freed (loft#2894).
+//
+// A COMPOUND WRITE THROUGH A SHARED NAME WRITES THE PLACE IT STANDS FOR (`@FR-Op-Compound`).
+// `p ⊕= q` with the program's `operator` composes `p.m(q)` and writes the answer INTO the place
+// `p` stands for.  A record parameter, a loop variable and a pattern capture are bound shared:
+// each stands for the place it was handed, so the caller's record, the element and the subject
+// take the answer, as an append through the same names reaches them.
+//
+// ── a-record-parameter-writes-the-callers-record ──
+//
+// A RECORD PARAMETER WRITES THE CALLER'S RECORD (`@FR-Op-Compound`).  `route += more` on
+// `route: CpPath` grows the caller's path from 1 step to 2, as the same on a vector grows the
+// caller's vector.  Twice on a record with a text and a vector: "t" + "y" + "y" and [1, 9, 9].
+// An operator answering its own `self` writes the place with what it holds: 3 stays 3.
+//
+// @falsified-at: 7d213fce5a — interpret exit 1 -> 0, interpret 3 assertion failures -> 0, native exit 1 -> 0, native 6 assertion failures -> 0
+// CHANNEL: the assertion — the caller's path keeps 1 step; under the store checks the rebind's
+// record is reported never freed.
+// ARMED: none.
+// WITNESS: 2 steps; "tyy" with [1,9,9]; 3.
+// HOLDS: `route += more` on a `vector<integer>` parameter, which grew the caller's already.
+//
+// ── a-loop-variable-writes-the-element ──
+//
+// A LOOP VARIABLE WRITES THE ELEMENT (`@FR-Op-Compound`, `@FR-I-Item`).  `for p in paths { p +=
+// more; }` gives each path 2 steps; over a `vector<CpShape>`, `x += …` answering another variant
+// makes every element that variant; a hundred rounds leave a hundred steps.
+//
+// @falsified-at: 7d213fce5a — interpret exit 1 -> 0, interpret 3 assertion failures -> 0, native exit 1 -> 0, native 6 assertion failures -> 0
+// CHANNEL: the assertion — every path keeps 1 step, every shape its variant.
+// ARMED: none.
+// WITNESS: 2 2; Dot Dot; 100.
+// HOLDS: `for row in grid { row += [0]; }`, which grew each row already.
+//
+// ── a-pattern-capture-writes-the-subject ──
+//
+// A PATTERN CAPTURE WRITES THE SUBJECT (`@FR-Op-Compound`, `@FR-P-Cap-View`).  `match h {
+// CpHolder { p, n } => p += CpPos { x: 10 } }` writes `h.p`: 1 + 10 = 11.  A closure writing a
+// captured record parameter the same way reaches the caller: 11 and 11.
+//
+// @falsified-at: 7d213fce5a — interpret exit 1 -> 0, interpret 3 assertion failures -> 0, native exit 1 -> 0, native 6 assertion failures -> 0
+// CHANNEL: the assertion — `h.p.x` stays 1.
+// ARMED: none.
+// WITNESS: 11; 11 11.
+// HOLDS: the closure, which wrote the caller's record on both builds.
+//
+// ── an-enum-parameter-writes-the-callers-enum ──
+//
+// AN ENUM PARAMETER WRITES THE CALLER'S ENUM (`@FR-Op-Compound`).  `s += …` on `s: CpShape`,
+// the operator answering a `Dot`: a local declared `CpShape` holding a `Box`, and an element of a
+// `vector<CpShape>`, read `Dot {w:7}` after the call; a literal handed on is no place.  A place
+// typed as one variant is refused at the call (the cell beside this one).
+//
+// @falsified-at: 7d213fce5a — interpret exit 1 -> 0, interpret 4 assertion failures -> 0, native exit 1 -> 0, native 8 assertion failures -> 0
+// CHANNEL: the assertion — the caller's local and element keep their Box.
+// ARMED: none.
+// WITNESS: Dot {w:7} twice.
+// HOLDS: the literal argument, which ran on both builds.
+
+struct CpPath { steps: vector<integer> }
+operator plus(self: CpPath, o: CpPath) -> CpPath {
+  r = CpPath { steps: [] };
+  for s in self.steps { r.steps += [s]; }
+  for s in o.steps { r.steps += [s]; }
+  r
+}
+struct CpBag { tag: text, xs: vector<integer> }
+operator plus(self: CpBag, o: CpBag) -> CpBag {
+  r = CpBag { tag: self.tag + o.tag, xs: [] };
+  for x in self.xs { r.xs += [x]; }
+  for x in o.xs { r.xs += [x]; }
+  r
+}
+struct CpEcho { n: integer }
+operator plus(self: CpEcho, o: CpEcho) -> CpEcho { self }
+enum CpShape { Dot { w: integer }, Box { w: integer, h: integer } }
+operator plus(self: CpShape, o: CpShape) -> CpShape { Dot { w: 7 } }
+struct CpPos { x: integer }
+operator plus(self: CpPos, o: CpPos) -> CpPos { CpPos { x: self.x + o.x } }
+struct CpHolder { p: CpPos, n: integer }
+
+fn cp_extend(route: CpPath, more: CpPath) { route += more; }
+fn cp_grow(b: CpBag) { b += CpBag { tag: "y", xs: [9] }; }
+fn cp_echo(e: CpEcho) { e += CpEcho { n: 5 }; }
+fn cp_reshape(s: CpShape) { s += Dot { w: 1 }; }
+fn cp_closure(p: CpPos) -> integer { c = fn() { p += CpPos { x: 10 }; }; c(); p.x }
+
+#test
+fn test_a_record_parameter_writes_the_callers_record() {
+  p = CpPath { steps: [1] };
+  cp_extend(p, CpPath { steps: [7] });
+  assert(len(p.steps) == 2, "path: {len(p.steps)}");
+  b = CpBag { tag: "t", xs: [1] };
+  cp_grow(b);
+  cp_grow(b);
+  assert(b.tag == "tyy" && "{b.xs}" == "[1,9,9]", "bag: {b.tag} {b.xs}");
+  e = CpEcho { n: 3 };
+  cp_echo(e);
+  assert(e.n == 3, "echo: {e.n}");
+}
+
+#test
+fn test_a_loop_variable_writes_the_element() {
+  paths = [CpPath { steps: [1] }, CpPath { steps: [2] }];
+  more = CpPath { steps: [9] };
+  for p in paths { p += more; }
+  assert(len(paths[0].steps) == 2 && len(paths[1].steps) == 2, "paths");
+  vs: vector<CpShape> = [Box { w: 1, h: 2 }, Dot { w: 3 }];
+  for x in vs { x += Dot { w: 1 }; }
+  assert("{vs[0]} {vs[1]}" == "Dot {{w:7}} Dot {{w:7}}", "shapes: {vs[0]} {vs[1]}");
+  bs = [CpBag { tag: "v", xs: [] }];
+  for i in 0..100 { for x in bs { x += CpBag { tag: "", xs: [i] }; } }
+  assert(len(bs[0].xs) == 100, "rounds: {len(bs[0].xs)}");
+}
+
+#test
+fn test_a_pattern_capture_writes_the_subject() {
+  h = CpHolder { p: CpPos { x: 1 }, n: 0 };
+  match h { CpHolder { p, n } => { p += CpPos { x: 10 }; } }
+  assert(h.p.x == 11, "capture: {h.p.x}");
+  a = CpPos { x: 1 };
+  r = cp_closure(a);
+  assert(r == 11 && a.x == 11, "closure: {r} {a.x}");
+}
+
+#test
+fn test_an_enum_parameter_writes_the_callers_enum() {
+  a: CpShape = Box { w: 1, h: 2 };
+  cp_reshape(a);
+  vs: vector<CpShape> = [Box { w: 3, h: 4 }];
+  cp_reshape(vs[0]);
+  cp_reshape(Box { w: 5, h: 6 });
+  assert("{a} {vs[0]}" == "Dot {{w:7}} Dot {{w:7}}", "enum: {a} {vs[0]}");
+}
