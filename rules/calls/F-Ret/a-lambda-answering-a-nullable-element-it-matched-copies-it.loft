@@ -1,0 +1,68 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-F-Ret`, `@FR-O-Buffer` — A LAMBDA ANSWERING A NULLABLE ELEMENT IT MATCHED COPIES IT.
+// `fn(p: vector<S?>) -> S? { match p { [a, ..] => a, _ => null } }` binds `a` to the first
+// element, a `__nullable<S>` record inside the caller's vector, and answers its payload.  That
+// local holds a record of another definition than the answer's, so it is never the lambda's
+// return buffer: the answer is copied out.  Renamed onto the buffer instead, the lambda's
+// release of the displaced store freed the caller's vector wherever the element was null — the
+// vector read as empty after the call, or a double free at the caller's own release.  Every
+// answer is the copy's: a null element, a present one, called again in a loop, beside the named
+// function of the same body.
+//
+// Axes this file MOVES:  the element (null, present); the callee (a lambda, a named function);
+//   the call (once, in a loop).
+// Axes it HOLDS FIXED:   a vector of a nullable one-field struct; a `[a, ..]` pattern.
+// Cross-backend; `main` runs every cell so the leak gate reads the file.
+//
+// @falsified-at: 7d213fce5a — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 1 assertion failures -> 0
+// @catches: LOFT_NO_RET_TYPE_MATCH — the switch lets a local of another record be the return buffer again, so the lambda renames `a` onto it and its release of the displaced store frees the caller's vector.
+// CHANNEL: the asserts, the leak gate, and LOFT_STRICT_STORES=1 (a use after free).
+// ARMED: no instrument.
+// WITNESS: each message prints the answer and the vector it read.
+// HOLDS: `1466-a-call-result-takes-the-callees-pass-two-borrow-list` (O-Witness) beside it.
+
+struct S66 { a: integer }
+
+fn head(p: vector<S66?>) -> S66? {
+  match p {
+    [a, ..] => a,
+    _ => null
+  }
+}
+
+fn shown(r: S66?) -> text {
+  if r == null { "none" } else { "{r!.a}" }
+}
+
+#test
+fn test_a_null_element_in_a_loop() {
+  head_ref = fn(p: vector<S66?>) -> S66? { match p { [a, ..] => a, _ => null } };
+  q: vector<S66?> = [null, S66 { a: 3 }];
+  for _ in 0..3 {
+    r = head_ref(q);
+    assert_eq(shown(r), "none", "the lambda's answer");
+    assert_eq(len(q), 2, "the vector after the lambda");
+    s = head(q);
+    assert_eq(shown(s), "none", "the named function's answer");
+    assert_eq(shown(q[1]), "3", "the second element");
+  }
+}
+
+#test
+fn test_a_present_element_in_a_loop() {
+  head_ref = fn(p: vector<S66?>) -> S66? { match p { [a, ..] => a, _ => null } };
+  q: vector<S66?> = [S66 { a: 7 }, null];
+  for _ in 0..3 {
+    r = head_ref(q);
+    assert_eq(shown(r), "7", "the lambda's answer");
+    assert_eq(len(q), 2, "the vector after the lambda");
+    assert_eq(shown(q[0]), "7", "the first element, untouched");
+  }
+}
+
+fn main() {
+  test_a_null_element_in_a_loop();
+  test_a_present_element_in_a_loop();
+}
