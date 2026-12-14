@@ -1,0 +1,97 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @catches: LOFT_NO_RESERVED_FIRST_LIFT — the join bind is written out per arm as a reassignment, each arm binds a VIEW of the place it chose, and a write into that place after the bind is read back through the binding (`50` where the copy holds `1`).
+//
+// A JOIN BIND WHOSE FIELD A LATER `??` READS IS A COPY (`@FR-B-Copy`).  `t = if c { h.node }
+// else { h.alt }` holds a copy of the arm it took, as `t = h.node` does: a write into `h.node`
+// after the bind is not seen through `t`.  A later `t.next ?? d` binds a temp that depends on
+// `t`, and that temp is declared at the head of the frame, so the scope pass registers `t`'s
+// slot before `t`'s own bind runs.  Registered is not bound: the bind is still `t`'s FIRST, and
+// it keeps the copy a first join bind takes.
+//
+// Values by hand: h.node.p.x = 1, h.alt.p.x = 7, the default for `t.next` is 3; each case
+// writes 50 into the place it bound after the bind.
+//   ifp     a parameter, `if`, the then arm       -> "1 3"
+//   matchp  a parameter, `match`, the first arm   -> "1 3"
+//   elsep   a parameter, `if`, the else arm       -> "7 3"
+//   vecp    a parameter, `if`, a vector field write -> "1 3"
+//   ifl     a local, `if`                          -> "1 3"
+//   elem    a vector element, `if`                 -> "1 3"
+//   loop    a local in a loop, the place written 10 more each pass -> "1,3;7,3;"
+//
+// Axes this file MOVES: the join (`if`, `match`), which arm runs, parameter or local base,
+// record field or vector element, a scalar field or a vector field written, in a loop or not.
+// Axes it HOLDS FIXED: the dependent is a `??` on a nullable field of the binding; one write.
+//
+// @falsified-at: d460a94fd9 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit
+//   1 -> 0, native 1 assertion failures -> 0.  `LOFT_NO_RESERVED_FIRST_LIFT=1` makes every case but none
+//   read the written value (`50 3`, `11,3;7,3;`) on both backends.
+//   CHANNEL: the asserts.
+//   HOLDS: every assert on both backends.
+
+struct Pt { x: integer }
+struct Node { p: Pt, next: Pt?, v: vector<integer> }
+struct Holder { node: Node, alt: Node, k: integer }
+struct E { p: Pt, next: Pt? }
+
+fn mk(k: integer) -> Holder {
+  Holder { node: Node { p: Pt { x: 1 }, next: null, v: [1] }, alt: Node { p: Pt { x: 7 }, next: null, v: [7] }, k: k }
+}
+
+fn ifp(h: Holder) -> text {
+  t = if h.k == 0 { h.node } else { h.alt };
+  h.node.p.x = 50;
+  tn = t.next ?? Pt { x: 3 };
+  "{t.p.x} {tn.x}"
+}
+
+fn matchp(h: Holder) -> text {
+  t = match h.k { 0 => h.node, _ => h.alt };
+  h.node.p.x = 50;
+  tn = t.next ?? Pt { x: 3 };
+  "{t.p.x} {tn.x}"
+}
+
+fn elsep(h: Holder) -> text {
+  t = if h.k == 0 { h.node } else { h.alt };
+  h.alt.p.x = 50;
+  tn = t.next ?? Pt { x: 3 };
+  "{t.p.x} {tn.x}"
+}
+
+fn vecp(h: Holder) -> text {
+  t = if h.k == 0 { h.node } else { h.alt };
+  h.node.v[0] = 50;
+  tn = t.next ?? Pt { x: 3 };
+  "{t.v[0]} {tn.x}"
+}
+
+fn elem(v: vector<E>) -> text {
+  t = if len(v) > 0 { v[0] } else { v[1] };
+  v[0].p.x = 50;
+  tn = t.next ?? Pt { x: 3 };
+  "{t.p.x} {tn.x}"
+}
+
+fn main() {
+  assert(ifp(mk(0)) == "1 3", "ifp: {ifp(mk(0))}");
+  assert(matchp(mk(0)) == "1 3", "matchp: {matchp(mk(0))}");
+  assert(elsep(mk(1)) == "7 3", "elsep: {elsep(mk(1))}");
+  assert(vecp(mk(0)) == "1 3", "vecp: {vecp(mk(0))}");
+  h = mk(0);
+  t = if h.k == 0 { h.node } else { h.alt };
+  h.node.p.x = 50;
+  tn = t.next ?? Pt { x: 3 };
+  assert("{t.p.x} {tn.x}" == "1 3", "ifl: {t.p.x} {tn.x}");
+  v = [E { p: Pt { x: 1 }, next: null }, E { p: Pt { x: 2 }, next: null }];
+  assert(elem(v) == "1 3", "elem");
+  g = mk(0);
+  s = "";
+  for i in 0..2 {
+    lt = if i == 0 { g.node } else { g.alt };
+    g.node.p.x += 10;
+    ln = lt.next ?? Pt { x: 3 };
+    s += "{lt.p.x},{ln.x};";
+  }
+  assert(s == "1,3;7,3;", "loop: {s}");
+}
