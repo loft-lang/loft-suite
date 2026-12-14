@@ -1,0 +1,95 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// The rule this cell guards: `@FR-O-Witness`.
+// @catches: LOFT_NO_COALESCE_SHALLOW_BIND — the switch reads "bound before the loop" from the local's FIRST bind, which here sits in an earlier sibling loop at the same depth: the local goes unwitnessed and the `??` temp's re-entry free releases the store it holds.
+// @falsified-at: be3784420f — interpret exit 1 -> 0, native exit 1 -> 0, native leaked kt=102 SqP×1 -> clean
+// @falsified-by: tests/falsified/a-coalesce-rebind-in-a-loop-after-a-sibling-loops-bind-is-witnessed.patch — interpret exit 1 -> 0, native exit 1 -> 0, native leaked kt=102 SqP×1 -> clean
+// CHANNEL: the asserts, the strict-store and leak checks every suite run arms.
+// ARMED: LOFT_STRICT_STORES=1
+// WITNESS: each returned record's value.
+// HOLDS: every assertion passes on both backends, no store is read after its release, nothing leaks.
+//
+// A COALESCE REBIND IN A LOOP AFTER A SIBLING LOOP'S BIND IS WITNESSED.  `x` is first bound
+// inside one loop, bound again before a second loop, and rebound in that loop from
+// `alt(x) ?? x`.  Its store crosses the second loop's passes, so the `??` subject temp hands
+// it to `x`'s witness, as loft#2699's shape does with `x` declared before the only loop.
+// Unwitnessed, the temp's free at the next pass's `??` released the record `x` held, and
+// `alt(x)` read it: 0 for 407, a use after free under LOFT_STRICT_STORES.
+//
+// Axes this file MOVES:  the earlier loop's bind (a literal, a call); the bind between the
+//                        loops (a join with a parameter arm, a fresh call); the rebind loop's
+//                        nesting; a tail `??` after it.
+// Axes it HOLDS FIXED:   the type (a record of one integer); the earlier loop's bind is
+//                        never read after it.
+
+struct SqP { v: integer }
+
+fn mk_p(n: integer) -> SqP { SqP { v: n } }
+
+// A fresh record for an odd argument, null for an even one.
+fn alt_p(a: SqP) -> SqP? { if a.v % 2 == 1 { SqP { v: a.v + 100 } } else { null } }
+
+fn joined(p: SqP, k: integer) -> SqP {
+  for i in 0..3 { x = SqP { v: i + 20 }; }
+  x = if k == 0 { mk_p(33) } else { p };
+  for i in 0..3 { x = alt_p(x) ?? x; }
+  x
+}
+
+fn joined_tail(p: SqP, k: integer) -> SqP {
+  for i in 0..3 { x = SqP { v: i + 20 }; }
+  x = if k == 0 { mk_p(33) } else { p };
+  for i in 0..3 { x = alt_p(x) ?? x; }
+  alt_p(x) ?? x
+}
+
+fn nested(p: SqP, k: integer) -> SqP {
+  for i in 0..3 { x = SqP { v: i + k }; }
+  x = if k == 0 { mk_p(33) } else { p };
+  for i in 0..2 { for j in 0..2 { x = alt_p(x) ?? x; } }
+  x
+}
+
+fn called_first(p: SqP, k: integer) -> SqP {
+  for i in 0..3 { x = mk_p(i + k); }
+  x = if k == 0 { mk_p(33) } else { p };
+  for i in 0..3 { x = alt_p(x) ?? x; }
+  x
+}
+
+#test
+fn test_a_parameter_arm() {
+  q = SqP { v: 7 };
+  assert_eq(joined(q, 1).v, 307, "parameter arm");
+  assert_eq(q.v, 7, "the parameter is untouched");
+}
+
+#test
+fn test_a_fresh_arm() {
+  q = SqP { v: 7 };
+  assert_eq(joined(q, 0).v, 333, "fresh arm");
+}
+
+#test
+fn test_a_tail_coalesce() {
+  q = SqP { v: 7 };
+  assert_eq(joined_tail(q, 3).v, 407, "tail");
+}
+
+#test
+fn test_nested_loops() {
+  q = SqP { v: 7 };
+  assert_eq(nested(q, 2).v, 407, "nested");
+}
+
+#test
+fn test_a_call_in_the_first_loop() {
+  q = SqP { v: 7 };
+  assert_eq(called_first(q, 1).v, 307, "call first");
+}
+
+#test
+fn test_an_even_parameter_stays() {
+  q = SqP { v: 8 };
+  assert_eq(joined(q, 1).v, 8, "even");
+}
