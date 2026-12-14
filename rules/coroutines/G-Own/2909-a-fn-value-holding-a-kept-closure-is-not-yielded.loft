@@ -1,0 +1,133 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A FN VALUE HOLDING A KEPT CLOSURE IS NOT YIELDED (`@FR-G-Own`, `@FR-L-Escape`).  A yield hands
+// the consumer a lambda it owns, and only a lambda written at the yield gets copies of what it
+// captures.  A local bound to a lambda — or to a call's closure, or to another such local —
+// names the generator's own closure record, so yielding it handed that record to the consumer
+// while the generator released it too: a store freed twice on both backends, and a lambda
+// capturing such a local read a freed record (loft#2909).  Each is refused; the cure is the
+// lambda written at the yield, or the call that makes it.  A named function held in a local
+// has no closure and is yielded as a value.
+//
+// Axes this file MOVES: what the closure captures (a vector, a text, a record, a scalar), once
+// or in a loop, yielded twice, through a second local, a call's closure, a tuple member, a
+// yielded lambda capturing the local, and a closure handed to a generator that yields its
+// parameter (refused at the argument, as `@FR-L-Escape` refuses one a callee keeps).  Axes it HOLDS FIXED: an `iterator<fn() -> integer>` generator.
+//
+// @catches: LOFT_NO_YIELD_FN_REFUSE — each refused function compiles, and the closure record the
+//   consumer releases is released again by the generator (`own_sweep.py --cell` reads CAUGHT).
+// @falsified-at: d460a94fd9 — interpret exit 1 -> 0, interpret expectations FAIL/11 -> 11/11, native
+//   exit 1 -> 0, native expectations FAIL/11 -> 11/11.
+//   CHANNEL: the expected errors, and the asserts of the named-function test.
+
+struct R { a: integer }
+
+fn named() -> integer { 4 }
+fn mk(v: vector<integer>, i: integer) -> fn() -> integer { fn() -> integer { v[i]! } }
+
+// @EXPECT_ERROR: cannot yield `f` — a yield hands the consumer a lambda it owns, and `f` holds a closure this generator keeps
+fn a_vector_capture_in_a_loop() -> iterator<fn() -> integer> {
+  v = [10, 20];
+  for i in 0..2 { f = fn() -> integer { v[i]! }; yield f; }
+}
+
+// @EXPECT_ERROR: cannot yield `f` — a yield hands the consumer a lambda it owns, and `f` holds a closure this generator keeps
+fn a_vector_capture_once() -> iterator<fn() -> integer> {
+  v = [10, 20];
+  f = fn() -> integer { v[1]! };
+  yield f;
+}
+
+// @EXPECT_ERROR: cannot yield `f` — a yield hands the consumer a lambda it owns, and `f` holds a closure this generator keeps
+fn a_text_capture() -> iterator<fn() -> integer> {
+  s = "ab";
+  for i in 0..2 { f = fn() -> integer { len(s) + i }; yield f; }
+}
+
+// @EXPECT_ERROR: cannot yield `f` — a yield hands the consumer a lambda it owns, and `f` holds a closure this generator keeps
+fn a_record_capture() -> iterator<fn() -> integer> {
+  r = R { a: 7 };
+  for i in 0..2 { f = fn() -> integer { r.a + i }; yield f; }
+}
+
+// @EXPECT_ERROR: cannot yield `f` — a yield hands the consumer a lambda it owns, and `f` holds a closure this generator keeps
+fn a_scalar_capture() -> iterator<fn() -> integer> {
+  k = 3;
+  for i in 0..2 { f = fn() -> integer { k + i }; yield f; }
+}
+
+// @EXPECT_ERROR: cannot yield `f` — a yield hands the consumer a lambda it owns, and `f` holds a closure this generator keeps
+fn yielded_twice() -> iterator<fn() -> integer> {
+  v = [10, 20];
+  f = fn() -> integer { v[0]! };
+  yield f;
+  yield f;
+}
+
+// @EXPECT_ERROR: cannot yield `g` — a yield hands the consumer a lambda it owns, and `g` holds a closure this generator keeps
+fn through_a_second_local() -> iterator<fn() -> integer> {
+  v = [10, 20];
+  for i in 0..2 { f = fn() -> integer { v[i]! }; g = f; yield g; }
+}
+
+// @EXPECT_ERROR: cannot yield `f` — a yield hands the consumer a lambda it owns, and `f` holds a closure this generator keeps
+fn a_calls_closure() -> iterator<fn() -> integer> {
+  v = [10, 20];
+  for i in 0..2 { f = mk(v, i); yield f; }
+}
+
+// @EXPECT_ERROR: cannot yield a lambda that captures `f` — a yielded lambda gets a copy of what it captures, and `f` holds a closure
+fn a_lambda_capturing_one() -> iterator<fn() -> integer> {
+  v = [10, 20];
+  for i in 0..2 { f = fn() -> integer { v[i]! }; yield fn() -> integer { f() }; }
+}
+
+// @EXPECT_ERROR: cannot yield `t.0` — a yield hands the consumer a lambda it owns, and `t.0` holds a closure this generator keeps
+fn a_tuple_member() -> iterator<fn() -> integer> {
+  v = [10, 20];
+  t = (fn() -> integer { v[1]! }, 1);
+  yield t.0;
+}
+
+fn hand_back(p: fn() -> integer) -> iterator<fn() -> integer> { yield p; }
+
+// @EXPECT_ERROR: a capturing closure cannot be passed to 'hand_back' as 'p': 'hand_back' yields it
+fn a_closure_given_to_a_generator_that_yields_it() -> integer {
+  v = [10, 20];
+  g = fn() -> integer { v[1]! };
+  t = 0;
+  for f in hand_back(g) { t += f(); }
+  t
+}
+
+fn named_twice() -> iterator<fn() -> integer> {
+  f = named;
+  yield f;
+  yield f;
+}
+
+fn written_in_place() -> iterator<fn() -> integer> {
+  v = [10, 20];
+  for i in 0..2 { yield fn() -> integer { v[i]! }; }
+}
+
+fn made_by_the_call() -> iterator<fn() -> integer> {
+  v = [10, 20];
+  for i in 0..2 { yield mk(v, i); }
+}
+
+#test
+fn test_the_cures_and_a_named_function_are_yielded() {
+  t = 0;
+  #ends "two values"
+  for f in named_twice() { t += f(); }
+  #ends "two values"
+  for f in written_in_place() { t += f(); }
+  #ends "two values"
+  for f in made_by_the_call() { t += f(); }
+  #ends "one value"
+  for f in hand_back(named) { t += f(); }
+  // 4 + 4, 10 + 20, 10 + 20, 4.
+  assert(t == 72, "72: {t}");
+}
