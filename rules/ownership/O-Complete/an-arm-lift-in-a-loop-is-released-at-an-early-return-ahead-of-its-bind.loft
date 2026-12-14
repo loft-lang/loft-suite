@@ -1,0 +1,125 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// The rule this cell guards: `@FR-O-Complete`, with `@FR-H-Free`.
+// @catches: LOFT_NO_LOOP_PRE_LIFT — the switch makes each arm lift at its bind, so a `return` ahead of the bind in the loop body frees nothing of the store the last pass left in it.
+// @falsified-at: 14b4f568bc — native exit 1 -> 0, native leaked kt=103 R×1 -> clean; interpret INERT (expected for a backend-divergence guard — only one side can move)
+// @falsified-by: tests/falsified/an-arm-lift-in-a-loop-is-released-at-an-early-return-ahead-of-its-bind.patch — native exit 1 -> 0, native leaked kt=103 R×1 -> clean; interpret INERT (expected for a backend-divergence guard — only one side can move)
+// CHANNEL: the store check at exit, and the asserts.
+// ARMED: LOFT_NATIVE_LEAK_CHECK=1 (the suite's C run); LOFT_LEAK_CHECK=1 for the interpreter.
+// WITNESS: `not freed at program exit: kt=103 R×1`.
+// HOLDS: every assertion passes and no store is left at exit, on both backends.
+//
+// AN ARM LIFT IN A LOOP IS RELEASED AT AN EARLY RETURN AHEAD OF ITS BIND.  `x = alt(x) ?? y`
+// copies the `??`'s default into a temp of its own (an arm lift), homed where `x` lives, so on
+// the pass after the default ran the temp holds the store `x` names.  A `return` earlier in the
+// loop body leaves that store behind unless it frees the temp, though the temp's bind stands
+// after it in the text.  The leak showed on both backends at the return in the second pass.
+//
+// Axes this file MOVES:  the `??` default (another local, the local itself after an ended
+//                        binding of its name, a local first bound to another); whether the
+//                        subject reads the local; what the early return answers (the
+//                        parameter, a fresh record); the pass the return is taken in; whether
+//                        the subject answers a record or null.
+// Axes it HOLDS FIXED:   the type (a record with a nested record and a vector); one loop of
+//                        three passes; the return before the rebind in the body.
+
+struct At { a: integer }
+struct R { v: integer, at: At, xs: vector<integer> }
+
+fn mk(n: integer) -> R { R { v: n, at: At { a: n + 1 }, xs: [n, n + 2] } }
+
+// A fresh record for an odd `v`, null for an even one.
+fn alt(a: R) -> R? { if a.v % 2 == 1 { R { v: a.v + 100, at: At { a: a.v + 101 }, xs: [a.v + 100, a.v + 102] } } else { null } }
+
+fn show(a: R) -> text { "{a.v}/{a.at.a}/{a.xs}" }
+
+fn other(p: R, k: integer) -> R {
+  x = mk(32);
+  y = mk(6);
+  for i in 0..3 {
+    if i == k { return p; }
+    x = alt(x) ?? y;
+  }
+  x
+}
+
+fn self_after_block(p: R, k: integer) -> R {
+  { x = mk(20); }
+  x = mk(32);
+  for i in 0..3 {
+    if i == k { return p; }
+    x = alt(x) ?? x;
+  }
+  x
+}
+
+fn subject_not_the_local(p: R, k: integer) -> R {
+  x = mk(32);
+  y = mk(6);
+  for i in 0..3 {
+    if i == k { return p; }
+    x = alt(p) ?? y;
+  }
+  x
+}
+
+fn first_a_view(p: R, k: integer) -> R {
+  y = mk(6);
+  x = y;
+  for i in 0..3 {
+    if i == k { return p; }
+    x = alt(x) ?? y;
+  }
+  x
+}
+
+fn fresh_return(p: R, k: integer) -> R {
+  x = mk(32);
+  y = mk(6);
+  for i in 0..3 {
+    if i == k { return mk(7); }
+    x = alt(x) ?? y;
+  }
+  x
+}
+
+#test
+fn test_other() {
+  p = mk(4);
+  assert_eq(show(other(p, 0)), "4/5/[4,6]", "other k=0");
+  assert_eq(show(other(p, 1)), "4/5/[4,6]", "other k=1");
+  assert_eq(show(other(p, 5)), "6/7/[6,8]", "other k=5");
+  assert_eq(show(p), "4/5/[4,6]", "other p");
+}
+
+#test
+fn test_self_after_block() {
+  p = mk(4);
+  assert_eq(show(self_after_block(p, 1)), "4/5/[4,6]", "self k=1");
+  assert_eq(show(self_after_block(p, 2)), "4/5/[4,6]", "self k=2");
+  assert_eq(show(self_after_block(p, 5)), "32/33/[32,34]", "self k=5");
+}
+
+#test
+fn test_subject_not_the_local() {
+  p = mk(4);
+  assert_eq(show(subject_not_the_local(p, 1)), "4/5/[4,6]", "even k=1");
+  assert_eq(show(subject_not_the_local(p, 5)), "6/7/[6,8]", "even k=5");
+  q = mk(7);
+  assert_eq(show(subject_not_the_local(q, 1)), "7/8/[7,9]", "odd k=1");
+  assert_eq(show(subject_not_the_local(q, 5)), "107/108/[107,109]", "odd k=5");
+}
+
+#test
+fn test_first_a_view() {
+  p = mk(4);
+  assert_eq(show(first_a_view(p, 1)), "4/5/[4,6]", "view k=1");
+  assert_eq(show(first_a_view(p, 5)), "6/7/[6,8]", "view k=5");
+}
+
+#test
+fn test_fresh_return() {
+  p = mk(4);
+  assert_eq(show(fresh_return(p, 1)), "7/8/[7,9]", "fresh k=1");
+  assert_eq(show(fresh_return(p, 5)), "6/7/[6,8]", "fresh k=5");
+}
