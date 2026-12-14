@@ -1,0 +1,83 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @PLN236 P15-D2, `@FR-E-Asgn` / `@FR-E-Asgn-Compound` — A WRITE WHOSE RIGHT SIDE REBINDS ITS
+// ROOT LANDS IN THE NEW VALUE.
+//
+// `(E-Asgn)` reduces a write's place first — its indices — then the right side, then stores
+// into what the place's root names.  A right side that rebinds the root vector with a plain
+// `=` (`v[0] = { v = [9, 9]; 5 }`) gives the vector a new value; the write belongs in it, as it
+// already did where the vector was replaced through `&` or was a record's field.  The element
+// reference was taken before the right side ran, so the write went into the vector `v` no
+// longer held and was lost, silently, on both backends.  `(E-Asgn-Compound)` reads the old
+// element before the right side and writes the sum into the new one.
+//
+// The cases vary one axis each: the place (an element, a field of an element, a text element,
+// an element of an element), the form (`=`, `+=`, a value from an `if`), an index the right side
+// also writes, where the write stands (a loop, a function that answers the vector), and the
+// controls that change the vector in place (an append, a clear and refill, a `&` parameter, a
+// struct root).  Every value is worked out by hand.
+//
+// CHANNEL: assertion failures, both backends.
+// ARMED: the lift is default-on; `LOFT_NO_REBOUND_PLACE_LIFT=1` re-creates the defect.
+
+struct P { a: integer, t: text }
+
+fn rep(v: &vector<integer>) -> integer { v = [9, 9]; 5 }
+fn in_a_function() -> vector<integer> { v = [1, 2, 3]; v[0] = { v = [9, 9]; 5 }; v }
+fn check(name: text, got: text, want: text) { assert(got == want, "{name}: got {got}, want {want}"); }
+
+#test
+fn test_the_place() {
+  for _r in 0..3 {
+    v = [1, 2, 3];
+    v[0] = { v = [9, 9]; 5 };
+    check("an element", "{v}", "[5,9]");
+    u = [1, 2, 3];
+    u[1] = { u = [4, 8]; 5 };
+    check("another element", "{u}", "[4,5]");
+    ps = [P { a: 1, t: "a" }, P { a: 2, t: "b" }];
+    ps[0].a = { ps = [P { a: 9, t: "z" }]; 5 };
+    check("a field of an element", "{ps[0].a}{ps[0].t}", "5z");
+    w = ["a", "b"];
+    w[0] = { w = ["z", "y"]; "five" };
+    check("a text element", "{w}", "[\"five\",\"y\"]");
+    m = [[1, 2], [3, 4]];
+    m[0][1] = { m = [[7, 8]]; 5 };
+    check("an element of an element", "{m}", "[[7,5]]");
+  }
+}
+
+#test
+fn test_the_form() {
+  for _r in 0..3 {
+    v = [1, 2, 3];
+    v[0] += { v = [9, 9]; 5 };
+    check("a compound write reads the old element", "{v}", "[6,9]");
+    u = [1, 2, 3];
+    u[0] = if true { u = [9, 9]; 5 } else { 0 };
+    check("a value from an if", "{u}", "[5,9]");
+    i = 0;
+    x = [1, 2, 3];
+    x[i] = { i = 1; x = [9, 9]; 5 };
+    check("the index is taken first", "{x} {i}", "[5,9] 1");
+    check("in a function that answers it", "{in_a_function()}", "[5,9]");
+  }
+}
+
+#test
+fn test_the_controls() {
+  for _r in 0..3 {
+    v = [1, 2, 3];
+    v[0] = { v += [4]; 5 };
+    check("an append", "{v}", "[5,2,3,4]");
+    u = [1, 2, 3];
+    u[0] = { u.clear(); u += [9, 9]; 5 };
+    check("a clear and refill", "{u}", "[5,9]");
+    x = [1, 2, 3];
+    x[0] = rep(x);
+    check("a & parameter", "{x}", "[5,9]");
+    p = P { a: 1, t: "a" };
+    p.a = { p = P { a: 9, t: "z" }; 5 };
+    check("a struct root", "{p.a}{p.t}", "5z");
+  }
+}
