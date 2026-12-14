@@ -1,0 +1,90 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @PLN236 P15-D3, `@FR-E-Asgn-Compound` — A TEXT OR VECTOR APPEND READS ITS PLACE BEFORE THE
+// RIGHT SIDE.
+//
+// `place op= e` reads the place's value, then reduces `e`, then writes `v₁ op v₂` into the
+// place.  A right side that writes the place — rebinds it, appends to it, clears it, hands it to
+// a `&` — has that write overwritten, as an integer's is (`x += { x = 10; 1 }` is `3` for
+// `x = 2`).  The text and vector appends read their place when the append ran, after the right
+// side: `s += { s = "X"; "y" }` answered `Xy` for `oldy`, `v += { v = [9]; [4] }` answered
+// `[9]`, silently, on both backends.  `s = s + e` is the same append.  The place is reduced at
+// the write (`(E-Asgn)`): a field or element of a record the right side replaces lands in the
+// new record.  Every value is worked out by hand.
+//
+// CHANNEL: assertion failures, both backends.
+// ARMED: default-on; `LOFT_NO_COMPOUND_OLD_VALUE=1` re-creates the defect.
+
+struct HV { a: integer, r: vector<integer> }
+struct P { a: integer, t: text }
+fn rebind_text(x: &text) -> text { x = "X"; "y" }
+fn grow_text(x: &text) -> text { x += "Z"; "y" }
+fn rebind_vec(x: &vector<integer>) -> vector<integer> { x = [9]; [4] }
+fn grow_vec(x: &vector<integer>) -> vector<integer> { x += [7]; [4] }
+fn through_link(s: &text) { s += { s = "X"; "y" }; }
+fn in_a_function(s: text) -> text { t = s; t += { t = "X"; "y" }; t }
+fn check(name: text, got: text, want: text) { assert(got == want, "{name}: got {got}, want {want}"); }
+
+#test
+fn test_a_text_place() {
+  for _r in 0..3 {
+    s = "old";
+    s += { s = "X"; "y" };
+    check("a rebind", s, "oldy");
+    t = "old";
+    t = t + { t = "X"; "y" };
+    check("the long form", t, "oldy");
+    u = "old";
+    u += { u += "Z"; "y" };
+    check("a grow", u, "oldy");
+    w = "old";
+    w += rebind_text(w);
+    check("a rebind through &", w, "oldy");
+    x = "old";
+    x += grow_text(x);
+    check("a grow through &", x, "oldy");
+    y = "old";
+    through_link(y);
+    check("a & parameter", y, "oldy");
+    check("in a function", in_a_function("old"), "oldy");
+    p = P { a: 7, t: "old" };
+    p.t += { p = P { a: 1, t: "X" }; "y" };
+    check("a field of a replaced record", "{p.t} {p.a}", "oldy 1");
+    z = "old";
+    z += "y";
+    check("a control: a literal", z, "oldy");
+  }
+}
+
+#test
+fn test_a_vector_place() {
+  for _r in 0..3 {
+    v = [1, 2, 3];
+    v += { v = [9]; [4] };
+    check("a rebind", "{v}", "[1,2,3,4]");
+    u = [1, 2, 3];
+    u += { u += [7]; [4] };
+    check("a grow", "{u}", "[1,2,3,4]");
+    w = [1, 2, 3];
+    w += rebind_vec(w);
+    check("a rebind through &", "{w}", "[1,2,3,4]");
+    x = [1, 2, 3];
+    x += grow_vec(x);
+    check("a grow through &", "{x}", "[1,2,3,4]");
+    c = [1, 2, 3];
+    c += { c.clear(); [4] };
+    check("a clear", "{c}", "[1,2,3,4]");
+    h = HV { a: 7, r: [1, 2, 3] };
+    h.r += { h = HV { a: 1, r: [9] }; [4] };
+    check("a field of a replaced record", "{h.r} {h.a}", "[1,2,3,4] 1");
+    k = HV { a: 7, r: [1, 2, 3] };
+    k.r += { k.r = [9]; [4] };
+    check("a field rebound", "{k.r} {k.a}", "[1,2,3,4] 7");
+    m = [[1, 2], [3]];
+    m[0] += { m = [[9], [3]]; [5] };
+    check("an element of a replaced vector", "{m}", "[[1,2,5],[3]]");
+    r = [1, 2, 3];
+    r += r;
+    check("a control: the place read on the right", "{r}", "[1,2,3,1,2,3]");
+  }
+}
