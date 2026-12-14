@@ -1,0 +1,62 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @PLN236 P15-D1, `@FR-H-DropOnce` / `@FR-R-MoveLast` — A LITERAL WHOSE FIELD REBINDS THE VECTOR
+// IT TAKES FREES IT ONCE.
+//
+// `(R-MoveLast)`'s host clause claims a record literal in the store of a vector local its field
+// takes at its last use, and moves the vector in by its handle.  The store is the one the local
+// holds where the literal starts; the store the frame frees for it is the one its LAST bind made.
+// An earlier field that rebinds the local (`HV { w: { v = [9, 9]; 1 }, r: v }`) makes them two
+// stores: the record lived in the first, which was freed as the literal's and again as the
+// local's — "a store was freed twice" on both backends, in `main` and in any function.
+//
+// The cases vary one axis each: where the rebind stands (in an earlier field, in a branch taken
+// and not taken, on each pass of a loop, straight before the literal), and what the earlier
+// field does to the vector instead of rebinding it (appends, writes it whole through `&`).  Every
+// value is worked out by hand.
+//
+// @falsified-at: d460a94fd9 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 2
+//   assertion failures -> 0
+// CHANNEL: the run's exit and assertion failures, both backends.
+// WITNESS: on d460a94fd9 the run ends "a store was freed twice" in the earlier-field case.
+// ARMED: the host clause is default-on; `LOFT_NO_LITERAL_HOST_BINDS=1` re-creates the defect.
+
+struct HV { r: vector<integer>, w: integer }
+
+fn wipe(x: &vector<integer>) -> integer { x = [9, 9]; 1 }
+fn check(name: text, got: text, want: text) { assert(got == want, "{name}: got {got}, want {want}"); }
+
+fn in_a_field() -> text { v = [1, 2, 3]; h = HV { w: { v = [9, 9]; 1 }, r: v }; "{h.w}/{h.r}" }
+fn in_a_branch(c: boolean) -> text { v = [1, 2, 3]; if c { v = [9, 9]; } h = HV { w: 1, r: v }; "{h.w}/{h.r}" }
+fn in_a_loop() -> text { v = [0]; for i in 1..4 { v = [i]; } h = HV { w: 1, r: v }; "{h.w}/{h.r}" }
+fn before(n: integer) -> text { v = [1, 2, 3]; check("read before", "{v}", "[1,2,3]"); v = [n, n]; h = HV { w: 1, r: v }; "{h.w}/{h.r}" }
+fn appended() -> text { v = [1, 2, 3]; h = HV { w: { v += [4]; 1 }, r: v }; "{h.w}/{h.r}" }
+fn written_whole() -> text { v = [1, 2, 3]; h = HV { w: wipe(v), r: v }; "{h.w}/{h.r}" }
+
+#test
+fn test_the_rebind_in_an_earlier_field() {
+  for _r in 0..3 {
+    check("in a function", in_a_field(), "1/[9,9]");
+    v = [1, 2, 3];
+    h = HV { w: { v = [9, 9]; 1 }, r: v };
+    check("in the test's own frame", "{h.w}/{h.r}", "1/[9,9]");
+  }
+}
+
+#test
+fn test_the_rebind_elsewhere() {
+  for _r in 0..3 {
+    check("a branch taken", in_a_branch(true), "1/[9,9]");
+    check("a branch not taken", in_a_branch(false), "1/[1,2,3]");
+    check("each pass of a loop", in_a_loop(), "1/[3]");
+    check("straight before the literal", before(5), "1/[5,5]");
+  }
+}
+
+#test
+fn test_the_field_writes_the_vector_in_place() {
+  for _r in 0..3 {
+    check("an append", appended(), "1/[1,2,3,4]");
+    check("a whole write through &", written_whole(), "1/[9,9]");
+  }
+}
