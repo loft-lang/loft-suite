@@ -1,0 +1,91 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// The rule this cell guards: `@FR-R-DeferredCopy`, with `@FR-O-Witness`.
+// @catches: LOFT_NO_SCAFFOLD_SITE — the switch leaves a site inside a guarded release unreached by the liveness pass, so the C writer takes the deferred copy of `x = p` there, after `x`'s witness was released at exit, and the copy leaks.
+// @falsified-at: 088881024f — native exit 1 -> 0, native leaked kt=102 SqP×3 -> clean; interpret INERT (expected for a
+//   backend-divergence guard — only one side can move)
+// @falsified-by: tests/falsified/no-deferred-copy-is-taken-in-an-exit-release-after-the-local-is-dead.patch — native exit 1 -> 0, native leaked kt=102 SqP×3 -> clean; interpret INERT (expected for a
+//   backend-divergence guard — only one side can move)
+// CHANNEL: the asserts, the strict-store and leak checks every suite run arms.
+// ARMED: LOFT_STRICT_STORES=1
+// WITNESS: each returned record's value; the C run's store count at exit.
+// HOLDS: every assertion passes on both backends, and the C run leaves no store.
+//
+// NO DEFERRED COPY IS TAKEN IN AN EXIT RELEASE AFTER THE LOCAL IS DEAD.  `x = p` on one arm of
+// a join is a deferred copy on the C backend: `x` takes `p`'s reference, and the copy is taken
+// before the first statement that may write `p`'s store, unless `x` is not read again.  The
+// function's tail `alt(p) ?? p` ends in a guarded release of the `??` temp, after the release
+// of `x`'s witness.  `x` is dead there, so no copy is due; a copy taken there has no owner
+// left to release it.
+//
+// Axes this file MOVES:  an earlier loop that binds `x` (with an early return, without); the
+//                        other arm (a literal, a call); the tail (`alt(p) ?? p`, `?? x`);
+//                        which arm runs (k).
+// Axes it HOLDS FIXED:   the type (a record of one integer); `x` is not read after the join
+//                        in the `?? p` tails.
+
+struct SqP { v: integer }
+
+fn mk_p(n: integer) -> SqP { SqP { v: n } }
+
+// A fresh record for an odd argument, null for an even one.
+fn alt_p(a: SqP) -> SqP? { if a.v % 2 == 1 { SqP { v: a.v + 100 } } else { null } }
+
+fn early(p: SqP, k: integer) -> SqP {
+  for i in 0..3 { if i == k { return p; } x = mk_p(i + 20); }
+  x = if k == 0 { SqP { v: 32 } } else { p };
+  alt_p(p) ?? p
+}
+
+fn plain(p: SqP, k: integer) -> SqP {
+  for i in 0..3 { x = mk_p(i + 20); }
+  x = if k == 0 { SqP { v: 32 } } else { p };
+  alt_p(p) ?? p
+}
+
+fn called(p: SqP, k: integer) -> SqP {
+  for i in 0..3 { if i == k { return p; } x = mk_p(i + 20); }
+  x = if k == 0 { mk_p(32) } else { p };
+  alt_p(p) ?? p
+}
+
+fn reads_x(p: SqP, k: integer) -> SqP {
+  for i in 0..3 { if i == k { return p; } x = mk_p(i + 20); }
+  x = if k == 0 { SqP { v: 32 } } else { p };
+  alt_p(x) ?? x
+}
+
+#test
+fn test_the_parameter_arm_after_the_loop() {
+  q = SqP { v: 7 };
+  assert_eq(early(q, 4).v, 107, "early, k=4");
+  assert_eq(plain(q, 4).v, 107, "plain, k=4");
+  assert_eq(called(q, 4).v, 107, "called, k=4");
+  assert_eq(q.v, 7, "the parameter is untouched");
+}
+
+#test
+fn test_the_literal_arm() {
+  q = SqP { v: 7 };
+  assert_eq(plain(q, 0).v, 107, "plain, k=0");
+}
+
+#test
+fn test_an_early_return() {
+  q = SqP { v: 7 };
+  assert_eq(early(q, 1).v, 7, "early, k=1");
+  assert_eq(called(q, 2).v, 7, "called, k=2");
+}
+
+#test
+fn test_a_tail_that_reads_x() {
+  q = SqP { v: 7 };
+  assert_eq(reads_x(q, 4).v, 107, "reads x, parameter arm");
+  assert_eq(reads_x(q, 0).v, 7, "reads x, k=0 returns p from the first pass");
+}
+
+#test
+fn test_an_even_parameter() {
+  q = SqP { v: 8 };
+  assert_eq(plain(q, 4).v, 8, "even");
+}
