@@ -1,0 +1,80 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @PLN236 P15-D4, P15-D5, `@FR-E-Left` — AN OPERAND READ THROUGH A LINK IS READ BEFORE A LATER
+// WRITE.
+//
+// `(E-Left)`: operands are reduced left to right, and an operand's value is its contents when
+// it is reduced.  Read through a `&` link (`r = &s`, `r = &x`, a link to a field or an element,
+// a `&` parameter), an operand answers the place's contents as they were before a later operand
+// writes that place by another name.  Each backend took an operand's value early by a rule of
+// its own that looked at the operand's name only: the interpreter read a text link late
+// (`see(r, wt(s))` answered `NEW/1`), the C backend a scalar link (`r + wi(x)` answered `108`).
+// Every value is worked out by hand; the controls read the place by its own name, or write it
+// through the link.
+//
+// @falsified-at: d460a94fd9 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 2 assertion failures -> 0
+// CHANNEL: assertion failures, both backends.
+// ARMED: default-on; `LOFT_NO_OPERAND_LINK_WRITE=1` re-creates the defect.
+
+struct P { a: integer, t: text }
+fn wt(s: &text) -> integer { s = "NEW"; 1 }
+fn wto(s: &text) -> text { s = "NEW"; "old" }
+fn see(r: text, w: integer) -> text { "{r}/{w}" }
+fn wi(x: &integer) -> integer { x += 100; 1 }
+fn wf(x: &float) -> float { x += 100.0; 1.0 }
+fn wpf(p: &P) -> integer { p.a = 900; 1 }
+fn two_links(a: &text, b: &text) -> text { r = see(a, wt(b)); a += ""; r }
+fn two_ints(a: &integer, b: &integer) -> integer { r = a + wi(b); a += 0; r }
+fn check(name: text, got: text, want: text) { assert(got == want, "{name}: got {got}, want {want}"); }
+
+#test
+fn test_a_text_link() {
+  for _r in 0..3 {
+    s = "old";
+    r = &s;
+    check("a call that writes the place", see(r, wt(s)), "old/1");
+    check("after it", s, "NEW");
+    s = "old";
+    check("a block that writes the place", see(r, { s = "NEW"; 1 }), "old/1");
+    s = "old";
+    check("a comparison", "{r == wto(s)}", "true");
+    t = "old";
+    check("a & parameter the caller passed twice", two_links(t, t), "old/1");
+    p = P { a: 1, t: "old" };
+    q = &p.t;
+    check("a link to a field", see(q, { p.t = "NEW"; 1 }), "old/1");
+    u = "old";
+    k = &u;
+    x = wt(u);
+    check("a control: written before", see(k, x), "NEW/1");
+  }
+}
+
+#test
+fn test_a_scalar_link() {
+  for _r in 0..3 {
+    x = 7;
+    r = &x;
+    check("a call that writes the place", "{r + wi(x)}", "8");
+    y = 7;
+    s = &y;
+    check("a block that writes the place", "{s + { y += 100; 1 }}", "8");
+    p = P { a: 7, t: "" };
+    f = &p.a;
+    check("a link to a field", "{f + wpf(p)}", "8");
+    v = [7, 0];
+    e = &v[0];
+    check("a link to an element", "{e + { v[0] = 900; 1 }}", "8");
+    z = 7;
+    u = &z;
+    check("a comparison", "{u == wi(z) * 7}", "true");
+    w = 7.0;
+    g = &w;
+    check("a float", "{g + wf(w)}", "8");
+    c = 7;
+    check("a & parameter the caller passed twice", "{two_ints(c, c)}", "8");
+    d = 7;
+    h = &d;
+    check("a control: the writer goes through the link", "{h - wi(h)}", "6");
+  }
+}

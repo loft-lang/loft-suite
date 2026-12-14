@@ -1,0 +1,59 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @PLN236 P15 C24-R1, `@FR-E-Left` — AN OPERATOR'S OPERAND IS A VALUE A LATER OPERAND CANNOT
+// CHANGE.
+//
+// `(E-Left)`: operands are reduced left to right, and an operand's value is its contents when
+// it is reduced.  A struct or vector operand of an operator — a comparison, a written
+// `operator` — is that value even when a later operand writes it in place: `v == step(v)`
+// compares the vector as it was, and `q + wpp(q)` adds the record as it was.  A struct or
+// vector is held by reference, so the operand was read after the write (`v == step(v)`
+// answered `false`, `q + wpp(q)` answered `905`).  A CALL's argument is not a value in that
+// sense: the parameter shares the caller's store (`@FR-F-ParamHeap`), and the controls show a
+// write through it is seen.  Every value is worked out by hand.
+//
+// @falsified-at: d460a94fd9 — interpret exit 1 -> 0, interpret 2 assertion failures -> 0, native exit 1 -> 0, native 4 assertion failures -> 0
+// CHANNEL: assertion failures, both backends.
+// ARMED: default-on; `LOFT_NO_OPERAND_HEAP_COPY=1` re-creates the defect.
+
+struct P { a: integer, t: text }
+operator plus(self: P, other: P) -> P { P { a: self.a + other.a, t: self.t + other.t } }
+fn wvo(v: &vector<integer>) -> vector<integer> { v[0] = 900; [1, 2, 3] }
+fn wpo(p: &P) -> P { p.a = 900; P { a: 7, t: "old" } }
+fn wpp(p: &P) -> P { p.a = 900; P { a: 5, t: "ret" } }
+fn step(g: &vector<integer>) -> vector<integer> { g[0] += 1; [g[0], g[1]] }
+fn eqv(a: vector<integer>, b: vector<integer>) -> boolean { a == b }
+fn in_param(v: &vector<integer>) -> boolean { r = v == wvo(v); v += []; r }
+fn check(name: text, got: text, want: text) { assert(got == want, "{name}: got {got}, want {want}"); }
+
+#test
+fn test_a_vector_operand() {
+  for _r in 0..3 {
+    v = [1, 2, 3];
+    check("a call that writes the left operand", "{v == wvo(v)}", "true");
+    check("after it", "{v}", "[900,2,3]");
+    g = [1, 2];
+    check("a not-equal", "{g != step(g)} {g}", "true [2,2]");
+    w = [1, 2, 3];
+    check("a block that writes it", "{w == { w[0] = 900; [1, 2, 3] }}", "true");
+    x = [1, 2, 3];
+    check("a block that rebinds it", "{x == { x = [9]; [1, 2, 3] }}", "true");
+    y = [1, 2, 3];
+    check("a & parameter as the operand", "{in_param(y)}", "true");
+    z = [1, 2, 3];
+    check("a control: the writer runs first", "{wvo(z) == z}", "false");
+    u = [1, 2, 3];
+    check("a control: a call's argument shares the store", "{eqv(u, wvo(u))}", "false");
+  }
+}
+
+#test
+fn test_a_struct_operand() {
+  for _r in 0..3 {
+    p = P { a: 7, t: "old" };
+    check("a comparison", "{p == wpo(p)}", "true");
+    q = P { a: 7, t: "old" };
+    c = q + wpp(q);
+    check("a written operator", "{c.a}{c.t} {q.a}{q.t}", "12oldret 900old");
+  }
+}
