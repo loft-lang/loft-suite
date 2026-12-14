@@ -1,0 +1,128 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// The rule this cell guards: `@FR-H-ClearRelease`'s record clause, with `@FR-O-Buffer`.
+// @falsified-at: 0fdb4f3883 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 2 assertion failures -> 0
+// @falsified-by: tests/falsified/a-local-rebound-from-a-call-in-a-loop-is-refilled-and-keeps-no-old-record.patch — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 2 assertion failures -> 0
+// CHANNEL: the assertions (the store's record count after 1000 passes against after 10).
+// WITNESS: `texts grow: 12 -> 1002` in the record-count test on both backends: the callee refills the record and every text it writes stays.
+// ARMED: no instrument: the record census is `store_memory()`, read on every run.
+// HOLDS: every record count after a thousand passes equals the count after ten, and every value assertion passes on both backends.
+//
+// A LOCAL REBOUND FROM A CALL IN A LOOP IS REFILLED AND KEEPS NO OLD RECORD.  `d = mk(i)` where
+// `d` holds a record hands `d` to `mk` as its return buffer: `mk` rewrites `d`'s record in place
+// instead of `d`'s store being freed and a new one minted on every pass.  What the old record
+// owns (its texts, its vectors and their elements) is released before the refill, so after a
+// thousand passes the program holds as many records as after ten.  Refilled without that
+// release, every text or element the callee writes was one more record in the store.  A call
+// that reads `d` (`d = step(d)`, `d = from(d.xs)`) or may answer another store keeps its own
+// buffer, and a copy of `d` made before the rebind keeps its values.
+//
+// Axes this file MOVES:  the record's owned fields (a text, a vector, a vector of records,
+//                        a flat enum); one or two rebinds per pass; a view of `d` held across
+//                        the rebind; a copy of `d` into a vector or another local; an argument
+//                        that reads `d`; a callee that may answer its parameter.
+// Axes it HOLDS FIXED:   the local is bound before the loop; the callee builds a literal.
+
+struct Q { n: integer, at: integer }
+struct T { n: integer, s: text }
+struct V { k: integer, s: text, xs: vector<integer> }
+struct N { k: integer, ys: vector<Q> }
+struct O { t: T, k: integer }
+enum E { EA { n: integer }, EB { q: Q, m: integer } }
+
+fn mkt(i: integer) -> O { O { t: T { n: i, s: "s{i}" }, k: i } }
+fn mkv(i: integer) -> V { V { k: i, s: "v{i}", xs: [i, i + 1, i + 2] } }
+fn mkn(i: integer) -> N { N { k: i, ys: [Q { n: i, at: 1 }, Q { n: i, at: 2 }] } }
+fn mke(i: integer) -> E { if i % 2 == 0 { EA { n: i } } else { EB { q: Q { n: i, at: 0 }, m: i } } }
+fn step(v: V) -> V { V { k: v.k + 1, s: "{v.s}+", xs: [v.xs[0] + 1] } }
+fn from(xs: vector<integer>) -> V { V { k: len(xs), s: "f", xs: [xs[0] * 2] } }
+fn pick(a: V, c: boolean) -> V { if c { a } else { mkv(7) } }
+
+fn census() -> integer {
+  m = store_memory();
+  i = m.find("records ");
+  if !i { return -1 }
+  rest = m[i! + 8..];
+  j = rest.find(" ");
+  if !j { return -1 }
+  rest[..j!] as integer ?? -1
+}
+
+fn texts(n: integer) -> integer {
+  x = mkt(0);
+  tot = 0;
+  for s in 0..n { x = mkt(s); tot += x.t.n + len(x.t.s); }
+  assert(x.t.s == "s{n - 1}", "texts last {x.t.s}");
+  census()
+}
+fn vectors(n: integer) -> integer {
+  x = mkv(0);
+  for s in 0..n { x = mkv(s); }
+  assert(x.xs[2] == n + 1 && x.s == "v{n - 1}", "vectors last {x.xs}");
+  census()
+}
+fn nested(n: integer) -> integer {
+  x = mkn(0);
+  for s in 0..n { x = mkn(s); }
+  assert(x.ys[1].n == n - 1 && x.ys[1].at == 2, "nested last {x.ys[1].n}");
+  census()
+}
+fn two_sites(n: integer) -> integer {
+  x = mkt(0);
+  tot = 0;
+  for s in 0..n { x = mkt(s); tot += x.t.n; x = mkt(s + 1); tot += x.k; }
+  assert(tot == n * n, "two_sites {tot}");
+  census()
+}
+fn view_across(n: integer) -> integer {
+  t: T? = null;
+  x = mkt(0);
+  tot = 0;
+  for s in 0..n { x = mkt(s); t = x.t; x = mkt(s + 1); tot += t!.n + len(t!.s); }
+  assert(t!.s == "s{n - 1}", "view_across kept {t!.s}");
+  census()
+}
+
+fn test_the_store_holds_as_many_records_after_a_thousand_passes_as_after_ten() {
+  assert(census() >= 0, "the census answers");
+  assert(texts(1000) == texts(10), "texts grow: {texts(10)} -> {texts(1000)}");
+  assert(vectors(1000) == vectors(10), "vectors grow: {vectors(10)} -> {vectors(1000)}");
+  assert(nested(1000) == nested(10), "nested grow: {nested(10)} -> {nested(1000)}");
+  assert(two_sites(1000) == two_sites(10), "two_sites grow: {two_sites(10)} -> {two_sites(1000)}");
+  assert(view_across(1000) == view_across(10), "view_across grows: {view_across(10)} -> {view_across(1000)}");
+}
+
+fn test_each_pass_answers_its_own_record() {
+  d = mkv(100);
+  s = "";
+  for i in 0..3 { d = mkv(i); s += "{d.k}{d.s}{d.xs};"; }
+  assert(s == "0v0[0,1,2];1v1[1,2,3];2v2[2,3,4];", s);
+  e = mke(8);
+  es = "";
+  for i in 0..4 { e = mke(i); es += match e { EA { n } => "A{n}", EB { q, m } => "B{q.n}{m}" }; }
+  assert(es == "A0B11A2B33", es);
+}
+
+fn test_a_call_that_reads_the_local_keeps_its_own_buffer() {
+  d = mkv(5);
+  for i in 0..3 { d = step(d); }
+  assert(d.k == 8 && d.s == "v5+++" && d.xs == [8], "step {d.k} {d.s} {d.xs}");
+  f = mkv(5);
+  for i in 0..2 { f = from(f.xs); }
+  assert(f.k == 1 && f.xs == [20], "from {f.k} {f.xs}");
+  a = mkv(3);
+  p = mkv(1);
+  ps = "";
+  for i in 0..4 { p = pick(a, i % 2 == 0); ps += "{p.k},"; }
+  assert(ps == "3,7,3,7," && a.s == "v3", "pick {ps} {a.s}");
+}
+
+fn test_a_copy_made_before_the_rebind_keeps_its_values() {
+  d = mkv(50);
+  kept: vector<V> = [];
+  for i in 0..3 { d = mkv(i); kept += [d]; }
+  assert(len(kept) == 3 && kept[0].s == "v0" && kept[0].xs == [0, 1, 2] && kept[2].k == 2, "kept {kept[0].s} {kept[0].xs}");
+  k = mkv(0);
+  for i in 0..3 { k = d; d = mkv(i + 10); }
+  assert(k.k == 11 && k.s == "v11" && d.k == 12, "copy {k.k} {k.s} {d.k}");
+}
