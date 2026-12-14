@@ -1,0 +1,91 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// The rule this cell guards: `@FR-B-Scope`, with `@FR-B-Copy`.
+// @catches: LOFT_NO_VECTOR_PREINIT_ANY_DEP — the switch refuses the vector's pre-init at the `if` while it depends on a temp declared after it, so the local is homed in the first arm and every bind after the `if` splits it into a fresh variable that is read before any bind.
+// @falsified-at: 03882145ee — interpret exit 1 -> 0, interpret 5 assertion failures -> 0, native exit 1 -> 0, native 10 assertion failures -> 0
+// @falsified-by: tests/falsified/a-vector-first-bound-in-a-join-and-rebound-from-itself-is-one-local.patch — interpret exit 1 -> 0, interpret 5 assertion failures -> 0, native exit 1 -> 0, native 10 assertion failures -> 0
+// CHANNEL: the asserts.
+// WITNESS: each returned vector, as text.
+// HOLDS: every assertion passes on both backends.
+//
+// A VECTOR FIRST BOUND IN A JOIN AND REBOUND FROM ITSELF IS ONE LOCAL.  `x = if c { a }
+// else { b }` binds `x` at the statement's scope, so `x = alt(x) ?? x` after it reads the
+// value the join gave it.  The later `??` gives `x` a dep on its subject temp, declared after
+// the `if`; that must not move `x`'s home into an arm.  Moved, the binds after the `if` named
+// a fresh `x` no path had bound: the function answered `[]`, `[null, null]`, or read a
+// poisoned slot in a loop.
+//
+// Axes this file MOVES:  the join's arms (a call and the parameter, a literal and the
+//                        parameter); the `??` default (`x`, a literal built from `x`); a loop
+//                        around the rebind, with and without an early return; which arm runs.
+// Axes it HOLDS FIXED:   the type (`vector<integer>`); the `??` subject `alt(x)`.
+
+// The vector itself for an even first element, a fresh one for an odd.
+fn w_l(a: vector<integer>) -> vector<integer> { if a[0] % 2 == 1 { return [a[0] + 100, a[0] + 102]; } a }
+
+// A fresh vector for an odd first element, null for an even one.
+fn alt_l(a: vector<integer>) -> vector<integer>? { if a[0] % 2 == 1 { [a[0] + 100, a[0] + 102] } else { null } }
+
+fn once(p: vector<integer>, k: integer) -> vector<integer> {
+  x = if k == 0 { w_l(p) } else { p };
+  x = alt_l(x) ?? x;
+  x
+}
+
+fn literal_arm(p: vector<integer>, k: integer) -> vector<integer> {
+  x = if k == 0 { [p[0], p[0] + 2] } else { p };
+  x = alt_l(x) ?? x;
+  x
+}
+
+fn built_default(p: vector<integer>, k: integer) -> vector<integer> {
+  x = if k == 0 { w_l(p) } else { p };
+  x = alt_l(x) ?? [x[0], x[1]];
+  x
+}
+
+fn looped(p: vector<integer>, k: integer) -> vector<integer> {
+  x = if k == 0 { w_l(p) } else { p };
+  for i in 0..3 { x = alt_l(x) ?? x; }
+  x
+}
+
+fn looped_return(p: vector<integer>, k: integer) -> vector<integer> {
+  x = if k == 0 { w_l(p) } else { p };
+  for i in 0..3 { x = alt_l(x) ?? x; if i == k { return [32, 34]; } }
+  x
+}
+
+#test
+fn test_once() {
+  assert_eq("{once([4, 6], 0)}", "[4,6]", "even, call arm");
+  assert_eq("{once([4, 6], 1)}", "[4,6]", "even, parameter arm");
+  assert_eq("{once([7, 9], 0)}", "[207,209]", "odd, call arm");
+  assert_eq("{once([7, 9], 1)}", "[107,109]", "odd, parameter arm");
+}
+
+#test
+fn test_a_literal_arm() {
+  assert_eq("{literal_arm([4, 6], 0)}", "[4,6]", "even literal");
+  assert_eq("{literal_arm([7, 9], 0)}", "[107,109]", "odd literal");
+}
+
+#test
+fn test_a_default_built_from_x() {
+  assert_eq("{built_default([4, 6], 1)}", "[4,6]", "even");
+  assert_eq("{built_default([7, 9], 1)}", "[107,109]", "odd");
+}
+
+#test
+fn test_in_a_loop() {
+  assert_eq("{looped([4, 6], 1)}", "[4,6]", "even");
+  assert_eq("{looped([7, 9], 0)}", "[407,409]", "odd, call arm");
+  assert_eq("{looped([7, 9], 1)}", "[307,309]", "odd, parameter arm");
+}
+
+#test
+fn test_in_a_loop_with_a_return() {
+  assert_eq("{looped_return([4, 6], 4)}", "[4,6]", "even, no return");
+  assert_eq("{looped_return([7, 9], 1)}", "[32,34]", "returns");
+  assert_eq("{looped_return([7, 9], 4)}", "[307,309]", "odd, no return");
+}
