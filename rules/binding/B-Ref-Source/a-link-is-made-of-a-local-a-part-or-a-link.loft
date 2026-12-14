@@ -1,0 +1,98 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-B-Ref-Source` — the spellings the refusal of a link to a binder names, each run: a `&`
+// parameter is handed on, linked, called as a receiver and returned as a place, and the
+// caller's record is replaced; a part of a plain parameter links, and the write reaches the
+// caller's record; a copy with a name of its own takes the write and the caller keeps its
+// value; a loop variable's element is handed on, linked and called as a receiver by its index
+// in a vector, and linked by its key in a hash; a capture's copy takes the write and the
+// subject keeps its record.  A link that cannot replace what it names is no such link: a
+// plain parameter and a loop variable are handed to a `&const` parameter, a function value's
+// included, and returned as a `-> &const` place, and a `&` into a `reference<τ>` field stores the
+// caller's record (`@FR-B-Ref-StoredRef`).  Each answer is computed by hand.
+//
+// Axes this file MOVES:  the cure; the form (bind, argument, receiver, place return); the
+//                        binder the cure stands in for; a writable link against `&const` and a
+//                        stored reference.
+// Axes it HOLDS FIXED:   the record type (a struct with an inline part); one write per cure.
+//
+// CHANNEL: the asserts and `ok`.
+//
+// @falsified-at: none — the cures the refusal names, which answered alike before it (ba3fa935ad
+//   passes): the cell holds that each cure is admitted and writes what it says, not a defect.
+// HOLDS: every assert on both backends and loft-in-loft, under the leak gate.
+
+struct In { x: integer }
+struct Pos { x: integer, inner: In }
+struct Unit { name: text, hp: integer }
+struct ByName { units: hash<Unit[name]> }
+struct O { e: Pos, n: integer }
+
+fn set(q: &Pos) { q = Pos { x: 9, inner: In { x: 90 } }; }
+fn seti(q: &In) { q = In { x: 7 }; }
+fn reset(self: &Pos) { self = Pos { x: 5, inner: In { x: 50 } }; }
+
+// A `&` parameter: handed on, linked, a receiver, returned as a place.
+fn forward(p: &Pos) -> integer { set(p); p.x }
+fn linked(p: &Pos) -> integer { l = &p; l = Pos { x: 4, inner: In { x: 40 } }; p.x }
+fn received(p: &Pos) -> integer { p.reset(); p.x }
+fn whole(p: &Pos) -> &Pos { p }
+// A part of a plain parameter is a place of its own.
+fn part(p: Pos) -> integer { l = &p.inner; seti(l); p.inner.x }
+// A copy with a name of its own takes the write.
+fn copied(p: Pos) -> integer { c = p; set(c); c.x }
+// A loop variable's element, by its index.
+fn by_index(v: vector<Pos>) { for u in v { if u.x == 2 { set(v[u#index]); } } }
+fn linked_by_index(v: vector<Pos>) { for u in v { l = &v[u#index]; l.x += 10; } }
+fn received_by_index(v: vector<Pos>) { for u in v { if u.x == 1 { v[u#index].reset(); } } }
+// A keyed element, linked by its key.
+fn by_key(h: ByName) { for u in h.units { l = &h.units[u.name]; l.hp += 1; } }
+// A capture's copy takes the write.
+fn capture_copy(o: O) -> integer { match o { O { e, n } => { c = e; set(c); c.x + n } } }
+
+fn peek(q: &const Pos) -> integer { q.x + q.inner.x }
+fn read_on(p: Pos) -> integer { peek(p) }
+fn read_each(v: vector<Pos>) -> integer { s = 0; for u in v { s += peek(u); } s }
+fn read_place(p: Pos) -> &const Pos { p }
+fn read_through(p: Pos, f: fn(&const Pos) -> integer) -> integer { f(p) }
+struct Holder { r: reference<Pos> }
+fn hold(p: Pos) -> Holder { Holder { r: &p } }
+
+fn main() {
+  a = Pos { x: 1, inner: In { x: 10 } };
+  assert("{forward(a)} {a.x} {a.inner.x}" == "9 9 90", "handed on: {a.x} {a.inner.x}");
+  b = Pos { x: 1, inner: In { x: 10 } };
+  assert("{linked(b)} {b.x} {b.inner.x}" == "4 4 40", "linked: {b.x} {b.inner.x}");
+  c = Pos { x: 1, inner: In { x: 10 } };
+  assert("{received(c)} {c.x}" == "5 5", "receiver: {c.x}");
+  d = Pos { x: 1, inner: In { x: 10 } };
+  whole(d) = Pos { x: 3, inner: In { x: 30 } };
+  assert("{d.x} {d.inner.x}" == "3 30", "returned as a place: {d.x} {d.inner.x}");
+  e = Pos { x: 1, inner: In { x: 10 } };
+  assert("{part(e)} {e.x} {e.inner.x}" == "7 1 7", "a part: {e.x} {e.inner.x}");
+  f = Pos { x: 1, inner: In { x: 10 } };
+  assert("{copied(f)} {f.x} {f.inner.x}" == "9 1 10", "a copy: {f.x} {f.inner.x}");
+  v = [Pos { x: 1, inner: In { x: 10 } }, Pos { x: 2, inner: In { x: 20 } }];
+  by_index(v);
+  assert("{v[0].x} {v[1].x} {v[1].inner.x}" == "1 9 90", "by index: {v[0].x} {v[1].x} {v[1].inner.x}");
+  linked_by_index(v);
+  assert("{v[0].x} {v[1].x}" == "11 19", "linked by index: {v[0].x} {v[1].x}");
+  w = [Pos { x: 1, inner: In { x: 10 } }, Pos { x: 2, inner: In { x: 20 } }];
+  received_by_index(w);
+  assert("{w[0].x} {w[0].inner.x} {w[1].x}" == "5 50 2", "receiver by index: {w[0].x} {w[0].inner.x} {w[1].x}");
+  h = ByName { units: [Unit { name: "a", hp: 1 }, Unit { name: "b", hp: 2 }] };
+  by_key(h);
+  assert("{h.units["a"].hp} {h.units["b"].hp}" == "2 3", "by key: {h.units["a"].hp} {h.units["b"].hp}");
+  o = O { e: Pos { x: 1, inner: In { x: 10 } }, n: 2 };
+  assert("{capture_copy(o)} {o.e.x}" == "11 1", "a capture's copy: {o.e.x}");
+  // `&const`: 1 + 10 = 11; over two elements 11 + 22 = 33; the place reads x = 1.
+  g = Pos { x: 1, inner: In { x: 10 } };
+  assert("{read_on(g)} {read_each([g, Pos { x: 2, inner: In { x: 20 } }])} {read_place(g).x} {read_through(g, peek)}" == "11 33 1 11", "&const");
+  // The field holds the caller's record: its later write is read through the field, 6.
+  k = Pos { x: 1, inner: In { x: 10 } };
+  kh = hold(k);
+  k.x = 6;
+  assert("{kh.r.x}" == "6", "a stored reference: {kh.r.x}");
+  println("ok");
+}
