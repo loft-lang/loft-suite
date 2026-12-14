@@ -1,0 +1,106 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @catches: LOFT_NO_WITNESS_MOVE_DECLINE — the switch moves the mixed local into the callee, which frees a store twice on both backends.
+//
+// `@FR-O-Witness` — A WITNESSED LOCAL STORED BACK THROUGH A CALL IS NOT MOVED INTO IT.
+// A local that one bind hands a store of its own (`f = mk(…)`) and another a view
+// (`f = h.items[0]`) mixes ownership: its store is the frame's on one run and `h`'s on the
+// next.  Stored back through a call that may answer it (`f = as_inner(f, …)`), it keeps the
+// shared body, whose after-call test releases the store `f` held only where `f` owned it.
+// A body that took the store over (`@PLN239`'s moved parameter) would free `h`'s record on the
+// run that viewed it, and on the run that minted it free the store the witness releases too.
+// Cells: the store-back on a minted run and on a viewed run, the same in a loop that takes
+// each kind on alternate passes, and the bound form `u = as_inner(f, …)`; `h` is read after
+// each to show its record survived.  The control: a local only ever minted is still moved
+// (`LOFT_MOVED_VARIANT=report` reads `moved` for `minted_only`) and answers the same.
+// Every value is computed by hand.
+//
+// @falsified-at: 7d213fce5a — interpret exit 1 -> 0, native exit 1 -> 0 (main frees a store
+// twice in `stored_back` and `in_loop`, and the viewed run reads `h.items[0]` as null).
+// CHANNEL: the assertion messages and the exit code.
+// WITNESS: `make falsify` on this cell against installed main.
+// HOLDS: leak, panic and refusals are unmoved on both backends.
+
+enum Ty { Plain { n: integer }, Link { inner: Ty } }
+struct Ex { code: integer, tp: Ty }
+struct Hold { items: vector<Ex> }
+
+fn ex(code: integer, tp: Ty) -> Ex { Ex { code: code, tp: tp } }
+
+// Answers a fresh record where `a` links to a plain type, else `a` itself.
+fn as_inner(a: Ex, other: Ty) -> Ex {
+  match a.tp {
+    Link { inner } => {
+      if !(other is Link) {
+        return ex(a.code + 10, inner);
+      }
+    },
+    _ => {}
+  }
+  a
+}
+
+fn show(t: Ty) -> text { match t { Plain { n } => "P{n}", Link { inner } => "L({show(inner)})" } }
+
+fn mk(c: integer, k: integer, link: boolean) -> Ex {
+  if link { ex(c, Link { inner: Plain { n: k } }) } else { ex(c, Plain { n: k }) }
+}
+
+fn stored_back(view: boolean, h: Hold) -> text {
+  t = mk(1, 5, false);
+  f = mk(2, 7, true);
+  if view { f = h.items[0]; }
+  if f.tp is Link {
+    f = as_inner(f, t.tp);
+  }
+  "{f.code} {show(f.tp)}"
+}
+
+fn in_loop(h: Hold) -> text {
+  t = mk(1, 5, false);
+  f = mk(2, 7, true);
+  s = "";
+  for i in 0..4 {
+    if i % 2 == 1 { f = h.items[0]; } else { f = mk(20 + i, 6, true); }
+    f = as_inner(f, t.tp);
+    s += "{f.code}:{show(f.tp)} ";
+  }
+  s
+}
+
+fn bound(view: boolean, h: Hold) -> text {
+  t = mk(1, 5, false);
+  f = mk(2, 7, true);
+  if view { f = h.items[0]; }
+  u = as_inner(f, t.tp);
+  "{u.code} {show(u.tp)}"
+}
+
+fn minted_only(k: integer) -> text {
+  t = mk(1, 5, false);
+  f = mk(2, k, true);
+  f = as_inner(f, t.tp);
+  "{f.code} {show(f.tp)}"
+}
+
+fn held(h: Hold) -> text { "{h.items[0].code} {show(h.items[0].tp)}" }
+
+fn main() {
+  h = Hold { items: [ex(3, Link { inner: Plain { n: 9 } })] };
+  r = stored_back(false, h);
+  assert(r == "12 P7", "stored_back minted: {r}");
+  r = stored_back(true, h);
+  assert(r == "13 P9", "stored_back viewed: {r}");
+  assert(held(h) == "3 L(P9)", "h after stored_back: {held(h)}");
+  r = in_loop(h);
+  assert(r == "30:P6 13:P9 32:P6 13:P9 ", "in_loop: {r}");
+  assert(held(h) == "3 L(P9)", "h after in_loop: {held(h)}");
+  r = bound(false, h);
+  assert(r == "12 P7", "bound minted: {r}");
+  r = bound(true, h);
+  assert(r == "13 P9", "bound viewed: {r}");
+  assert(held(h) == "3 L(P9)", "h after bound: {held(h)}");
+  r = minted_only(8);
+  assert(r == "12 P8", "minted_only: {r}");
+  println("ok");
+}
