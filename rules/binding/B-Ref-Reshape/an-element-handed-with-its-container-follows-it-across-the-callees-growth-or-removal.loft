@@ -2,14 +2,15 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //
 // `@FR-B-Ref-Reshape`, `@FR-B-Disturb`, `@FR-F-ParamHeap` — AN ELEMENT HANDED WITH ITS CONTAINER
-// FOLLOWS IT ACROSS THE CALLEE'S GROWTH (@C193, @PLN236 C13 step 2).
+// FOLLOWS IT ACROSS THE CALLEE'S GROWTH OR REMOVAL (@C193, @PLN236 C13 steps 2 and 5).
 //
 // @catches: LOFT_NO_BY_INDEX — the switch keeps every call handed an element and the container
-//   the callee grows as the refusal it was, so the program no longer compiles.
+//   the callee grows or removes from as the refusal it was, so the program no longer compiles.
 // @catches: LOFT_NO_CALLEE_DISTURB — without the callee's disturbance no call is read as a hazard,
 //   so none takes the by-index form and the write through the element is lost (loft#2161's call:
 //   a field grown by a whole vector, `test_a_field_grown_by_a_whole_vector`).
-// @falsified-by: tests/falsified/an-element-handed-with-its-container-follows-it-across-the-callees-growth.patch — interpret exit 1 -> 0, native exit 1 -> 0
+// @falsified-by: tests/falsified/an-element-handed-with-its-container-follows-it-across-the-callees-growth-or-removal.patch — interpret exit 1 -> 0, native exit 1 -> 0
+// @falsified-by: tests/falsified/a-callees-removal-is-followed-in-its-by-index-form.patch — interpret exit 3 -> 0, native exit 3 -> 0
 // @falsified-by: tests/falsified/a-link-follows-its-element-across-a-callee-that-appends.patch — interpret exit 1 -> 0, native exit 1 -> 0
 // @falsified-by: tests/falsified/a-link-to-a-linked-record-follows-the-events-an-in-line-one-does.patch — interpret exit 1 -> 0, native exit 1 -> 0
 // (scored with `LOFT_POISON=1` armed.)
@@ -36,10 +37,26 @@
 // callee, through a function value that holds one named function, a callee that calls a
 // function value holding one function or a lambda growing a captured parameter), and an
 // element of ANOTHER
-// vector, which keeps the plain call.  What stays refused — an insert, a removal, a lambda with
+// vector, which keeps the plain call.  What stays refused — an insert or a removal the form
+// cannot follow, a lambda with
 // captures, a link the caller bound itself, a keyed element, a container the callee gives a new
 // value — is
 // `an-element-handed-with-its-container-to-a-callee-it-cannot-follow-is-refused`.
+// A call handed an element and the container the callee removes from names the callee's
+// BY-INDEX form, as a growth does: a copy that takes the index where it took the element and
+// binds the link `e = &all[i]` on entry.  The removal is then a move in the form's own frame,
+// which the in-frame follow (@C191, C13 step 5) takes as it takes any: the position moves one
+// down where the removal lay before it, and where the removal takes the element itself the link
+// names a copy the frame owns, which can be read and changed while its changes land nowhere
+// (C14).  Where the form's body cannot follow — a removal forwarded to another function, a move
+// after the followed one, an element that owns a droppable — the form is withdrawn and the call
+// keeps its refusal (the twin named above).
+//
+// The removal's axes: where it lies (before, after, the element itself, a negative index), the
+// removal in an arm of the callee taken or not, a growth before it, the callee's write (one
+// field, a whole record, a read only), a link to a record field, the container (a `&`
+// parameter, a field of a record), and the call in a loop and twice in a row.
+//
 // Crossed with @PLN239 P4 S4's moved form: a recursive callee whose answer the caller stores
 // back is by index and moved where the store-back place lies outside the element, and by index
 // and shared where it lies inside it (`p4-variant-registry.md`, cells A and B).
@@ -364,4 +381,135 @@ fn test_a_hand_over_with_no_element_beside_it_is_no_hazard() {
   v = mk();
   via_hands(v, spawn_field_grow);
   assert_eq(names(v), "one:1 two:2 three:3 four:4", "nothing named an element");
+}
+
+// ── a removal in the callee ──
+
+struct RmIn { n: integer }
+struct RmRec { n: integer, t: text, sub: RmIn }
+
+fn rm_mk() -> vector<RmRec> {
+  [RmRec { n: 1, t: "one", sub: RmIn { n: 1 } }, RmRec { n: 2, t: "two", sub: RmIn { n: 2 } },
+   RmRec { n: 3, t: "three", sub: RmIn { n: 3 } }, RmRec { n: 4, t: "four", sub: RmIn { n: 4 } }]
+}
+
+fn rm_names(v: vector<RmRec>) -> text {
+  r = "";
+  for e in v { if r != "" { r += " "; } r += "{e.t}:{e.n}"; }
+  r
+}
+
+fn hit(e: &RmRec, v: vector<RmRec>, j: integer) {
+  v.remove(j);
+  e.n = 20;
+}
+
+fn hit_at(j: integer) -> text {
+  v = rm_mk();
+  hit(v[1], v, j);
+  rm_names(v)
+}
+
+#test
+fn test_the_removal_before_after_and_at_the_element() {
+  assert_eq(hit_at(0), "two:20 three:3 four:4", "before: the element moves down");
+  assert_eq(hit_at(3), "one:1 two:20 three:3", "after: it stays");
+  assert_eq(hit_at(-1), "one:1 two:20 three:3", "-1 removes the last");
+  assert_eq(hit_at(1), "one:1 three:3 four:4", "the element itself: the write lands in the kept copy");
+}
+
+fn in_arm(e: &RmRec, v: vector<RmRec>, j: integer) {
+  if j >= 0 { v.remove(j); }
+  e.n = 20;
+}
+
+#test
+fn test_a_removal_in_an_arm_of_the_callee() {
+  v = rm_mk();
+  in_arm(v[1], v, 0);
+  assert_eq(rm_names(v), "two:20 three:3 four:4", "taken");
+  w = rm_mk();
+  in_arm(w[1], w, -5);
+  assert_eq(rm_names(w), "one:1 two:20 three:3 four:4", "not taken");
+}
+
+fn grow_then_remove(e: &RmRec, v: vector<RmRec>) {
+  v += [RmRec { n: 9, t: "x", sub: RmIn { n: 9 } }];
+  v.remove(0);
+  e.n = 20;
+}
+
+#test
+fn test_a_growth_before_the_removal() {
+  v = rm_mk();
+  grow_then_remove(v[1], v);
+  assert_eq(rm_names(v), "two:20 three:3 four:4 x:9", "both moves followed");
+}
+
+fn replace(x: &RmRec, v: vector<RmRec>) {
+  v.remove(0);
+  x = RmRec { n: 26, t: "TWO", sub: RmIn { n: 0 } };
+}
+
+fn read_after(e: RmRec, v: vector<RmRec>) -> integer {
+  v.remove(0);
+  e.n
+}
+
+#test
+fn test_a_whole_write_and_a_read_only() {
+  v = rm_mk();
+  replace(v[1], v);
+  assert_eq(rm_names(v), "TWO:26 three:3 four:4", "the whole record lands in the moved element");
+  w = rm_mk();
+  replace(w[0], w);
+  assert_eq(rm_names(w), "two:2 three:3 four:4", "its own element: the record lands in the kept copy");
+  u = rm_mk();
+  assert_eq(read_after(u[1], u), 2, "a plain record reads its element after the removal");
+}
+
+fn field(e: &RmIn, v: vector<RmRec>, j: integer) {
+  v.remove(j);
+  e.n = 20;
+}
+
+struct RmBag { list: vector<RmRec> }
+
+fn bag_hit(e: &RmRec, b: RmBag) {
+  b.list.remove(0);
+  e.n = 20;
+}
+
+fn ref_hit(e: &RmRec, all: &vector<RmRec>) {
+  all.remove(0);
+  e.n = 20;
+}
+
+#test
+fn test_a_field_link_and_other_containers() {
+  v = rm_mk();
+  field(v[1].sub, v, 0);
+  assert_eq("{v[0].t}:{v[0].sub.n}", "two:20", "a link to a record field of the element");
+  b = RmBag { list: rm_mk() };
+  bag_hit(b.list[1], b);
+  assert_eq(rm_names(b.list), "two:20 three:3 four:4", "the vector a field of the record handed");
+  w = rm_mk();
+  ref_hit(w[1], w);
+  assert_eq(rm_names(w), "two:20 three:3 four:4", "a `&` vector parameter");
+}
+
+fn rm_bump(e: &RmRec, v: vector<RmRec>, j: integer) {
+  v.remove(j);
+  e.n += 100;
+}
+
+#test
+fn test_the_call_in_a_loop_and_twice() {
+  v = rm_mk();
+  for _i in 0..2 { hit(v[1], v, 0); }
+  assert_eq(rm_names(v), "three:20 four:4", "each turn rm_names the element at 1 then");
+  w = rm_mk();
+  rm_bump(w[2], w, 0);
+  rm_bump(w[0], w, 1);
+  assert_eq(rm_names(w), "two:102 four:4", "three is struck after its rm_bump");
 }
