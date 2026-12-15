@@ -1,0 +1,90 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-R-Rebind`, `@FR-B-Copy` — A REBIND WHOSE CALLEE COPIES ITS PARAMETER AND WRITES THE COPY
+// WRITES IN PLACE.
+// `r = p; r.f += …; r` is the accumulator an operator writes (@PLN236 P5, C17's second form):
+// the copy is `r`'s one bind and nothing after it reads `p`.  Such an `r` is built in the
+// return buffer, so a plain call copies the record once; at `x = f(x)` the buffer is `x`'s
+// record, the copy is onto itself and the writes land in place.  A callee that reads `p`, or a
+// view of it, after the copy would read those writes: it keeps the copy, as does a callee whose
+// bind copies another parameter than the one receiving `x`, and a call that hands `x` twice.
+// Every answer is the copy's, computed by hand.
+//
+// Axes this file MOVES:  the callee (an operator, a function, two by-value parameters); what the
+//   body reads after the copy (nothing, a view of the parameter); the call (a rebind, a compound
+//   form, an element target, a plain call, `x` handed twice); the fields written (an integer, a
+//   vector, a text, a child record, a keyed collection).
+// Axes it HOLDS FIXED:   a plain struct; one bind of the copy, at the body's top level.
+//
+// @falsified-by: (pending)
+// CHANNEL: the asserts — a read of the parameter after the copy answers the written copy.
+// ARMED: nothing.
+// WITNESS: each assert's message names the fields it read.
+// HOLDS: `a-rebind-whose-callee-updates-its-parameter-writes-the-fields-in-place`.
+
+struct In { k: integer }
+struct Mid { m: integer }
+struct Box { name: text, inner: Mid, tags: vector<text>, by: hash<In[k]>, n: integer }
+
+fn mk() -> Box {
+  Box { name: "b", inner: Mid { m: 1 }, tags: [], by: [], n: 0 }
+}
+
+fn sh(b: Box) -> text {
+  "{b.name} {b.inner.m} {b.tags} {len(b.by)} {b.n}"
+}
+
+operator plus(self: Box, k: integer) -> Box {
+  r = self;
+  r.inner.m += k;
+  r.tags += ["t{k}"];
+  r.by += [In { k: k }];
+  r.name += "!";
+  r.n += 1;
+  r
+}
+
+// Reads a view of its parameter after the copy: the view must read the parameter as called.
+fn seen(self: Box, k: integer) -> Box {
+  t = self.tags;
+  r = self;
+  r.tags += ["s{k}"];
+  r.n = len(t);
+  r
+}
+
+// Copies its SECOND parameter: the record handed in first is not the copy's source.
+fn other(a: Box, o: Box) -> Box {
+  r = o;
+  r.n += a.n * 100;
+  r
+}
+
+fn main() {
+  b = mk();
+  c = b + 5;
+  assert(sh(b) == "b 1 [] 0 0", "a plain call leaves its argument: {sh(b)}");
+  assert(sh(c) == "b! 6 [\"t5\"] 1 1", "a plain call answers the copy written: {sh(c)}");
+  b += 6;
+  b = b + 7;
+  for i in 0..3 {
+    b += 10 + i;
+  }
+  assert(sh(b) == "b!!!!! 47 [\"t6\",\"t7\",\"t10\",\"t11\",\"t12\"] 5 5", "rebinds accumulate: {sh(b)}");
+  assert(b.by[12].k == 12 && b.by[6].k == 6, "the keyed field holds each entry");
+  b = seen(b, 1);
+  assert(len(b.tags) == 6 && b.n == 5, "a view read after the copy reads the parameter as called: {b.n}");
+  d = mk();
+  d.n = 3;
+  b = other(b, d);
+  assert(b.n == 503 && len(b.tags) == 0, "a copy of the other parameter: {sh(b)}");
+  e = mk();
+  e = other(e, e);
+  assert(e.n == 0 && e.name == "b", "a local handed twice: {sh(e)}");
+  v = [mk(), mk()];
+  v[1] = v[1] + 2;
+  v[1] += 3;
+  assert(sh(v[1]) == "b!! 6 [\"t2\",\"t3\"] 2 2", "an element target: {sh(v[1])}");
+  assert(sh(v[0]) == "b 1 [] 0 0", "the element beside it: {sh(v[0])}");
+}
