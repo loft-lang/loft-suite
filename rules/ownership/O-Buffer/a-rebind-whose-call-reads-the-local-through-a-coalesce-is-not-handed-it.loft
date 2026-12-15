@@ -1,0 +1,71 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A REBIND WHOSE CALL READS THE LOCAL THROUGH A COALESCE IS NOT HANDED IT (`@FR-O-Buffer`,
+// `@FR-H-FreeTwice`).  `x = f(…)` may hand the record `x` holds to `f` as its return buffer,
+// cleared and refilled in place — but only where the call cannot read that record.  A `??`
+// hoists its subject into a temporary ahead of the call, so `x = f(x ?? d, …)` names `x`
+// nowhere and still reads it: the temporary views `x`'s record.  Handed and cleared, the call
+// read the record it was refilling (the self-hosted front end's cursor arms came out
+// `if null null else null`).  `coal` rebinds through a coalesce, with `x` set and with it null;
+// `viaboth` through a helper that takes the nullable local; `ctl` is the shape the hand-off is
+// for (a nullable local rebound from a call that does not read it, in a loop), which must still
+// answer as a fresh local would.
+//
+// Values by hand: coal(1): kids[0] is the record x held, k 5; kids[1] is mk(8); three kids:
+// 5*100 + 8*10 + 3 = 583.  coal(0): kids[0] is mk(7): 783.  viaboth(1): the inner if holds
+// 5 and 6, the outer adds 4: 564.  ctl(4): sum over i < 4 of 10i + i = 66.
+//
+// @falsified-by: tests/falsified/a-rebind-whose-call-reads-the-local-through-a-coalesce-is-not-handed-it.patch — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 2 assertion failures -> 0
+// CHANNEL: the assertions, strict stores and the leak gate.
+// @ARMED: LOFT_STRICT_STORES=1
+
+struct N { k: integer, kids: vector<N> }
+
+fn mk(k: integer) -> N { N { k: k, kids: [] } }
+fn v_if(c: N, t: N, f: N) -> N { N { k: 1, kids: [c, t, f] } }
+fn v_block(xs: vector<N>, name: text) -> N { N { k: len(name), kids: xs } }
+fn both(c: N?, x: N) -> N { if c == null { x } else { v_if(c!, x, mk(0)) } }
+fn wrap(a: N, k: integer) -> N { N { k: k, kids: [a] } }
+
+fn coal(x: integer) -> integer {
+  cond: N? = null;
+  if x > 0 { cond = mk(5); }
+  back = mk(2);
+  cond = v_if(cond ?? mk(7), mk(8), v_block([back, mk(9)], "miss"));
+  cond!.kids[0].k * 100 + cond!.kids[1].k * 10 + len(cond!.kids)
+}
+
+fn viaboth(x: integer) -> integer {
+  cond: N? = null;
+  if x > 0 { cond = mk(5); }
+  cond = both(cond, mk(6));
+  cond = both(cond, mk(4));
+  cond!.kids[0].kids[0].k * 100 + cond!.kids[0].kids[1].k * 10 + cond!.kids[1].k
+}
+
+fn ctl(n: integer) -> integer {
+  cur: N? = null;
+  tot = 0;
+  for i in 0..n {
+    cur = wrap(mk(i), i * 10);
+    tot += cur!.k + cur!.kids[0].k;
+  }
+  tot
+}
+
+fn test_a_coalesce_of_the_local_reads_the_record_it_held() {
+  assert(coal(1) == 583, "coal(1): {coal(1)}");
+}
+
+fn test_a_coalesce_of_a_null_local_reads_its_default() {
+  assert(coal(0) == 783, "coal(0): {coal(0)}");
+}
+
+fn test_a_helper_handed_the_local_reads_it() {
+  assert(viaboth(1) == 564, "viaboth(1): {viaboth(1)}");
+}
+
+fn test_a_rebind_that_does_not_read_the_local_answers_as_a_fresh_one() {
+  assert(ctl(4) == 66, "ctl(4): {ctl(4)}");
+}
