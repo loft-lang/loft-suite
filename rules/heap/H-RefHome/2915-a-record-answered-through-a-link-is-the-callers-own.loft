@@ -1,0 +1,162 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @catches: LOFT_NO_LINKED_ARG_UNCOVERED+LOFT_NO_LINKED_PLACE_COPY — without both cures the caller gives the linked store up: the records report a use after its end in every borrow case; with the callee copy alone off, the join leaks its minted arm.
+//
+// `@FR-H-RefHome` — a record reached through a parameter has its home in the caller, also when
+// the way to it runs through a `reference<T>` field: a function answering `g.b.defs[d]!` hands
+// back a record of the store `g.b` links to, which the caller's own owner frees.  So the answer
+// is copied before it escapes, and the caller frees only that copy (loft#2915, main: the caller
+// compared the answer with `g`'s store, read it as fresh and freed the linked store — a null
+// record on the interpreter, freed bytes on native).  A join of such a borrow with a minted
+// record releases the minted one: the census holds across 9 and 900 calls.
+//
+// Axes this file MOVES:  the answer's shape (a tail borrow, a join with a minted arm, the link
+//                        one value field deeper, the link inside a vector element, the linked
+//                        record whole); how the answer is used (inline, bound and reassigned in
+//                        a loop, a local `if` join in the caller); a no-link control.
+// Axes it HOLDS FIXED:   one link level per path; the record read is a struct with a text and
+//                        a vector, so a freed store shows in both.
+//
+// Hand-computed: borrow 10 calls over defs 0/1 = 5*5 + 5*1 = 30; join over d = -1, 0, 1 per
+// three calls: 3 + 5 + 1 = 9 per three; deeper and vector element 10*5 + 10*1 = 60 over 20;
+// whole record 20 * (4 + 2) = 120; bound reassign over 20 passes i % 3 - 1: 7 mints (3), 7
+// reads of defs 0 (5), 6 of defs 1 (1) = 21 + 35 + 6 = 62; local join 10*5 + 10*3 = 80.
+//
+// @falsified-at: 78479378d9 — interpret exit 1 -> 0, native exit 1 -> 0, native 2 assertion failures -> 0
+// @falsified-by: tests/falsified/2915-a-record-answered-through-a-link-is-the-callers-own.patch — interpret exit 1 -> 0, native exit 1 -> 0, native 2 assertion failures -> 0
+//   CHANNEL: the run's exit, then the values; WITNESS: the borrow cell's `g.b.defs[d] is null`
+//   (interpret) and `borrow`'s total (native), the linked store freed under `b`.
+//   HOLDS: the whole-record, local-join and no-link cells answer the same on both trees.
+
+struct D { name: text, code: vector<integer> }
+struct B { defs: vector<D>, k: integer }
+struct G { b: reference<B>, n: integer }
+struct H { b: reference<B> }
+struct GH { h: H, n: integer }
+struct R { r: reference<B> }
+struct P { defs: vector<D>, n: integer }
+
+fn mk_b() -> B { B { defs: [D { name: "abc", code: [1, 2, 3, 4, 5] }, D { name: "z", code: [9] }], k: 4 } }
+fn intact(b: B) -> boolean { len(b.defs) == 2 && len(b.defs[0]!.code) == 5 && b.defs[0]!.name == "abc" && b.defs[1]!.name == "z" }
+
+fn census() -> integer {
+  m = store_memory();
+  i = m.find("records ");
+  if !i { return -1 }
+  rest = m[i! + 8..];
+  j = rest.find(" ");
+  if !j { return -1 }
+  rest[..j!] as integer ?? -1
+}
+
+fn def_of(g: G, d: integer) -> D { g.b.defs[d]! }
+fn pick(g: G, d: integer) -> D { if d >= 0 { g.b.defs[d]! } else { D { name: "m", code: [7, 7, 7] } } }
+fn deeper(g: GH, d: integer) -> D { g.h.b.defs[d]! }
+fn in_elem(rs: vector<R>, d: integer) -> D { rs[0]!.r.defs[d]! }
+fn bundle(g: G) -> B { g.b }
+fn plain_pick(p: P, d: integer) -> D { if d >= 0 { p.defs[d]! } else { D { name: "m", code: [7, 7, 7] } } }
+
+fn joins(g: G, n: integer) -> integer {
+  t = 0;
+  for i in 0..n { t += len(pick(g, i % 3 - 1).code); }
+  t
+}
+fn plain_joins(p: P, n: integer) -> integer {
+  t = 0;
+  for i in 0..n { t += len(plain_pick(p, i % 3 - 1).code); }
+  t
+}
+
+#test
+fn a_tail_borrow_through_a_link() {
+  b = mk_b();
+  g = G { b: b, n: 0 };
+  t = 0;
+  for i in 0..10 { t += len(def_of(g, i % 2).code); }
+  assert(t == 30, "borrow {t}");
+  x = def_of(g, 0);
+  x.code += [6];
+  assert(len(x.code) == 6 && x.name == "abc", "bound copy {len(x.code)}");
+  assert(intact(b), "b intact after borrow");
+}
+
+#test
+fn a_join_of_a_borrow_through_a_link_and_a_mint() {
+  b = mk_b();
+  g = G { b: b, n: 0 };
+  assert(joins(g, 3) == 9, "join {joins(g, 3)}");
+  c1 = census();
+  joins(g, 9);
+  c2 = census();
+  joins(g, 900);
+  c3 = census();
+  assert(c3 - c2 == c2 - c1, "join census {c1} {c2} {c3}");
+  assert(intact(b), "b intact after join");
+}
+
+#test
+fn the_link_one_value_field_deeper() {
+  b = mk_b();
+  g = GH { h: H { b: b }, n: 0 };
+  t = 0;
+  for i in 0..20 { t += len(deeper(g, i % 2).code); }
+  assert(t == 60, "deeper {t}");
+  assert(intact(b), "b intact after deeper");
+}
+
+#test
+fn the_link_inside_a_vector_element() {
+  b = mk_b();
+  rs = [R { r: b }];
+  t = 0;
+  for i in 0..20 { t += len(in_elem(rs, i % 2).code); }
+  assert(t == 60, "element {t}");
+  assert(intact(b), "b intact after element");
+}
+
+#test
+fn the_linked_record_whole() {
+  b = mk_b();
+  g = G { b: b, n: 0 };
+  t = 0;
+  for i in 0..20 { t += bundle(g).k + len(bundle(g).defs); }
+  assert(t == 120, "whole {t}");
+  assert(intact(b) && b.k == 4, "b intact after whole");
+}
+
+#test
+fn a_bound_answer_reassigned_in_a_loop() {
+  b = mk_b();
+  g = G { b: b, n: 0 };
+  x = pick(g, 1);
+  t = 0;
+  for i in 0..20 { x = pick(g, i % 3 - 1); t += len(x.code); }
+  assert(t == 62, "bound {t}");
+  assert(intact(b), "b intact after bound");
+}
+
+#test
+fn a_local_join_in_the_caller() {
+  b = mk_b();
+  g = G { b: b, n: 0 };
+  t = 0;
+  for i in 0..20 {
+    y = if i % 2 == 0 { g.b.defs[0]! } else { D { name: "m", code: [7, 7, 7] } };
+    t += len(y.code);
+  }
+  assert(t == 80, "local join {t}");
+  assert(intact(b), "b intact after local join");
+}
+
+#test
+fn a_no_link_control() {
+  p = P { defs: [D { name: "abc", code: [1, 2, 3, 4, 5] }, D { name: "z", code: [9] }], n: 0 };
+  assert(plain_joins(p, 3) == 9, "control {plain_joins(p, 3)}");
+  c1 = census();
+  plain_joins(p, 9);
+  c2 = census();
+  plain_joins(p, 900);
+  c3 = census();
+  assert(c3 - c2 == c2 - c1, "control census {c1} {c2} {c3}");
+  assert(len(p.defs[0]!.code) == 5, "p intact");
+}
