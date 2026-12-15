@@ -1,0 +1,100 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// The rule this cell guards: `@FR-H-Move` for a `??` a bind takes, with `@FR-O-Complete`.
+// @falsified-at: e328e66193 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 2 assertion failures -> 0, native leaked kt=102 Sh×1 -> clean
+// @falsified-by: tests/falsified/a-join-bind-whose-default-runs-releases-the-store-its-subject-answered.patch — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 2 assertion failures -> 0, native leaked kt=102 Sh×1 -> clean
+// CHANNEL: the assertions (the store's record count after 400 passes against after 4) and the native leak check.
+// WITNESS: `k4 grows` on both backends, and natively `kt=102 Sh×1` leaked: a callee answering a null vector element hands back a live record whose tag says null, and the default arm left it with no owner.
+// ARMED: the native leak check (`LOFT_NATIVE_LEAK_CHECK`, armed by `make falsify`); the record census is `store_memory()`, read on every run.
+// HOLDS: every record count after many passes equals the count after few, every value assertion passes, and no store is left at exit on either backend.
+//
+// A JOIN BIND WHOSE DEFAULT RUNS RELEASES THE STORE ITS SUBJECT ANSWERED.  `s = f(a) ?? Ci { … }`
+// moves the join into `s`: `s` owns the subject's store when the subject is present, the
+// default's otherwise, and the join's temps are reset behind the bind.  A subject the test
+// reads as null may still hold a store: a null element or field copied out of a container is
+// a live record whose tag says null.  When the default runs, that store is released before
+// the default is built, so after many passes the program holds as many records as after a
+// few.  Kept by the subject's temp and then reset, it was one more record in the store per
+// pass, and the static checker reports it (`@FR-O-Complete` leak).
+//
+// Axes this file MOVES:  how the callee produces its null (a literal `null`, a null local, an
+//                        `if` of null, a null field, a null vector element, a chain through
+//                        another call); a loop of many passes against a single pass.
+// Axes it HOLDS FIXED:   the subject is a call's answer; the default is a literal record.
+
+enum Sh { Sq { side: integer }, Ci { r: integer } }
+struct H { s: Sh?, k: integer }
+
+fn f_lit(a: integer) -> Sh? { if a < 0 { return null; } Sq { side: a } }
+fn f_local(a: integer) -> Sh? {
+  x: Sh? = null;
+  if a > 0 { x = Sq { side: a }; }
+  x
+}
+fn f_expr(a: integer) -> Sh? { if a < 0 { null } else { Sq { side: a } } }
+fn f_field(a: integer) -> Sh? {
+  h = H { s: null, k: a };
+  if a > 0 { h.s = Sq { side: a }; }
+  h.s
+}
+fn f_vec(a: integer) -> Sh? {
+  v: vector<Sh?> = [null, Sq { side: a }];
+  if a < 0 { v[0] } else { v[1] }
+}
+fn f_chain(a: integer) -> Sh? { f_local(a) }
+
+fn sv(s: Sh) -> integer { match s { Sq { side } => side, Ci { r } => r * 1000 } }
+
+fn census() -> integer {
+  m = store_memory();
+  i = m.find("records ");
+  if !i { return -1 }
+  rest = m[i! + 8..];
+  j = rest.find(" ");
+  if !j { return -1 }
+  rest[..j!] as integer ?? -1
+}
+
+fn run(k: integer, n: integer) -> integer {
+  t = 0;
+  s = f_lit(1);
+  for i in 0..n {
+    a = if i % 2 == 0 { -1 } else { 3 };
+    if k == 0 { s = f_lit(a) ?? Ci { r: 9 }; }
+    if k == 1 { s = f_local(a) ?? Ci { r: 9 }; }
+    if k == 2 { s = f_expr(a) ?? Ci { r: 9 }; }
+    if k == 3 { s = f_field(a) ?? Ci { r: 9 }; }
+    if k == 4 { s = f_vec(a) ?? Ci { r: 9 }; }
+    if k == 5 { s = f_chain(a) ?? Ci { r: 9 }; }
+    t += sv(s!);
+  }
+  // Half the passes take the default (9 * 1000), half the subject (3).
+  assert(t == (n / 2) * 9000 + (n / 2) * 3, "k{k} t {t}");
+  census()
+}
+
+// The one-loop shape: 5 + 9000 + 7 = 9012.
+fn one_vec() -> integer {
+  t = 0;
+  s = f_lit(1);
+  for a in [5, -1, 7] { s = f_vec(a) ?? Ci { r: 9 }; t += sv(s!); }
+  t
+}
+
+fn one_field() -> integer {
+  t = 0;
+  for a in [5, -1, 7] { s = f_field(a) ?? Ci { r: 9 }; t += sv(s); }
+  t
+}
+
+fn test_every_null_a_callee_answers_holds_the_record_count() {
+  assert(census() >= 0, "census");
+  for k in 0..6 {
+    assert(run(k, 400) == run(k, 4), "k{k} grows {run(k, 4)} {run(k, 400)}");
+  }
+}
+
+fn test_one_pass_values() {
+  assert(one_vec() == 9012, "one_vec {one_vec()}");
+  assert(one_field() == 9012, "one_field {one_field()}");
+}
