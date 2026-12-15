@@ -1,0 +1,104 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-Op-Home`, `@FR-Op-Left` — A NUMBER ON THE LEFT IS WRITTEN BY THE TYPE ON THE RIGHT (@C206).
+// A two-operand form may take a built-in `self` when its other operand is a struct or enum of
+// this source: `operator times(self: float, v: V2)` is what `2.0 * v` calls.  Nothing is
+// commuted — `10.0 - v` and `8.0 / v` are definitions of their own, and `v * 2.0` stays the
+// struct's own — and a library's definition for its own type reaches its consumer.  Every answer
+// is computed by hand.
+//
+// Axes this file MOVES:  the form (`*`, `+`, `-`, `/`, `<`/`<=`/`>`); the left operand (a float, an
+//   integer); the right type (a value struct, a heap struct, a plain enum, a generic instance, a
+//   struct declared below, a library's struct); how the right operand is bound (a local, a narrowed
+//   `V2?`, a `&V2` parameter, a vector element); the right type's own `v * k` beside it.
+// Axes it HOLDS FIXED:   one definition per pair; the operator written in the source of its
+//   right type.
+//
+// @falsified-by: (pending)
+// CHANNEL: the asserts, and the compile (`No matching operator` where the pair is not found).
+// ARMED: nothing.
+// WITNESS: each assert's message names the form and what it read.
+// HOLDS: `an-operator-lives-with-its-type-refused` — a built-in `self` beside a built-in, or beside
+//   another package's type, is still refused.
+
+use op_home_fixture_lib::*;
+
+value struct V2 { x: float, y: float }
+struct Named { name: text, n: integer }
+enum Shade { Light, Dark }
+struct Pair<T> { a: T, b: T }
+
+operator times(self: float, v: V2) -> V2 { V2 { x: self * v.x, y: self * v.y } }
+operator minus(self: float, v: V2) -> V2 { V2 { x: self - v.x, y: self - v.y } }
+operator divided_by(self: float, v: V2) -> V2 { V2 { x: (self / v.x) ?? 0.0, y: (self / v.y) ?? 0.0 } }
+operator times(self: V2, k: float) -> V2 { V2 { x: self.x * k + 100.0, y: self.y * k + 100.0 } }
+operator compare(self: float, v: V2) -> Ordering {
+  s = v.x + v.y;
+  if self < s { Less } else if self > s { Greater } else { Equal }
+}
+operator times(self: integer, p: Named) -> integer { self * p.n }
+operator times(self: integer, c: Shade) -> integer { if c == Light { self } else { self * 10 } }
+operator times(self: integer, p: Pair<integer>) -> integer { self * (p.a + p.b) }
+operator plus(self: integer, l: Later) -> integer { self + l.k }
+
+fn scaled(p: &V2) -> V2 {
+  p.x += 1.0;
+  3.0 * p
+}
+
+#test
+fn test_each_form_is_its_own_definition() {
+  a = V2 { x: 2.0, y: 4.0 };
+  t = 2.0 * a;
+  assert("{t.x} {t.y}" == "4 8", "2.0 * a read {t.x} {t.y}");
+  m = 10.0 - a;
+  assert("{m.x} {m.y}" == "8 6", "10.0 - a read {m.x} {m.y}");
+  d = 8.0 / a;
+  assert("{d.x} {d.y}" == "4 2", "8.0 / a read {d.x} {d.y}");
+  r = a * 2.0;
+  assert("{r.x} {r.y}" == "104 108", "a * 2.0, the struct's own, read {r.x} {r.y}");
+  assert("{2.0 * 3.0}" == "6", "the stdlib's float * float read {2.0 * 3.0}");
+}
+
+#test
+fn test_the_order_forms_read_one_compare() {
+  a = V2 { x: 1.0, y: 2.0 };
+  assert(2.0 < a, "2.0 < a (sum 3)");
+  assert(3.0 <= a, "3.0 <= a (sum 3)");
+  assert(4.0 > a, "4.0 > a (sum 3)");
+  assert(!(3.0 < a), "3.0 < a is Equal, not Less");
+}
+
+#test
+fn test_every_kind_of_right_type() {
+  p = Named { name: "pp", n: 5 };
+  assert(3 * p == 15, "3 * p read {3 * p}");
+  assert(p.name == "pp", "p.name after the call read {p.name}");
+  assert(2 * Light == 2 && 2 * Dark == 20, "2 * Light, 2 * Dark read {2 * Light} {2 * Dark}");
+  g: Pair<integer> = Pair { a: 2, b: 3 };
+  assert(4 * g == 20, "4 * g read {4 * g}");
+  assert(1 + Later { k: 6 } == 7, "the struct declared below read {1 + Later { k: 6 }}");
+  o = 3 * OhPt { x: 4 };
+  assert(o.x == 12, "the library's integer * OhPt read {o.x}");
+}
+
+#test
+fn test_every_binding_of_the_right_operand() {
+  m: V2? = V2 { x: 1.0, y: 2.0 };
+  if m != null {
+    b = 2.0 * m;
+    assert(b.x == 2.0, "2.0 * a narrowed V2? read {b.x}");
+  }
+  w = V2 { x: 1.0, y: 2.0 };
+  s = scaled(w);
+  assert("{s.x} {s.y} {w.x}" == "6 6 2", "3.0 * a &V2 read {s.x} {s.y}, the caller's x {w.x}");
+  v = [4.0 * V2 { x: 1.0, y: 2.0 }, 0.5 * V2 { x: 1.0, y: 2.0 }];
+  sum = 0.0;
+  for e in v {
+    sum += e.x + e.y;
+  }
+  assert(sum == 13.5, "the vector's elements summed {sum}");
+}
+
+struct Later { k: integer }
