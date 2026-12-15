@@ -11,6 +11,7 @@
 // (scored with `LOFT_POISON=1` armed.)
 //
 // @falsified-by: tests/falsified/a-link-follows-its-element-across-an-insert-in-its-block.patch — interpret exit 3 -> 0, native exit 3 -> 0
+// @falsified-by: tests/falsified/a-link-follows-its-element-across-a-move-in-an-arm.patch — interpret exit 3 -> 0, native exit 3 -> 0
 //
 // A removal by position renumbers the elements after it.  A `&` link bound by `c[k]` keeps a
 // position the compiler writes beside the bind, taken one down where a removal lay before it, so
@@ -24,7 +25,7 @@
 // followed before the removal, the bind and the removal inside a loop body (the keep filled on
 // every turn), the element's fields (a text, a vector), the element type (in line, or linked —
 // held by a keyed collection).  What stays refused — a removal in a
-// nested block, its result used, a growth after the followed removal, an index written after the
+// loop under the bind, its result used, a growth after the followed removal, an index written after the
 // bind — is held in `a-link-across-a-vectors-growth-or-removal-is-refused`.
 //
 // An INSERT by position shifts the elements at and after it one up: the position is taken one
@@ -36,9 +37,19 @@
 // constant, a negative one, a parameter), the link's index (a constant, a local), the links
 // (one, two), the bind and the insert inside a loop body, the element type (in line, linked, one
 // with an `operator drop` — each element released once), another vector's insert, the insert in
-// a callee.  What stays refused — an insert in a nested block, one whose element reads the
+// a callee.  What stays refused — an insert in a loop under the bind, one whose element reads the
 // link, a move after the followed insert, and in a callee an insert it cannot follow — is held
-// in `an-insert-a-link-cannot-follow-is-refused`.
+// in `a-removal-or-an-insert-a-link-cannot-follow-is-refused`.
+//
+// A MOVE IN AN ARM or a block under the bind's (C13 steps 1 and 5) is followed the same way: it runs
+// at most once each time the bind runs, so the position the compiler keeps beside the bind is
+// moved where the move runs and left where it does not.  The bind ends at the `if` where one
+// arm followed it, so a move after the `if` is refused.  Axes: the arm taken or not, the
+// `then` or the `else` arm, both arms moving, two levels of arms, a plain block, a `match`
+// arm, the link's own element removed in the arm (its value kept), a write through the link
+// inside the arm, the bind and the arm inside a loop body, an insert of an element with a hook,
+// and an insert in an arm of a callee.  A move in a loop under the bind stays refused
+// (`a-removal-or-a-removal-or-an-insert-a-link-cannot-follow-is-refused`).
 //
 // CHANNEL: the assertions, and for the element with a hook its trace — each `d<n>` once.
 
@@ -318,4 +329,115 @@ fn test_an_element_with_a_hook_is_released_once() {
   _ = drain();
   hooked();
   assert_eq(drain(), "x3-1-20,d3,d1,d20", "the write lands, and each element is released once");
+}
+
+// ── a move in an arm or a block under the bind ──
+
+enum Arm { First, Last }
+
+fn in_arm(take: boolean) -> text {
+  v = mk();
+  p = &v[2];
+  if take { v.remove(0); }
+  p.n = 30;
+  names(v)
+}
+
+#test
+fn test_a_removal_in_an_arm_taken_or_not() {
+  assert_eq(in_arm(true), "two:2 three:30 four:4", "taken: the link moves down");
+  assert_eq(in_arm(false), "one:1 two:2 three:30 four:4", "not taken: it stays");
+}
+
+fn either(take: boolean) -> text {
+  v = mk();
+  p = &v[2];
+  if take { v.remove(0); } else { v.insert(0, Rec { n: 0, t: "zero" }); }
+  p.n = 30;
+  names(v)
+}
+
+#test
+fn test_a_move_in_each_arm() {
+  assert_eq(either(true), "two:2 three:30 four:4", "the then arm removes");
+  assert_eq(either(false), "zero:0 one:1 two:2 three:30 four:4", "the else arm inserts");
+}
+
+#test
+fn test_two_levels_a_plain_block_and_a_match_arm() {
+  v = mk();
+  p = &v[2];
+  if len(v) > 1 { if len(v) > 2 { v.remove(0); } }
+  p.n = 30;
+  assert_eq(names(v), "two:2 three:30 four:4", "an arm in an arm");
+  w = mk();
+  q = &w[2];
+  { w.remove(0); }
+  q.n = 30;
+  assert_eq(names(w), "two:2 three:30 four:4", "a block of its own");
+  x = mk();
+  r = &x[2];
+  k = Last;
+  match k { First => { x.remove(0); }, Last => { x.remove(3); } }
+  r.n = 30;
+  assert_eq(names(x), "one:1 two:2 three:30", "the match arm taken removes after it");
+}
+
+#test
+fn test_its_own_element_removed_in_an_arm() {
+  v = mk();
+  p = &v[2];
+  if len(v) > 1 { v.remove(2); }
+  p.n = 30;
+  assert_eq(names(v), "one:1 two:2 four:4", "the element left the vector");
+  assert_eq("{p.t}:{p.n}", "three:30", "the link keeps its value");
+}
+
+#test
+fn test_a_write_through_the_link_inside_the_arm() {
+  v = mk();
+  p = &v[2];
+  if len(v) > 1 { v.remove(0); p.n = 7; }
+  assert_eq(names(v), "two:2 three:7 four:4", "the arm's write lands");
+}
+
+#test
+fn test_the_bind_and_the_arm_in_a_loop_body() {
+  v = mk();
+  for q in 0..2 {
+    p = &v[2];
+    if q == 0 { v.remove(0); }
+    p.n += 100;
+  }
+  assert_eq(names(v), "two:2 three:103 four:104", "three on the first turn, four on the second");
+}
+
+fn hooked_arm() {
+  v = [H { id: 1 }, H { id: 2 }];
+  c = &v[1];
+  if len(v) > 1 { v.insert(0, H { id: 3 }); }
+  c.id = 20;
+  note("y{v[0].id}-{v[1].id}-{v[2].id}");
+}
+
+#test
+fn test_an_insert_in_an_arm_releases_each_element_once() {
+  _ = drain();
+  hooked_arm();
+  assert_eq(drain(), "y3-1-20,d3,d1,d20", "the write lands, and each element is released once");
+}
+
+fn hit_arm(e: &Rec, all: vector<Rec>, j: integer) {
+  if j >= 0 { all.insert(j, Rec { n: 0, t: "zero" }); }
+  e = Rec { n: 20, t: "TWO" };
+}
+
+#test
+fn test_an_insert_in_an_arm_of_a_callee() {
+  v = mk3();
+  hit_arm(v[1], v, 0);
+  assert_eq(names(v), "zero:0 one:1 TWO:20 three:3", "the callee's insert in its arm is followed");
+  w = mk3();
+  hit_arm(w[1], w, -1);
+  assert_eq(names(w), "one:1 TWO:20 three:3", "the arm not taken moves nothing");
 }
