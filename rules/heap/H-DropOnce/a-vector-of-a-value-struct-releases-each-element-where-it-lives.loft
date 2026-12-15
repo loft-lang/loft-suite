@@ -1,0 +1,89 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// CHANNEL: the hook trace's assertions, both backends — each `d<n>` appears once per value, and
+//   `c<n>` only where the program reads an element into a local.
+// HOLDS: leak, panic and the refusals are equal on both trees; every assertion passes after.
+//
+// A VECTOR OF A VALUE STRUCT RELEASES EACH ELEMENT WHERE IT LIVES (`@FR-H-DropOnce`,
+// `@FR-H-Drop`).  A value struct with `operator copy` and `operator drop` held in a vector is
+// released by the vector's cascade, which walks the elements where they live: each one's hook
+// runs once, and nothing is copied for it.  The cascade's walk used to bind each element as a
+// value of its own — a copy, with its copy hook — and that copy was released by the cascade's
+// call and again at the walk's scope end, which ended the run ("a value was released twice").
+// Axes it MOVES: a vector local only read, one walked by a `for` loop, a vector held in a record
+//   field (released by the record's cascade), an element bound to a local (a copy the program
+//   wrote, with a lease of its own), and the control (the same hooks on a plain struct).
+// Values by hand: `d<n>` the drop hook of the value with id n, `c<n>` its copy hook; a vector
+//   releases its elements in order at the end of the function that holds it; a bound element is
+//   a copy (`c3`), released at the same end before the vector, which was bound first.
+// @catches: LOFT_NO_CASCADE_IN_PLACE — the cascade copies each element before its release, and
+//   the second release ends the run (`c1,d1`, then "a value was released twice")
+
+value struct Dv { v: integer }
+operator copy(self: Dv) { note("c{self.v}"); }
+operator drop(self: Dv) { note("d{self.v}"); }
+struct P { v: integer }
+operator copy(self: P) { note("c{self.v}"); }
+operator drop(self: P) { note("d{self.v}"); }
+struct R { vs: vector<Dv> }
+
+fn trace_path() -> text { return "loft_hdroponce_value_vector_trace.tmp"; }
+
+fn note(s: text) {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  if cur != "" { cur += ","; }
+  cur += s;
+  bytes: vector<u8> = [];
+  for c in cur { bytes += [c as u8 ?? 0]; }
+  if !write_bytes(trace_path(), bytes) { println("trace write failed"); }
+}
+
+fn drain() -> text {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  empty: vector<u8> = [];
+  if !write_bytes(trace_path(), empty) { println("trace clear failed"); }
+  return cur;
+}
+
+fn only_read() { v = [Dv { v: 1 }, Dv { v: 3 }]; note("x{v[0].v}"); }
+fn walked() { v = [Dv { v: 1 }, Dv { v: 3 }]; t = 0; for d in v { t += d.v; } note("t{t}"); }
+fn in_field() { r = R { vs: [Dv { v: 1 }, Dv { v: 3 }] }; note("x{r.vs[1].v}"); }
+fn bound() { v = [Dv { v: 1 }, Dv { v: 3 }]; d = v[1]; note("x{d.v}"); }
+fn plain_control() { v = [P { v: 1 }, P { v: 3 }]; note("x{v[0].v}"); }
+
+#test
+fn test_a_vector_releases_each_element_once() {
+  _ = drain();
+  only_read();
+  a = drain();
+  walked();
+  b = drain();
+  assert(a == "x1,d1,d3", "read: {a}");
+  assert(b == "t4,d1,d3", "walked: {b}");
+}
+
+#test
+fn test_a_record_releases_its_vectors_elements_once() {
+  _ = drain();
+  in_field();
+  a = drain();
+  assert(a == "x3,d1,d3", "field: {a}");
+}
+
+#test
+fn test_a_bound_element_is_a_copy_released_once() {
+  _ = drain();
+  bound();
+  a = drain();
+  assert(a == "c3,x3,d3,d1,d3", "bound: {a}");
+}
+
+#test
+fn test_the_plain_struct_control() {
+  _ = drain();
+  plain_control();
+  a = drain();
+  assert(a == "x1,d1,d3", "control: {a}");
+}
