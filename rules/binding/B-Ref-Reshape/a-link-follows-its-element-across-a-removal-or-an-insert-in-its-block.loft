@@ -12,6 +12,7 @@
 //
 // @falsified-by: tests/falsified/a-link-follows-its-element-across-an-insert-in-its-block.patch — interpret exit 3 -> 0, native exit 3 -> 0
 // @falsified-by: tests/falsified/a-link-follows-its-element-across-a-move-in-an-arm.patch — interpret exit 3 -> 0, native exit 3 -> 0
+// @falsified-by: tests/falsified/a-link-to-a-field-of-an-element-follows-a-move.patch — interpret exit 3 -> 0, native exit 3 -> 0
 //
 // A removal by position renumbers the elements after it.  A `&` link bound by `c[k]` keeps a
 // position the compiler writes beside the bind, taken one down where a removal lay before it, so
@@ -50,6 +51,14 @@
 // inside the arm, the bind and the arm inside a loop body, an insert of an element with a hook,
 // and an insert in an arm of a callee.  A move in a loop under the bind stays refused
 // (`a-removal-or-a-removal-or-an-insert-a-link-cannot-follow-is-refused`).
+//
+// A LINK TO A RECORD FIELD of an element (`f = &v[1].sub`, at any depth) follows the same
+// moves: the field is read again at the moved position, and where a removal takes the link's
+// own element the link names a kept copy of the field's record (C14).  Axes: before, after
+// and its own element; an insert; in an arm; two levels of fields; a linked element; a
+// container reached through a field; a field link beside a whole-element link; an element
+// with a hook outside the field (the removed element is not released: (H-Drop-Not)).  A link
+// to a VECTOR field, and one to a field that owns a droppable, stay refused (the twin).
 //
 // CHANNEL: the assertions, and for the element with a hook its trace — each `d<n>` once.
 
@@ -440,4 +449,106 @@ fn test_an_insert_in_an_arm_of_a_callee() {
   w = mk3();
   hit_arm(w[1], w, -1);
   assert_eq(names(w), "one:1 TWO:20 three:3", "the arm not taken moves nothing");
+}
+
+// ── a link to a field of an element ──
+
+struct Leaf { n: integer }
+struct Mid { d: Leaf, m: integer }
+struct Fr { t: text, sub: Leaf, mid: Mid }
+struct FBag { list: vector<Fr> }
+
+fn frs() -> vector<Fr> {
+  [Fr { t: "one", sub: Leaf { n: 1 }, mid: Mid { d: Leaf { n: 1 }, m: 0 } },
+   Fr { t: "two", sub: Leaf { n: 2 }, mid: Mid { d: Leaf { n: 2 }, m: 0 } },
+   Fr { t: "three", sub: Leaf { n: 3 }, mid: Mid { d: Leaf { n: 3 }, m: 0 } }]
+}
+
+fn fr_names(v: vector<Fr>) -> text {
+  r = "";
+  for e in v { if r != "" { r += " "; } r += "{e.t}:{e.sub.n}"; }
+  r
+}
+
+fn field_rm(j: integer) -> text {
+  v = frs();
+  f = &v[1].sub;
+  v.remove(j);
+  f.n += 18;
+  "{fr_names(v)} f:{f.n}"
+}
+
+#test
+fn test_a_field_link_across_a_removal() {
+  assert_eq(field_rm(0), "two:20 three:3 f:20", "before: the link moves down");
+  assert_eq(field_rm(2), "one:1 two:20 f:20", "after: it stays");
+  assert_eq(field_rm(1), "one:1 three:3 f:20", "its own element: the link keeps the field");
+}
+
+#test
+fn test_a_field_link_across_an_insert_and_in_an_arm() {
+  v = frs();
+  f = &v[1].sub;
+  v.insert(0, Fr { t: "zero", sub: Leaf { n: 0 }, mid: Mid { d: Leaf { n: 0 }, m: 0 } });
+  f.n = 20;
+  assert_eq(fr_names(v), "zero:0 one:1 two:20 three:3", "an insert before");
+  w = frs();
+  g = &w[1].sub;
+  if len(w) > 1 { w.remove(0); }
+  g.n = 20;
+  assert_eq(fr_names(w), "two:20 three:3", "a removal in an arm");
+}
+
+#test
+fn test_two_levels_of_fields_and_a_field_container() {
+  v = frs();
+  f = &v[1].mid.d;
+  v.remove(0);
+  f.n = 20;
+  assert_eq("{v[0].t}:{v[0].mid.d.n}", "two:20", "two levels");
+  b = FBag { list: frs() };
+  g = &b.list[1].sub;
+  b.list.remove(0);
+  g.n = 20;
+  assert_eq(fr_names(b.list), "two:20 three:3", "the vector is a field");
+}
+
+#test
+fn test_a_field_link_beside_a_whole_element_link() {
+  v = frs();
+  e = &v[1];
+  f = &v[1].sub;
+  v.remove(0);
+  e.t = "TWO";
+  f.n = 20;
+  assert_eq(fr_names(v), "TWO:20 three:3", "both follow the one element");
+}
+
+struct LkF { t: text, sub: Leaf }
+struct LkReg { by: index<LkF[t]> }
+
+#test
+fn test_a_field_of_a_linked_element() {
+  v = [LkF { t: "one", sub: Leaf { n: 1 } }, LkF { t: "two", sub: Leaf { n: 2 } }, LkF { t: "three", sub: Leaf { n: 3 } }];
+  f = &v[1].sub;
+  v.remove(0);
+  f.n = 20;
+  assert_eq("{v[0].t}:{v[0].sub.n} {v[1].t}:{v[1].sub.n}", "two:20 three:3", "a linked element");
+}
+
+struct HF { h: H, sub: Leaf }
+
+fn hooked_field() {
+  v = [HF { h: H { id: 1 }, sub: Leaf { n: 1 } }, HF { h: H { id: 2 }, sub: Leaf { n: 2 } }, HF { h: H { id: 3 }, sub: Leaf { n: 3 } }];
+  f = &v[1].sub;
+  v.remove(1);
+  f.n = 20;
+  note("z{len(v)}-{v[1].h.id}-{f.n}");
+}
+
+#test
+fn test_a_field_link_to_an_element_with_a_hook() {
+  _ = drain();
+  hooked_field();
+  assert_eq(drain(), "z2-3-20,d1,d3", "the removed element is the author's (H-Drop-Not); the rest released once");
 }
