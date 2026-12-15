@@ -1,0 +1,91 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#2912 — `@FR-O-Borrow-Final`: where pass 1 decided a return while reading one nobody had
+// settled, the return copies into its buffer on both passes.  A local bound to a `match` whose
+// subject pass 1 cannot type (a call to a function declared BELOW, a value of an enum declared
+// below) reads, on pass 1, as bound from nothing: the match lowers to a placeholder.  Pass 1
+// then renamed the return buffer onto the local, and pass 2 bound it from the real match,
+// whose arms answer stores of their own: the caller's buffer answered a store the frame
+// released.  A vector read as empty with nothing said; a record return freed a store twice.
+//
+// Every value by hand: `t` is a tuple of three members, `members` answers its members, of the
+// tuple under an optional as well (`base` peels it), and none of a plain integer type.
+//
+// Axes this file MOVES:  the bind's value (a `match` over a call declared below; a `match`
+//                        over a subject typed by an enum declared below), a branch tail
+//                        after the bind or the local as the whole tail, the return kind
+//                        (vector, record).
+// Axes it HOLDS FIXED:   one file, the callee declared below its caller; the subject is a
+//                        parameter; backends.
+//
+// @falsified-at: d460a94fd9 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 1 assertion failures -> 0
+// CHANNEL: the asserts on each answer's length and member, and the store checks the runner
+//   arms (`LOFT_STRICT_STORES`, `LOFT_POISON`): the freed store read as empty, or stopped the run.
+// ARMED: the runner's store checks; on the control the first assertion already fails without them.
+// WITNESS: on the control the vector answer reads as empty (one assertion failure, exit 1),
+//   interpret and native.
+// HOLDS: each answer's length and member, by hand; a return bound over a callee declared ABOVE
+//   (O-Borrow-Final's other cells) still renames onto the buffer.
+
+enum TypeT {
+  TyVoid,
+  TyInt { bits: integer },
+  TyOptional { inner: TypeT },
+  TyTuple { elems: vector<TypeT> }
+}
+
+// A match over a call declared below, then a branch tail (the self-host's `members`).
+fn members(tp: TypeT) -> vector<TypeT> {
+  absent = tp is TyOptional;
+  ms: vector<TypeT> = match base(tp) { TyTuple { elems } => elems, _ => [] };
+  if absent { [for m in ms { m }] } else { ms }
+}
+
+// The local as the whole tail.
+fn members_tail(tp: TypeT) -> vector<TypeT> {
+  ms: vector<TypeT> = match base(tp) { TyTuple { elems } => elems, _ => [] };
+  ms
+}
+
+// A record return of the same shape.
+fn first(tp: TypeT) -> TypeT {
+  r: TypeT = match base(tp) { TyTuple { elems } => elems[0] ?? TyVoid, _ => TyVoid };
+  r
+}
+
+// A subject typed by an enum declared below.
+fn shapes_of(s: Shape) -> vector<integer> {
+  out: vector<integer> = match s { Square { sides } => sides, _ => [] };
+  out
+}
+
+fn base(tp: TypeT) -> TypeT {
+  match tp { TyOptional { inner } => base(inner), _ => tp }
+}
+
+enum Shape {
+  Dot,
+  Square { sides: vector<integer> }
+}
+
+fn bits(t: TypeT) -> integer { match t { TyInt { bits } => bits, _ => -1 } }
+
+fn check(what: text, m: vector<TypeT>, n: vector<TypeT>, e: vector<TypeT>) {
+  assert(len(m) == 3 && len(n) == 3 && len(e) == 0, "{what}: lengths {len(m)} {len(n)} {len(e)}");
+  assert(bits(m[1]!) == 8 && bits(n[2]!) == 32, "{what}: members");
+}
+
+fn main() {
+  a = TyInt { bits: 32 };
+  t = TyTuple { elems: [a, TyInt { bits: 8 }, a] };
+  o = TyOptional { inner: t };
+  check("members", members(t), members(o), members(a));
+  check("members_tail", members_tail(t), members_tail(o), members_tail(a));
+  assert(bits(first(t)) == 32, "first of a tuple");
+  assert(bits(first(o)) == 32, "first under an optional");
+  assert(first(a) is TyVoid, "first of an integer");
+  sq = shapes_of(Square { sides: [3, 4, 5, 6] });
+  assert(len(sq) == 4 && sq[3] == 6, "square {len(sq)}");
+  assert(len(shapes_of(Dot)) == 0, "dot");
+}
