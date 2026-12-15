@@ -1,0 +1,79 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A VALUE STRUCT'S HOOKS ACT ON THE VALUE ITSELF (`@FR-Op-Hook`, `@FR-F-ParamValue`).  A plain
+// value-struct parameter is the callee's own copy, but a hook's `self` is not a parameter a
+// caller hands over: `operator drop` acts on the value that ends, `operator copy` on the new
+// value a copy makes (`@FR-H-Copy-Lease`), and `operator lit` / `hole_<kind>` on the format
+// target they build.  So a value struct may declare each of them, a drop runs once per value,
+// a copy's lease lands on the copy, and a target's pieces land in the target.  The order each
+// hook runs in is recorded in a trace file; every value is computed by hand.
+// CHANNEL: the compile, where a hook's `self` was copied (a drop refused as a copy of a
+// droppable, a copy hook recursing until the stack overflowed); the assertion, where a target
+// read 0 0.
+value struct Dv { id: integer }
+operator drop(self: Dv) { note("d{self.id}"); }
+
+value struct Cv { id: integer, gen: integer }
+operator copy(self: Cv) { self.gen += 1; note("c{self.id}.{self.gen}"); }
+operator drop(self: Cv) { note("d{self.id}.{self.gen}"); }
+
+value struct Acc { n: integer, h: integer }
+operator lit(self: Acc, s: text) { self.n += len(s); }
+operator hole_int(self: Acc, v: integer) { self.h += v; }
+
+fn trace_path() -> text { return "loft_value_hook_trace.tmp"; }
+
+fn note(s: text) {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  if cur != "" { cur += ","; }
+  cur += s;
+  bytes: vector<u8> = [];
+  for c in cur { bytes += [c as u8 ?? 0]; }
+  if !write_bytes(trace_path(), bytes) { println("trace write failed"); }
+}
+
+fn drain() -> text {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  empty: vector<u8> = [];
+  if !write_bytes(trace_path(), empty) { println("trace clear failed"); }
+  return cur;
+}
+
+fn drop_scope() -> integer { a = Dv { id: 7 }; a.id * 2 }
+
+fn bump(p: Cv) -> integer { p.id += 10; p.id }
+fn copy_scope() -> text { a = Cv { id: 1, gen: 0 }; r = bump(a); note("{r} {a.id} {a.gen}"); "" }
+
+#test
+fn test_a_drop_runs_once_on_the_value() {
+  _ = drain();
+  r = drop_scope();
+  assert(r == 14, "read: {r}");
+  t = drain();
+  assert(t == "d7", "drops: {t}");
+}
+
+#test
+fn test_a_copy_leases_the_copy() {
+  _ = drain();
+  _ = copy_scope();
+  t = drain();
+  assert(t == "c1.1,d11.1,11 1 0,d1.0", "hooks: {t}");
+}
+
+#test
+fn test_a_target_takes_its_pieces() {
+  k = 5;
+  a: Acc = "ab{k}cde{k * 2}";
+  assert(a.n == 5 && a.h == 15, "target: {a.n} {a.h}");
+}
+
+fn main() {
+  test_a_drop_runs_once_on_the_value();
+  test_a_copy_leases_the_copy();
+  test_a_target_takes_its_pieces();
+  println("ok");
+}
