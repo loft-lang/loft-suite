@@ -1,0 +1,99 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// CHANNEL: the hook trace's assertions, both backends — each `d<n>` appears once per record built.
+// HOLDS: leak, panic and the refusals are equal on both trees; every assertion passes after.
+//
+// A MEMBER OF AN UNWRAPPED CALL RESULT READ THROUGH IS RELEASED ONCE (`@FR-H-Drop`, `@FR-H-Lease`,
+// `@FR-H-Elide`).  `mk(1)!.h.id`, where `mk` answers `S?`, reads a member of a structure nobody
+// named: the program holds ONE `H`, the call's, released by its record's cascade.  The `!` tests
+// for absence first and then reads the member where it lives, as `mk(1).h.id` does for a call
+// answering `S`.  The compiler used to copy the member out of the unwrapped record and release
+// the record at once: the copy's hook ran beside the cascade's.
+// Axes it MOVES: a chain read off a returned local and off a literal tail, the member handed on
+//   as a const and as a mutated parameter, a call in a loop, and the controls (a bound local
+//   unwrapped, and `?.` with a default).
+// Values by hand: `d<n>` the hook of the `H` with id n; `mk(a)` builds `h` with id a and `k` with
+//   id a + 1, and the cascade of `S { h, k }` runs `k`'s hook before `h`'s; the call's record is
+//   released at the end of the function that read it, after its last note; a mutated member's
+//   hook reads the mutated id; the `?.` form releases its record at its statement's end.
+// @catches: LOFT_NO_UNWRAP_MEMBER_VIEW — the member is copied out again, and the copy's hook
+//   runs beside the cascade's (`d2,d1,x1,d1`)
+
+struct H { id: integer }
+operator drop(self: H) { note("d{self.id}"); }
+struct S { h: H, k: H }
+fn mk(a: integer) -> S? { if a < 0 { return null; } s = S { h: H { id: a }, k: H { id: a + 1 } }; s }
+fn mk_lit(a: integer) -> S? { if a < 0 { return null; } S { h: H { id: a }, k: H { id: a + 1 } } }
+fn use_h(p: const H) -> integer { p.id }
+fn use_m(p: H) -> integer { p.id = p.id + 100; p.id }
+
+fn trace_path() -> text { return "loft_hdrop_unwrapped_member_trace.tmp"; }
+
+fn note(s: text) {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  if cur != "" { cur += ","; }
+  cur += s;
+  bytes: vector<u8> = [];
+  for c in cur { bytes += [c as u8 ?? 0]; }
+  if !write_bytes(trace_path(), bytes) { println("trace write failed"); }
+}
+
+fn drain() -> text {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  empty: vector<u8> = [];
+  if !write_bytes(trace_path(), empty) { println("trace clear failed"); }
+  return cur;
+}
+
+fn chain() { x = mk(1)!.h.id; note("x{x}"); }
+fn chain_lit() { x = mk_lit(1)!.h.id; note("x{x}"); }
+fn arg_const() { x = use_h(mk(1)!.h); note("x{x}"); }
+fn arg_mut() { x = use_m(mk(1)!.h); note("x{x}"); }
+fn in_loop() { s = 0; for i in 1..3 { s += mk(i)!.h.id; } note("s{s}"); }
+fn bound_control() { r = mk(1); x = r!.h.id; note("x{x}"); }
+fn optional_control() { x = mk(1)?.h.id ?? 0; note("x{x}"); }
+
+#test
+fn test_a_read_through_the_member_is_released_once() {
+  _ = drain();
+  chain();
+  a = drain();
+  chain_lit();
+  b = drain();
+  assert(a == "x1,d2,d1", "chain: {a}");
+  assert(b == "x1,d2,d1", "literal: {b}");
+}
+
+#test
+fn test_a_member_handed_as_an_argument_is_released_once() {
+  _ = drain();
+  arg_const();
+  a = drain();
+  arg_mut();
+  b = drain();
+  assert(a == "x1,d2,d1", "const: {a}");
+  assert(b == "x101,d2,d101", "mutated: {b}");
+}
+
+#test
+fn test_each_pass_releases_its_record_once() {
+  _ = drain();
+  in_loop();
+  a = drain();
+  // A pass's record is released when the next pass reads a new one, the last at the
+  // function's end.
+  assert(a == "d2,d1,s3,d3,d2", "loop: {a}");
+}
+
+#test
+fn test_the_controls_release_once() {
+  _ = drain();
+  bound_control();
+  a = drain();
+  optional_control();
+  b = drain();
+  assert(a == "x1,d2,d1", "bound: {a}");
+  assert(b == "d2,d1,x1", "optional: {b}");
+}
