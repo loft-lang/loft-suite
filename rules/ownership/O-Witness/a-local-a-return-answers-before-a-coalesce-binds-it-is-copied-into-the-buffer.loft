@@ -1,0 +1,64 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// The rule this cell guards: `@FR-O-Witness`, with `@FR-O-Buffer`.
+// @catches: LOFT_NO_MIXED_MID_RETURN_UNRENAME — the switch keeps the local renamed onto the return buffer at the `return`: the store a `??` bind displaces leaks, and a run that took the subject temp's store frees it twice.
+// @falsified-at: 86b33c63fa — interpret exit 1 -> 0, native exit 1 -> 0
+// @falsified-by: tests/falsified/a-local-a-return-answers-before-a-coalesce-binds-it-is-copied-into-the-buffer.patch — interpret exit 1 -> 0, native exit 1 -> 0
+// CHANNEL: the exit status (the store checks halt a run that frees a store twice or leaks one).
+// WITNESS: `a store was freed twice` in `straight`, `__ncc_1` then the return buffer, on both backends.
+// ARMED: no instrument: the double free halts every run, the leak is LOFT_LEAK_CHECK=1 on every suite run.
+// HOLDS: every assertion passes on both backends and no store is left at exit.
+//
+// A LOCAL A RETURN ANSWERS BEFORE A COALESCE BINDS IT IS COPIED INTO THE BUFFER.  `if k { return
+// x; } x = alt(x) ?? y` binds `x` from a `??` whose subject a temp holds, so its binds mix
+// ownership: it is witnessed, and every copy into it lands in a fresh store.  The return buffer
+// is written in place, so such a local is never renamed onto it, and each return copies it in.
+// Renamed at the `return` before the `??` was parsed, the local leaked what each bind displaced,
+// and on a run that took the subject temp's store, freed that store twice or read it after its
+// release, on both backends.
+//
+// Axes this file MOVES:  straight-line or in a loop; which arm of the `??` runs (the call's
+//                        record, the default); the default (another local, the local itself);
+//                        an owning bind after the `??`; which return answers; the type (a
+//                        record with a nested record and a vector, a struct enum).
+// Axes it HOLDS FIXED:   one `return` before the `??` bind; the subject is a call reading the
+//                        local.
+
+struct At { a: integer }
+struct R { v: integer, at: At, xs: vector<integer> }
+enum Ev { EvA { r: R }, EvB }
+
+fn mk(n: integer) -> R { R { v: n, at: At { a: n + 1 }, xs: [n, n + 2] } }
+fn alt(a: R) -> R? { if a.v % 2 == 1 { mk(a.v + 100) } else { null } }
+fn alt_e(e: Ev) -> Ev? { null }
+fn show(a: R) -> text { "{a.v}/{a.at.a}/{a.xs}" }
+fn show_e(e: Ev) -> text { match e { EvA { r } => "A{r.v}", EvB => "B" } }
+
+fn straight(x0: integer, k: integer) -> R { x = mk(x0); y = mk(6); if k == 1 { return x; } x = alt(x) ?? y; x }
+fn in_loop(x0: integer, k: integer) -> R { x = mk(x0); y = mk(6); for i in 0..3 { if i == k { return x; } x = alt(x) ?? y; } x }
+fn self_default(k: integer) -> R { x = mk(33); if k == 1 { return x; } x = alt(x) ?? x; x }
+fn owning_after(k: integer) -> R { x = mk(32); y = mk(6); if k == 1 { return x; } x = alt(x) ?? y; x = mk(5); x }
+fn of_enum(k: integer) -> Ev { x: Ev = EvA { r: mk(32) }; y: Ev = EvB; if k == 1 { return x; } x = alt_e(x) ?? y; x }
+
+fn main() {
+  got = show(straight(32, 0));
+  assert(got == "6/7/[6,8]", "the default's copy: {got}");
+  got = show(straight(33, 0));
+  assert(got == "133/134/[133,135]", "the call's record: {got}");
+  got = show(straight(32, 1));
+  assert(got == "32/33/[32,34]", "the early return: {got}");
+  got = show(in_loop(32, 2));
+  assert(got == "6/7/[6,8]", "in a loop, the default: {got}");
+  got = show(in_loop(33, 2));
+  assert(got == "233/234/[233,235]", "in a loop, the call's record twice: {got}");
+  got = show(in_loop(33, 5));
+  assert(got == "333/334/[333,335]", "in a loop, no early return: {got}");
+  got = show(self_default(0));
+  assert(got == "133/134/[133,135]", "the local as its own default: {got}");
+  got = show(owning_after(0));
+  assert(got == "5/6/[5,7]", "an owning bind after: {got}");
+  got = show_e(of_enum(0));
+  assert(got == "B", "a struct enum: {got}");
+  got = show_e(of_enum(1));
+  assert(got == "A32", "a struct enum returned early: {got}");
+}

@@ -1,0 +1,70 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @PLN236, `@FR-R-MoveLast` / `@FR-B-Copy` / `@FR-H-DropOnce` — A VECTOR BOUND TWICE MOVES INTO
+// A FIELD AS IT STANDS.
+//
+// `(R-MoveLast)` builds a vector local that is dead after a store straight into the field it is
+// stored in — a literal's field (`h = HV { w: 1, r: v }`) or a field written whole (`h.r = v`) —
+// instead of building it apart and copying it.  It found the local's buffer by one bind and
+// redirected EVERY build of the local onto the field.  A local bound a second time — in a branch,
+// on each pass of a loop, from a call — then appended to what the first build put there, or the
+// field kept the first build and the call's value was lost: silently, on both backends.
+//
+// The cases vary one axis each: where the second bind stands (a branch taken, both arms, each
+// pass of a loop), what it binds (a literal, a call's value), and where the vector is stored (a
+// literal's field, a field written whole); the controls bind once, or empty and refill the vector
+// in place.  Every value is worked out by hand.
+//
+// @falsified-at: d460a94fd9 — interpret exit 1 -> 0, interpret 2 assertion failures -> 0, native exit 1 -> 0, native 4
+//   assertion failures -> 0
+// CHANNEL: assertion failures, both backends.
+// WITNESS: on d460a94fd9 the interpreter answers `a branch taken: got [1,2,3,9,9], want [9,9]` for a
+//   literal's field and for a field written whole.
+// ARMED: the move is default-on; `LOFT_NO_MOVE_ONE_BUILD=1` re-creates the defect, and
+//   `LOFT_NO_MOVE_ELIDE=1` is the control that answers right on every tree.
+// HOLDS: every asserted value on this tree, both backends, with no store freed twice or left.
+
+struct HV { r: vector<integer>, w: integer }
+
+fn mk() -> vector<integer> { [7] }
+fn check(name: text, got: text, want: text) { assert(got == want, "{name}: got {got}, want {want}"); }
+
+fn lit_branch(c: boolean) -> text { v = [1, 2, 3]; if c { v = [9, 9]; } h = HV { w: 1, r: v }; "{h.r}" }
+fn lit_arms(c: boolean) -> text { v = [1, 2, 3]; if c { v = [9, 9]; } else { v = [8]; } h = HV { w: 1, r: v }; "{h.r}" }
+fn lit_loop() -> text { v = [0]; for i in 1..4 { v = [i]; } h = HV { w: 1, r: v }; "{h.r}" }
+fn lit_call(c: boolean) -> text { v = [1, 2, 3]; if c { v = mk(); } h = HV { w: 1, r: v }; "{h.r}" }
+fn lit_once() -> text { v = [1, 2, 3]; h = HV { w: 1, r: v }; "{h.r}" }
+fn lit_refill(c: boolean) -> text { v = [1, 2, 3]; if c { v.clear(); v += [9, 9]; } h = HV { w: 1, r: v }; "{h.r}" }
+fn field_branch(c: boolean) -> text { h = HV { w: 1, r: [] }; v = [1, 2, 3]; if c { v = [9, 9]; } h.r = v; "{h.r}" }
+fn field_loop() -> text { h = HV { w: 1, r: [] }; v = [0]; for i in 1..4 { v = [i]; } h.r = v; "{h.r}" }
+fn field_once() -> text { h = HV { w: 1, r: [] }; v = [1, 2, 3]; h.r = v; "{h.r}" }
+
+#test
+fn test_into_a_literals_field() {
+  for _r in 0..3 {
+    check("a branch taken", lit_branch(true), "[9,9]");
+    check("a branch not taken", lit_branch(false), "[1,2,3]");
+    check("both arms", lit_arms(true), "[9,9]");
+    check("the other arm", lit_arms(false), "[8]");
+    check("each pass of a loop", lit_loop(), "[3]");
+    check("a call's value", lit_call(true), "[7]");
+  }
+}
+
+#test
+fn test_into_a_field_written_whole() {
+  for _r in 0..3 {
+    check("a branch taken", field_branch(true), "[9,9]");
+    check("a branch not taken", field_branch(false), "[1,2,3]");
+    check("each pass of a loop", field_loop(), "[3]");
+  }
+}
+
+#test
+fn test_the_controls() {
+  for _r in 0..3 {
+    check("bound once", lit_once(), "[1,2,3]");
+    check("emptied and refilled in place", lit_refill(true), "[9,9]");
+    check("a field, bound once", field_once(), "[1,2,3]");
+  }
+}

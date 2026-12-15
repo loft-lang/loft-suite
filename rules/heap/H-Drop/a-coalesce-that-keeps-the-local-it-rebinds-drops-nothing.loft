@@ -1,0 +1,74 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// The rule this cell guards: `@FR-H-Drop`, with `@FR-B-Copy`.
+// @catches: LOFT_NO_SELF_REBIND_MAPPED — the switch compares the arm's parser number with the split binding, so the arm reads as another local: it is copied and the record the local held is dropped while the local holds the copy.
+// @falsified-at: 8b535eb7e1 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 1 assertion failures -> 0
+// @falsified-by: tests/falsified/a-coalesce-that-keeps-the-local-it-rebinds-drops-nothing.patch — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 1 assertion failures -> 0
+// CHANNEL: the asserts on each function's answer and drop trace.
+// WITNESS: `a loop after a block: 32 [20,32,32]` (one drop of the kept record too many).
+// HOLDS: every assertion passes on both backends.
+//
+// A COALESCE THAT KEEPS THE LOCAL IT REBINDS DROPS NOTHING.  `x = alt(x) ?? x` keeps the record
+// `x` holds whenever `alt` answers null: nothing is displaced, so no drop runs until `x` itself
+// dies.  When a block earlier in the function bound a local of the same name and ended, the
+// later `x` is a binding of its own, and the default `x` named the ended binding's number.  The
+// rebind then read as a copy of another local: it copied the record, displaced the one `x`
+// held and dropped it while `x` still held its copy, one drop too many on both backends.
+//
+// Axes this file MOVES:  whether an ended binding of the name comes first (none, a block, a
+//                        loop body); a loop of three passes or one statement; whether `alt`
+//                        answers a fresh record on one pass.
+// Axes it HOLDS FIXED:   the type (a struct with a drop operator); the default is the local
+//                        itself; the subject reads the local.
+
+fn trace_path() -> text { return "loft_coalesce_keep_trace.tmp"; }
+
+fn note(s: text) {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  if cur != "" { cur += ","; }
+  cur += s;
+  bytes: vector<u8> = [];
+  for c in cur { bytes += [c as u8 ?? 0]; }
+  if !write_bytes(trace_path(), bytes) { println("trace write failed"); }
+}
+
+fn drain() -> text {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  empty: vector<u8> = [];
+  if !write_bytes(trace_path(), empty) { println("trace clear failed"); }
+  return cur;
+}
+
+struct Dh { id: integer }
+operator drop(self: Dh) { note("{self.id}"); }
+fn mk(id: integer) -> Dh { return Dh { id: id }; }
+fn alt(d: Dh) -> Dh? { if d.id < 0 { return mk(d.id); } return null; }
+fn alt_on(d: Dh, i: integer) -> Dh? { if i == 1 { return mk(d.id + 1); } return null; }
+
+fn no_ended() -> integer { x = mk(32); for i in 0..3 { x = alt(x) ?? x; } x.id }
+fn one_statement() -> integer { { x = mk(20); } x = mk(32); x = alt(x) ?? x; x.id }
+fn after_a_block() -> integer { { x = mk(20); } x = mk(32); for i in 0..3 { x = alt(x) ?? x; } x.id }
+fn fresh_on_a_pass() -> integer { { x = mk(20); } x = mk(32); for i in 0..3 { x = alt_on(x, i) ?? x; } x.id }
+fn after_a_loop() -> integer { for j in 0..2 { x = mk(40 + j); x.id; } x = mk(32); for i in 0..3 { x = alt(x) ?? x; } x.id }
+
+fn main() {
+  empty: vector<u8> = [];
+  if !write_bytes(trace_path(), empty) { println("trace init failed"); }
+
+  r = no_ended(); got = drain();
+  assert(r == 32 && got == "32", "no ended binding: {r} [{got}]");
+
+  r = one_statement(); got = drain();
+  assert(r == 32 && got == "20,32", "one statement after a block: {r} [{got}]");
+
+  r = after_a_block(); got = drain();
+  assert(r == 32 && got == "20,32", "a loop after a block: {r} [{got}]");
+
+  r = fresh_on_a_pass(); got = drain();
+  assert(r == 33 && got == "20,32,33", "alt answers a fresh record on pass 1: {r} [{got}]");
+
+  r = after_a_loop(); got = drain();
+  assert(r == 32 && got == "40,41,32", "a loop after a loop body's binding: {r} [{got}]");
+}

@@ -1,0 +1,75 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-N-Join`: a value-`match` is optional iff one of its arms is.  An arm that calls a method
+// on a struct of another module (`b.vars.contains(g)`) is not: the first pass types that call
+// by its name and leaves no IR, and the arm's bare placeholder read as a written `null`, so
+// `ok` below was `boolean?` and its return warned.  The same arm in an `if` already joined
+// right (loft#2305); this is every `match` form.  The arms that WRITE `null` still widen.
+//
+// CHANNEL: the exit under the deny switch (the false warnings), and the VALUES (hand-computed).
+// Axes this file MOVES:  the subject (an enum, an integer, a text); the arm (bare, a block,
+//                        guarded, first or last); a written `null` arm beside it.
+// Axes it HOLDS FIXED:   the struct's module (the fixture); the method (`contains`).
+//
+// @ARGS: --lib rules/types/N-Join
+// @ARMED: LOFT_DENY_WARNINGS=1
+// @falsified-at: d460a94fd9 — interpret exit 4 -> 0, native exit 4 -> 0
+//   HOLDS: the leak check and the panic channel are clean on BOTH trees, on the interpreter
+//   and the C; only the exit moves (the false warnings the deny switch refuses).
+use n_join_binding_lib;
+
+enum Sh { Ref { n: integer }, Other }
+
+fn enum_arm(b: n_join_binding_lib::Binding, s: Sh) -> boolean {
+  ok = match s { Ref { n: g } => b.vars.contains(g), _ => false };
+  ok
+}
+
+fn enum_arm_last(b: n_join_binding_lib::Binding, s: Sh) -> boolean {
+  ok = match s { Other => false, Ref { n: g } => b.vars.contains(g) };
+  ok
+}
+
+fn scalar_arm(b: n_join_binding_lib::Binding, x: integer) -> boolean {
+  ok = match x { 1 => false, k => b.vars.contains(k) };
+  ok
+}
+
+fn text_arm(b: n_join_binding_lib::Binding, t: text) -> boolean {
+  ok = match t { "x" => b.vars.contains(4), _ => false };
+  ok
+}
+
+fn block_arm(b: n_join_binding_lib::Binding, s: Sh) -> boolean {
+  ok = match s { Ref { n: g } => { b.vars.contains(g) }, _ => false };
+  ok
+}
+
+fn guarded_arm(b: n_join_binding_lib::Binding, s: Sh) -> boolean {
+  ok = match s { Ref { n: g } if g > 0 => b.vars.contains(g), _ => false };
+  ok
+}
+
+fn null_arm(b: n_join_binding_lib::Binding, s: Sh) -> boolean? {
+  ok = match s { Ref { n: g } => b.vars.contains(g), _ => null };
+  ok
+}
+
+#test
+fn test_every_match_form_joins_the_call_as_a_value() {
+  b = n_join_binding_lib::Binding { vars: [3, 4], ok: true };
+  assert(enum_arm(b, Ref { n: 4 }) && !enum_arm(b, Ref { n: 5 }) && !enum_arm(b, Other), "enum arm");
+  assert(enum_arm_last(b, Ref { n: 3 }) && !enum_arm_last(b, Other), "enum arm last");
+  assert(scalar_arm(b, 4) && !scalar_arm(b, 1) && !scalar_arm(b, 9), "scalar arm");
+  assert(text_arm(b, "x") && !text_arm(b, "y"), "text arm");
+  assert(block_arm(b, Ref { n: 3 }) && !block_arm(b, Other), "block arm");
+  assert(guarded_arm(b, Ref { n: 4 }) && !guarded_arm(b, Ref { n: -4 }), "guarded arm");
+}
+
+#test
+fn test_a_written_null_arm_still_widens() {
+  b = n_join_binding_lib::Binding { vars: [3], ok: true };
+  assert(null_arm(b, Ref { n: 3 }) ?? false, "the call arm");
+  assert(null_arm(b, Other) == null, "the null arm");
+}

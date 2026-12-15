@@ -1,0 +1,130 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// The rule this cell guards: `@FR-H-ClearRelease`'s record clause, with `@FR-O-Buffer`.
+// @falsified-at: ccce8101f3 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 2 assertion failures -> 0
+// @falsified-by: tests/falsified/a-nullable-local-rebound-from-a-call-in-a-loop-is-refilled-and-keeps-no-old-record.patch — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 2 assertion failures -> 0
+// CHANNEL: the assertions (the values `grow` builds from `d`, and the store's record count after many passes against after few).
+// WITNESS: `n7 [1] 1` on both backends: handed a local the call reads, the callee clears the record it is copying from.
+// ARMED: no instrument: the record census is `store_memory()`, read on every run.
+// HOLDS: every record count after many passes equals the count after few, and every value assertion passes on both backends.
+//
+// A NULLABLE LOCAL REBOUND FROM A CALL IN A LOOP IS REFILLED AND KEEPS NO OLD RECORD.
+// `d: Cv? = null; … d = mk(i)` hands `d` to `mk` as its return buffer, as for a local that
+// cannot be null: `mk` rewrites `d`'s record in place, or mints a record into `d`'s null.  What
+// the old record owns is released before the refill, so after a thousand passes the program
+// holds as many records as after ten.  A callee that may answer null or another store, and a
+// call that reads `d` (`d = grow(d!, 1)`), keep their own buffer; a copy of `d` and a view of
+// its vector made before the rebind keep their values.
+//
+// Axes this file MOVES:  the record's owned fields (a vector, a text); `d` set to null between
+//                        rebinds; a callee that may answer null; an argument that reads `d`;
+//                        a copy into a vector or another local; a view held across the rebind.
+// Axes it HOLDS FIXED:   the local starts null before the loop; the callee builds a literal.
+
+struct Cv { data: vector<integer>, w: integer }
+struct Tt { s: text, n: integer }
+
+fn fresh(k: integer) -> Cv {
+  g = Cv { data: [], w: k };
+  for j in 0..3 { g.data += [k + j]; }
+  g
+}
+fn tx(k: integer) -> Tt { Tt { s: "t{k}", n: k } }
+fn mn(k: integer) -> Cv? {
+  if k % 2 == 0 { return null; }
+  fresh(k)
+}
+
+fn census() -> integer {
+  m = store_memory();
+  i = m.find("records ");
+  if !i { return -1 }
+  rest = m[i! + 8..];
+  j = rest.find(" ");
+  if !j { return -1 }
+  rest[..j!] as integer ?? -1
+}
+
+fn n1(n: integer) -> integer {
+  d: Cv? = null;
+  tot = 0;
+  for i in 0..n { d = fresh(i); tot += d!.data[1]; }
+  assert(d!.data == [n - 1, n, n + 1], "n1 last {d!.data}");
+  assert(tot == n * (n - 1) / 2 + n, "n1 tot {tot}");
+  census()
+}
+fn n2(n: integer) -> integer {
+  d: Cv? = null;
+  tot = 0;
+  for i in 0..n {
+    if i % 2 == 0 { d = fresh(i); tot += d!.w; } else { d = null; }
+  }
+  assert(!d == ((n - 1) % 2 == 1), "n2 last null");
+  census()
+}
+fn n5(n: integer) -> integer {
+  d: Tt? = null;
+  for i in 0..n { d = tx(i); }
+  assert(d!.s == "t{n - 1}", "n5 last {d!.s}");
+  census()
+}
+fn n6(n: integer) -> integer {
+  d: Cv? = null;
+  c = 0;
+  for i in 0..n { d = mn(i); if d { c += 1; } }
+  assert(c == n / 2, "n6 count {c}");
+  census()
+}
+
+fn test_record_counts_hold() {
+  assert(census() >= 0, "census");
+  assert(n1(1000) == n1(10), "n1 grows {n1(10)} {n1(1000)}");
+  assert(n2(1000) == n2(10), "n2 grows {n2(10)} {n2(1000)}");
+  assert(n5(1000) == n5(10), "n5 grows {n5(10)} {n5(1000)}");
+  assert(n6(1000) == n6(10), "n6 grows {n6(10)} {n6(1000)}");
+}
+
+fn test_straight_rebinds() {
+  d: Cv? = null;
+  d = fresh(0);
+  d = null;
+  d = fresh(5);
+  assert(d!.data == [5, 6, 7], "straight {d!.data}");
+}
+
+fn test_copies_and_views_kept_across() {
+  d: Cv? = null;
+  kept: vector<Cv> = [];
+  for i in 0..3 { d = fresh(i * 10); kept += [d!]; }
+  assert(kept[0].data == [0, 1, 2] && kept[2].data == [20, 21, 22], "kept {kept[0].data} {kept[2].data}");
+  q: Tt? = null;
+  p: Tt? = null;
+  for i in 0..3 { q = p; p = tx(i); }
+  assert(q!.s == "t1" && p!.s == "t2", "copy {q!.s} {p!.s}");
+  e: Cv? = null;
+  s = 0;
+  for i in 0..3 { e = fresh(i); xs = e!.data; e = fresh(i + 100); s += xs[0] + e!.w; }
+  // xs[0] = i, e.w = i+100: (0+100)+(1+101)+(2+102)
+  assert(s == 306, "view across {s}");
+}
+
+fn n7(n: integer) -> integer {
+  d: Cv? = null;
+  d = fresh(1);
+  for i in 0..n { d = grow(d!, 1); }
+  // grow appends w and bumps it: [1,2,3] w1 -> [1,2,3,1] w2 -> [1,2,3,1,2] w3 …
+  assert(len(d!.data) == 3 + n && d!.w == 1 + n && d!.data[3 + n - 1] == n, "n7 {d!.data} {d!.w}");
+  census()
+}
+
+fn grow(c: const Cv, n: integer) -> Cv {
+  g = Cv { data: [], w: c.w + 1 };
+  for x in c.data { g.data += [x]; }
+  for _k in 0..n { g.data += [c.w]; }
+  g
+}
+
+fn test_a_call_reading_the_local_keeps_its_buffer() {
+  assert(n7(3) >= 0, "n7");
+  assert(n7(300) == n7(3), "n7 grows {n7(3)} {n7(300)}");
+}
