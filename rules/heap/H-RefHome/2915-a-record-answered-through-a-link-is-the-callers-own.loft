@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Jurjen Stellingwerff
 // SPDX-License-Identifier: LGPL-3.0-or-later
-// @catches: LOFT_NO_LINKED_ARG_UNCOVERED+LOFT_NO_LINKED_PLACE_COPY — without both cures the caller gives the linked store up: the records report a use after its end in every borrow case; with the callee copy alone off, the join leaks its minted arm.
+// @catches: LOFT_NO_LINKED_PLACE_COPY — without the callee's copy the caller gives the linked store up: the records report a use after its end in every borrow case.
 //
 // `@FR-H-RefHome` — a record reached through a parameter has its home in the caller, also when
 // the way to it runs through a `reference<T>` field: a function answering `g.b.defs[d]!` hands
@@ -8,21 +8,26 @@
 // is copied before it escapes, and the caller frees only that copy (loft#2915, main: the caller
 // compared the answer with `g`'s store, read it as fresh and freed the linked store — a null
 // record on the interpreter, freed bytes on native).  A join of such a borrow with a minted
-// record releases the minted one: the census holds across 9 and 900 calls.
+// record releases the minted one, and a callee that only passes a link along (a call handed the
+// link's target, a bound local, a loop variable, a call two levels down) keeps no copy too many:
+// the census holds across 9 and 900 calls.
 //
 // Axes this file MOVES:  the answer's shape (a tail borrow, a join with a minted arm, the link
 //                        one value field deeper, the link inside a vector element, the linked
 //                        record whole); how the answer is used (inline, bound and reassigned in
-//                        a loop, a local `if` join in the caller); a no-link control.
+//                        a loop, a local `if` join in the caller); the routes a link reaches
+//                        a callee's answer by (a call, a bound local, a loop variable, two
+//                        levels); a no-link control.
 // Axes it HOLDS FIXED:   one link level per path; the record read is a struct with a text and
 //                        a vector, so a freed store shows in both.
 //
 // Hand-computed: borrow 10 calls over defs 0/1 = 5*5 + 5*1 = 30; join over d = -1, 0, 1 per
 // three calls: 3 + 5 + 1 = 9 per three; deeper and vector element 10*5 + 10*1 = 60 over 20;
 // whole record 20 * (4 + 2) = 120; bound reassign over 20 passes i % 3 - 1: 7 mints (3), 7
-// reads of defs 0 (5), 6 of defs 1 (1) = 21 + 35 + 6 = 62; local join 10*5 + 10*3 = 80.
+// reads of defs 0 (5), 6 of defs 1 (1) = 21 + 35 + 6 = 62; local join 10*5 + 10*3 = 80;
+// each route over 10 calls alternating defs 0/1 = 30, the place argument twice = 60.
 //
-// @falsified-at: 78479378d9 — interpret exit 1 -> 0, native exit 1 -> 0, native 2 assertion failures -> 0
+// @falsified-at: 229ce66708 — interpret exit 1 -> 0, native exit 1 -> 0, native 2 assertion failures -> 0
 // @falsified-by: tests/falsified/2915-a-record-answered-through-a-link-is-the-callers-own.patch — interpret exit 1 -> 0, native exit 1 -> 0, native 2 assertion failures -> 0
 //   CHANNEL: the run's exit, then the values; WITNESS: the borrow cell's `g.b.defs[d] is null`
 //   (interpret) and `borrow`'s total (native), the linked store freed under `b`.
@@ -54,6 +59,26 @@ fn pick(g: G, d: integer) -> D { if d >= 0 { g.b.defs[d]! } else { D { name: "m"
 fn deeper(g: GH, d: integer) -> D { g.h.b.defs[d]! }
 fn in_elem(rs: vector<R>, d: integer) -> D { rs[0]!.r.defs[d]! }
 fn bundle(g: G) -> B { g.b }
+fn first_of(b: B, d: integer) -> D { b.defs[d]! }
+fn via_call(g: G, d: integer) -> D { first_of(g.b, d) }
+fn bound(g: G, d: integer) -> D { x = g.b.defs[d]!; x }
+fn looped(g: G, d: integer) -> D {
+  for e in g.b.defs { if len(e.code) == 5 - 4 * d { return e; } }
+  D { name: "none", code: [] }
+}
+fn bound_target(g: G, d: integer) -> D { bb = g.b; bb.defs[d]! }
+fn two(g: G, d: integer) -> D { via_call(g, d) }
+fn ident(e: D) -> D { e }
+fn via_place_arg(g: G, d: integer) -> D { ident(g.b.defs[d]!) }
+fn routes(g: G, n: integer) -> integer {
+  t = 0;
+  for i in 0..n {
+    d = i % 2;
+    t += len(via_call(g, d).code) + len(bound(g, d).code) + len(looped(g, d).code);
+    t += len(bound_target(g, d).code) + len(two(g, d).code) + len(via_place_arg(g, d).code);
+  }
+  t
+}
 fn plain_pick(p: P, d: integer) -> D { if d >= 0 { p.defs[d]! } else { D { name: "m", code: [7, 7, 7] } } }
 
 fn joins(g: G, n: integer) -> integer {
@@ -146,6 +171,20 @@ fn a_local_join_in_the_caller() {
   }
   assert(t == 80, "local join {t}");
   assert(intact(b), "b intact after local join");
+}
+
+#test
+fn the_routes_a_link_reaches_an_answer_by() {
+  b = mk_b();
+  g = G { b: b, n: 0 };
+  assert(routes(g, 10) == 180, "routes {routes(g, 10)}");
+  c1 = census();
+  routes(g, 9);
+  c2 = census();
+  routes(g, 900);
+  c3 = census();
+  assert(c3 - c2 == c2 - c1, "routes census {c1} {c2} {c3}");
+  assert(intact(b), "b intact after routes");
 }
 
 #test
