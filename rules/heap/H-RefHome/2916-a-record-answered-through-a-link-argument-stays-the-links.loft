@@ -1,0 +1,158 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @catches: LOFT_NO_LINK_ARG_LIFT — with the link read left unbound the caller compares the answer with the holder's store: the records report the linked store freed twice in every link case, and the stored-back rebind leaks the callee's records.
+//
+// `@FR-H-RefHome` — a record a stored reference names has its home in the linked store, so a
+// function handed a link read (`f(g.b, …)`) that may answer that argument, a place in it or a
+// record of its own hands the caller either a record the link's owner frees or one the caller
+// must free.  The caller tells them apart by comparing the answer with the LINKED store, which
+// only a name holding the link can give: the argument is bound to a temp before the call
+// (loft#2916, main: the oracle named the holder `g` as the witness, the answer read as distinct
+// from `g`'s store, and the linked record was adopted and freed — twice freed on both backends).
+// The census holds across 9 and 900 calls, so neither arm keeps a record too many.
+//
+// Axes this file MOVES:  the answer's shape (a place in the linked record or a mint, the linked
+//                        record whole, a nullable answer, an argument answered back); the route
+//                        to the link (a field, one value field deeper, a vector element, two
+//                        links, a method receiver, a closure capture); how the answer is used
+//                        (inline, bound in a loop, rebound, stored back); the controls (a value
+//                        field, a callee that only borrows, an enum answer, a local join).
+// Axes it HOLDS FIXED:   the linked record is a struct with a text and a vector, so a freed
+//                        store shows in both; every call runs in a loop of 10, 9 and 900.
+//
+// Hand-computed over 10 calls, i = 0..9: a pick answers defs[0] (5) on even i and a mint (3) on
+// odd i: 5*5 + 5*3 = 40; the whole record k = 4 on even and 9 on odd: 20 + 45 = 65; the nullable
+// answer by i % 3 is defs[0] (5), null (0), a mint (3): 5,0,3,5,0,3,5,0,3,5 = 29; the stored-back
+// x by i % 3 is defs[0] (5), x itself (5), a mint (3): 5,5,3,5,5,3,5,5,3,5 = 44; the borrow
+// alone over defs[i % 2] = 5*5 + 5*1 = 30; the enum by i % 3 counts 2 + i, 1, 0: 2+1+0+5+1+0+8+1+0+11 = 29.
+//
+// @falsified-at: e674107ea9 — interpret exit 1 -> 0, native exit 1 -> 0
+// @falsified-by: tests/falsified/2916-a-record-answered-through-a-link-argument-stays-the-links.patch — interpret exit 1 -> 0, native exit 1 -> 0
+//   CHANNEL: the run's exit; WITNESS: the records' report of the linked store freed twice in the
+//   first link route (`inline`), on both backends.
+//   HOLDS: the controls answer the same on both trees.
+
+struct D { name: text, code: vector<integer> }
+struct B { defs: vector<D>, k: integer }
+struct G { b: reference<B>, n: integer }
+struct H { b: reference<B> }
+struct GH { h: H, n: integer }
+struct R { r: reference<B> }
+struct C2 { c: reference<G> }
+struct GV { b: B, n: integer }
+enum K { KNone, KJoin { base: integer }, KOwned }
+
+fn mk() -> B { B { defs: [D { name: "a", code: [1, 2, 3, 4, 5] }, D { name: "b", code: [2] }], k: 4 } }
+fn intact(b: B) -> boolean { len(b.defs) == 2 && len(b.defs[0]!.code) == 5 && b.defs[0]!.name == "a" && b.defs[1]!.name == "b" && b.k == 4 }
+fn census() -> integer {
+  m = store_memory();
+  i = m.find("records ");
+  if !i { return -1 }
+  rest = m[i! + 8..];
+  j = rest.find(" ");
+  if !j { return -1 }
+  rest[..j!] as integer ?? -1
+}
+
+fn pickb(b: B, d: integer) -> D { if d % 2 == 0 { b.defs[0]! } else { D { name: "m", code: [7, 7, 7] } } }
+fn firstb(b: B, d: integer) -> D { b.defs[d % 2]! }
+fn wholeb(b: B, d: integer) -> B { if d % 2 == 0 { b } else { B { defs: [], k: 9 } } }
+fn maybe(b: B, d: integer) -> D? { if d % 3 == 0 { b.defs[0] } else if d % 3 == 1 { null } else { D { name: "m", code: [7, 7, 7] } } }
+fn keep_or(b: B, x: D, d: integer) -> D { if d % 3 == 0 { b.defs[0]! } else if d % 3 == 1 { x } else { D { name: "m", code: [7, 7, 7] } } }
+fn pick_m(self: B, d: integer) -> D { if d % 2 == 0 { self.defs[0]! } else { D { name: "m", code: [7, 7, 7] } } }
+fn cls(b: B, d: integer) -> K { if d % 3 == 0 { KJoin { base: len(b.defs) + d } } else if d % 3 == 1 { KOwned } else { KNone } }
+fn named(k: K) -> integer { match k { KJoin { base } => base, KOwned => 1, KNone => 0 } }
+fn width(x: D) -> integer { len(x.code) }
+
+fn inline(g: G, n: integer) -> integer { t = 0; for i in 0..n { t += width(pickb(g.b, i)); } t }
+fn bound(g: G, n: integer) -> integer { t = 0; for i in 0..n { x = pickb(g.b, i); t += width(x); } t }
+fn rebound(g: G, n: integer) -> integer {
+  x = pickb(g.b, 1);
+  t = 0;
+  for i in 0..n { x = pickb(g.b, i); t += width(x); }
+  t
+}
+fn deeper(g: GH, n: integer) -> integer { t = 0; for i in 0..n { t += width(pickb(g.h.b, i)); } t }
+fn element(rs: vector<R>, n: integer) -> integer { t = 0; for i in 0..n { t += width(pickb(rs[0]!.r, i)); } t }
+fn two_links(c: C2, n: integer) -> integer { t = 0; for i in 0..n { t += width(pickb(c.c.b, i)); } t }
+fn whole(g: G, n: integer) -> integer { t = 0; for i in 0..n { t += wholeb(g.b, i).k; } t }
+fn nullable(g: G, n: integer) -> integer { t = 0; for i in 0..n { t += width(maybe(g.b, i) ?? D { name: "z", code: [] }); } t }
+fn stored_back(g: G, n: integer) -> integer {
+  x = D { name: "x", code: [1, 1] };
+  t = 0;
+  for i in 0..n { x = keep_or(g.b, x, i); t += width(x); }
+  t
+}
+fn method(g: G, n: integer) -> integer { t = 0; for i in 0..n { t += width(g.b.pick_m(i)); } t }
+fn captured(g: G, n: integer) -> integer {
+  f = fn(i: integer) -> integer { width(pickb(g.b, i)) };
+  t = 0;
+  for i in 0..n { t += f(i); }
+  t
+}
+fn borrow_only(g: G, n: integer) -> integer { t = 0; for i in 0..n { t += width(firstb(g.b, i)); } t }
+fn enum_answer(g: G, n: integer) -> integer { t = 0; for i in 0..n { t += named(cls(g.b, i)); } t }
+fn value_field(g: GV, n: integer) -> integer { t = 0; for i in 0..n { t += width(pickb(g.b, i)); } t }
+fn local_join(g: G, n: integer) -> integer {
+  t = 0;
+  for i in 0..n { y = if i % 2 == 0 { g.b.defs[0]! } else { D { name: "m", code: [7, 7, 7] } }; t += width(y); }
+  t
+}
+
+// Each route: its value over 10 calls, then the census across 9 and 900 calls.
+fn steady(f: fn(integer) -> integer, want: integer, what: text) {
+  assert_eq(f(10), want, what);
+  c1 = census();
+  f(9);
+  c2 = census();
+  f(900);
+  c3 = census();
+  assert(c3 - c2 == c2 - c1, "{what} census {c1} {c2} {c3}");
+}
+
+#test
+fn a_join_handed_a_link_by_field_element_or_two_links() {
+  g = G { b: mk(), n: 0 };
+  steady(fn(n: integer) -> integer { inline(g, n) }, 40, "inline");
+  steady(fn(n: integer) -> integer { bound(g, n) }, 40, "bound");
+  steady(fn(n: integer) -> integer { rebound(g, n) }, 40, "rebound");
+  assert(intact(g.b), "b intact after the field routes");
+  gh = GH { h: H { b: mk() }, n: 0 };
+  steady(fn(n: integer) -> integer { deeper(gh, n) }, 40, "deeper");
+  assert(intact(gh.h.b), "b intact after deeper");
+  rs = [R { r: mk() }];
+  steady(fn(n: integer) -> integer { element(rs, n) }, 40, "element");
+  assert(intact(rs[0]!.r), "b intact after element");
+  c = C2 { c: g };
+  steady(fn(n: integer) -> integer { two_links(c, n) }, 40, "two links");
+  assert(intact(g.b), "b intact after two links");
+}
+
+#test
+fn the_linked_record_whole_a_nullable_answer_and_a_stored_back_rebind() {
+  g = G { b: mk(), n: 0 };
+  steady(fn(n: integer) -> integer { whole(g, n) }, 65, "whole");
+  steady(fn(n: integer) -> integer { nullable(g, n) }, 29, "nullable");
+  steady(fn(n: integer) -> integer { stored_back(g, n) }, 44, "stored back");
+  assert(intact(g.b), "b intact after whole, nullable, stored back");
+}
+
+#test
+fn a_method_receiver_and_a_closure_capture_through_a_link() {
+  g = G { b: mk(), n: 0 };
+  steady(fn(n: integer) -> integer { method(g, n) }, 40, "method");
+  steady(fn(n: integer) -> integer { captured(g, n) }, 40, "captured");
+  assert(intact(g.b), "b intact after method and capture");
+}
+
+#test
+fn the_controls() {
+  g = G { b: mk(), n: 0 };
+  steady(fn(n: integer) -> integer { borrow_only(g, n) }, 30, "borrow only");
+  steady(fn(n: integer) -> integer { enum_answer(g, n) }, 29, "enum");
+  steady(fn(n: integer) -> integer { local_join(g, n) }, 40, "local join");
+  assert(intact(g.b), "b intact after the controls");
+  gv = GV { b: mk(), n: 0 };
+  steady(fn(n: integer) -> integer { value_field(gv, n) }, 40, "value field");
+  assert(intact(gv.b), "value b intact");
+}
