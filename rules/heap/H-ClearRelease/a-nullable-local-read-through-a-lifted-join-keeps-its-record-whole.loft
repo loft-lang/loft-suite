@@ -1,0 +1,52 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// The rule this cell guards: `@FR-H-ClearRelease`'s record clause, with `@FR-O-Buffer`.
+// @falsified-at: 4d8a8c5902 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 2 assertion failures -> 0
+// @falsified-by: tests/falsified/a-nullable-local-read-through-a-lifted-join-keeps-its-record-whole.patch — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 2 assertion failures -> 0
+// CHANNEL: the assertions (the text of the condition tree each chain builds).
+// WITNESS: `two if(if(null,null,null),true,miss2[2])` on both backends: handed `cond`, the clear emptied the record the join's lift still named.
+// ARMED: no instrument: the values are read on every run.
+// HOLDS: every chain prints the tree it built, on both backends.
+//
+// A NULLABLE LOCAL READ THROUGH A LIFTED JOIN KEEPS ITS RECORD WHOLE.  `c = mk(c ?? d, …)`
+// reads `c` through the join's lift (`__lift = if c != null { c } else { d }`), a local whose
+// deps name `c`, not through `c` itself.  Such a rebind keeps the call's own buffer: handed
+// `c` as the buffer, the record `c` holds would be cleared before the call reads it through the
+// lift, and the value built from it would hold nothing.  A rebind whose value reads neither `c`
+// nor a view of it is still handed `c`.
+//
+// Axes this file MOVES:  one rebind against a chain of two; the join's default taken (`c` is
+//                        null) and not; the local left null by every pass.
+// Axes it HOLDS FIXED:   the join is the call's first argument; the other arguments are
+//                        literals the call copies.
+
+enum Nd { NB { b: boolean }, NI { n: integer }, NIf { c: vector<Nd>, t: vector<Nd>, f: vector<Nd> }, NBl { items: vector<Nd>, name: text } }
+
+fn v_if(c: Nd, t: Nd, f: Nd) -> Nd { NIf { c: [c], t: [t], f: [f] } }
+fn v_block(items: vector<Nd>, name: text) -> Nd { NBl { items: items, name: name } }
+fn show(n: Nd) -> text {
+  match n {
+    NB { b } => "{b}",
+    NI { n } => "{n}",
+    NIf { c, t, f } => "if({show(c[0])},{show(t[0])},{show(f[0])})",
+    NBl { items, name } => "{name}[{len(items)}]"
+  }
+}
+
+fn arm(ks: vector<integer>) -> text {
+  cond: Nd? = null;
+  for k in ks {
+    back = NI { n: k * 10 };
+    if k > 0 {
+      cond = v_if(cond ?? NB { b: true }, NB { b: true }, v_block([back, NB { b: false }], "miss{k}"));
+    }
+  }
+  if cond == null { "none" } else { show(cond!) }
+}
+
+fn test_a_view_of_the_local_through_a_lifted_join() {
+  assert(arm([1]) == "if(true,true,miss1[2])", "one {arm([1])}");
+  assert(arm([1, 2]) == "if(if(true,true,miss1[2]),true,miss2[2])", "two {arm([1, 2])}");
+  assert(arm([1, 0, 3]) == "if(if(true,true,miss1[2]),true,miss3[2])", "skip {arm([1, 0, 3])}");
+  assert(arm([0]) == "none", "none {arm([0])}");
+}
