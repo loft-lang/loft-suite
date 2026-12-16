@@ -13,6 +13,8 @@
 // @falsified-by: tests/falsified/a-link-follows-its-element-across-an-insert-in-its-block.patch — interpret exit 3 -> 0, native exit 3 -> 0
 // @falsified-by: tests/falsified/a-link-follows-its-element-across-a-move-in-an-arm.patch — interpret exit 3 -> 0, native exit 3 -> 0
 // @falsified-by: tests/falsified/a-link-to-a-field-of-an-element-follows-a-move.patch — interpret exit 3 -> 0, native exit 3 -> 0
+// @falsified-by: tests/falsified/a-link-to-a-vector-or-text-field-or-a-droppable-follows-a-move.patch — interpret exit 3 -> 0, native exit 3 -> 0
+// @falsified-by: tests/falsified/a-link-follows-every-move-after-its-bind.patch — interpret exit 3 -> 0, native exit 3 -> 0
 //
 // A removal by position renumbers the elements after it.  A `&` link bound by `c[k]` keeps a
 // position the compiler writes beside the bind, taken one down where a removal lay before it, so
@@ -25,9 +27,9 @@
 // local, a negative one), the link's index (a constant, a local), the links (one, two), a growth
 // followed before the removal, the bind and the removal inside a loop body (the keep filled on
 // every turn), the element's fields (a text, a vector), the element type (in line, or linked —
-// held by a keyed collection).  What stays refused — a removal in a
-// loop under the bind, its result used, a growth after the followed removal, an index written after the
-// bind — is held in `a-link-across-a-vectors-growth-or-removal-is-refused`.
+// held by a keyed collection).  What stays refused — its result used, a growth after the
+// followed removal, an index written after the bind — is held in
+// `a-removal-or-an-insert-a-link-cannot-follow-is-refused`.
 //
 // An INSERT by position shifts the elements at and after it one up: the position is taken one
 // up where the insert lay at or before it, and the link is bound again once the new element is
@@ -38,9 +40,9 @@
 // constant, a negative one, a parameter), the link's index (a constant, a local), the links
 // (one, two), the bind and the insert inside a loop body, the element type (in line, linked, one
 // with an `operator drop` — each element released once), another vector's insert, the insert in
-// a callee.  What stays refused — an insert in a loop under the bind, one whose element reads the
-// link, a move after the followed insert, and in a callee an insert it cannot follow — is held
-// in `a-removal-or-an-insert-a-link-cannot-follow-is-refused`.
+// a callee.  What stays refused — an insert whose element reads the link, a growth after the
+// followed insert, and in a callee an insert it cannot follow — is held in
+// `a-removal-or-an-insert-a-link-cannot-follow-is-refused`.
 //
 // A MOVE IN AN ARM or a block under the bind's (C13 steps 1 and 5) is followed the same way: it runs
 // at most once each time the bind runs, so the position the compiler keeps beside the bind is
@@ -49,16 +51,34 @@
 // `then` or the `else` arm, both arms moving, two levels of arms, a plain block, a `match`
 // arm, the link's own element removed in the arm (its value kept), a write through the link
 // inside the arm, the bind and the arm inside a loop body, an insert of an element with a hook,
-// and an insert in an arm of a callee.  A move in a loop under the bind stays refused
-// (`a-removal-or-a-removal-or-an-insert-a-link-cannot-follow-is-refused`).
+// and an insert in an arm of a callee.
 //
 // A LINK TO A RECORD FIELD of an element (`f = &v[1].sub`, at any depth) follows the same
 // moves: the field is read again at the moved position, and where a removal takes the link's
 // own element the link names a kept copy of the field's record (C14).  Axes: before, after
 // and its own element; an insert; in an arm; two levels of fields; a linked element; a
 // container reached through a field; a field link beside a whole-element link; an element
-// with a hook outside the field (the removed element is not released: (H-Drop-Not)).  A link
-// to a VECTOR field, and one to a field that owns a droppable, stay refused (the twin).
+// with a hook outside the field (the removed element is not released: (H-Drop-Not)).
+//
+// A link to a VECTOR or TEXT field of an element, and a `&text` link to an element, follow the
+// same moves; where a removal takes the field link's own element, the link names that field of
+// a kept copy of the element.  A text element has no record to copy, so its own removal stays
+// refused; a removal elsewhere is followed where both positions are constants.  Axes: a vector
+// field and a text field, before, after and its own; an insert; a growth; a text element's
+// growth, insert and removal; a text element of a field across the field's append (loft#2161).
+//
+// A link to an element WITH A HOOK follows the removal of another element where both positions
+// are constants that differ: the removed element is the author's to release (H-Drop-Not), and a
+// kept copy would add a release the author never wrote, so its own removal, a position in a
+// local, and a removal in a loop stay refused (the twin).  Axes: before and after.
+//
+// SEVERAL MOVES, and a move in a LOOP under the bind, are followed with one position state the
+// compiler writes beside the bind: once a removal takes the element, the link stays on its copy
+// whatever moves come after.  Axes: two removals; a removal, a use, an insert; its own removal
+// then another; an arm then a removal after the `if`; removals in a loop before, after and on the
+// element, with a write on every turn, its own then more; a vector field link in a loop; inserts
+// in a loop, one at the bottom under a use at the top, an insert and a removal in the two arms, a
+// loop in a loop, and the bind in an outer loop.
 //
 // CHANNEL: the assertions, and for the element with a hook its trace — each `d<n>` once.
 
@@ -551,4 +571,226 @@ fn test_a_field_link_to_an_element_with_a_hook() {
   _ = drain();
   hooked_field();
   assert_eq(drain(), "z2-3-20,d1,d3", "the removed element is the author's (H-Drop-Not); the rest released once");
+}
+
+// ── a link to a vector or a text field, or to a text element ──
+
+struct VF { n: integer, xs: vector<integer> }
+struct TF { n: integer, t: text }
+struct TV { tag: integer, ts: vector<text> }
+
+fn vfs() -> vector<VF> { [VF { n: 1, xs: [1] }, VF { n: 2, xs: [2] }, VF { n: 3, xs: [3] }] }
+
+fn vf_show(v: vector<VF>) -> text {
+  r = "";
+  for e in v { if r != "" { r += " "; } r += "{e.n}:{e.xs}"; }
+  r
+}
+
+fn tfs() -> vector<TF> { [TF { n: 1, t: "a" }, TF { n: 2, t: "b" }, TF { n: 3, t: "c" }] }
+
+fn tf_show(v: vector<TF>) -> text {
+  r = "";
+  for e in v { if r != "" { r += " "; } r += e.t; }
+  r
+}
+
+fn vector_field_rm(j: integer) -> text {
+  v = vfs();
+  p = &v[1].xs;
+  v.remove(j);
+  p += [9];
+  "{vf_show(v)} p:{p}"
+}
+
+fn text_field_rm(j: integer) -> text {
+  v = tfs();
+  q = &v[1].t;
+  v.remove(j);
+  q += "z";
+  "{tf_show(v)} q:{q}"
+}
+
+#test
+fn test_a_vector_field_link_across_a_move() {
+  assert_eq(vector_field_rm(0), "2:[2,9] 3:[3] p:[2,9]", "a removal before: the link moves down");
+  assert_eq(vector_field_rm(2), "1:[1] 2:[2,9] p:[2,9]", "after: it stays");
+  assert_eq(vector_field_rm(1), "1:[1] 3:[3] p:[2,9]", "its own element: the field of a kept copy");
+  v = vfs();
+  p = &v[1].xs;
+  v.insert(0, VF { n: 0, xs: [0] });
+  p += [9];
+  assert_eq(vf_show(v), "0:[0] 1:[1] 2:[2,9] 3:[3]", "an insert before");
+  w = vfs();
+  q = &w[1].xs;
+  w += [VF { n: 4, xs: [4] }];
+  q += [9];
+  assert_eq(vf_show(w), "1:[1] 2:[2,9] 3:[3] 4:[4]", "a growth");
+}
+
+#test
+fn test_a_text_field_link_across_a_move() {
+  assert_eq(text_field_rm(0), "bz c q:bz", "a removal before");
+  assert_eq(text_field_rm(2), "a bz q:bz", "after");
+  assert_eq(text_field_rm(1), "a c q:bz", "its own element: the field of a kept copy");
+  v = tfs();
+  q = &v[1].t;
+  v.insert(0, TF { n: 0, t: "x" });
+  q += "z";
+  assert_eq(tf_show(v), "x a bz c", "an insert before");
+}
+
+#test
+fn test_a_text_element_link_across_a_move() {
+  tg: vector<text> = ["aa", "bb", "cc"];
+  lg = &tg[1];
+  tg += ["dd"];
+  lg += "!";
+  assert_eq("{tg}", "[\"aa\",\"bb!\",\"cc\",\"dd\"]", "a growth");
+  ti: vector<text> = ["aa", "bb", "cc"];
+  li = &ti[1];
+  ti.insert(0, "zz");
+  li += "!";
+  assert_eq("{ti}", "[\"zz\",\"aa\",\"bb!\",\"cc\"]", "an insert before");
+  tr: vector<text> = ["aa", "bb", "cc"];
+  lr = &tr[1];
+  tr.remove(0);
+  lr += "!";
+  assert_eq("{tr}", "[\"bb!\",\"cc\"]", "a removal at another constant position");
+  w = TV { tag: 1, ts: ["ab", "cd"] };
+  more: vector<text> = ["x", "y"];
+  t = &w.ts[0];
+  w.ts += more;
+  t = "zz";
+  assert_eq("{w.ts}", "[\"zz\",\"cd\",\"x\",\"y\"]", "a text element of a field across the field's append (loft#2161)");
+}
+
+// ── a link to an element with a hook ──
+
+fn hook_removed_before() {
+  v = [H { id: 1 }, H { id: 2 }, H { id: 3 }];
+  c = &v[2];
+  v.remove(0);
+  c.id = 30;
+  note("c{c.id}-{len(v)}");
+}
+
+fn hook_removed_after() {
+  v = [H { id: 1 }, H { id: 2 }, H { id: 3 }];
+  c = &v[0];
+  v.remove(2);
+  c.id = 10;
+  note("c{c.id}-{len(v)}");
+}
+
+#test
+fn test_a_link_to_an_element_with_a_hook_follows_another_removal() {
+  _ = drain();
+  hook_removed_before();
+  assert_eq(drain(), "c30-2,d2,d30", "before: the removed element is the author's (H-Drop-Not); the rest released once");
+  hook_removed_after();
+  assert_eq(drain(), "c10-2,d10,d2", "after");
+}
+
+// ── several moves, and moves in a loop ──
+
+fn mk5() -> vector<Rec> {
+  [Rec { n: 1, t: "one" }, Rec { n: 2, t: "two" }, Rec { n: 3, t: "three" }, Rec { n: 4, t: "four" }, Rec { n: 5, t: "five" }]
+}
+
+#test
+fn test_several_moves_in_a_row() {
+  v = mk5();
+  p = &v[3];
+  v.remove(0);
+  v.remove(0);
+  p.n += 100;
+  assert_eq(names(v), "three:3 four:104 five:5", "two removals");
+  w = mk5();
+  q = &w[3];
+  w.remove(0);
+  q.n += 1;
+  w.insert(0, Rec { n: 0, t: "new" });
+  q.n += 100;
+  assert_eq(names(w), "new:0 two:2 three:3 four:105 five:5", "a removal, a use, an insert");
+  x = mk5();
+  r = &x[1];
+  x.remove(1);
+  r.n += 10;
+  x.remove(0);
+  r.n += 10;
+  assert_eq("kept {r.t}:{r.n} | {names(x)}", "kept two:22 | three:3 four:4 five:5", "its own removal, then another: the copy stays");
+  y = mk5();
+  s = &y[2];
+  if len(y) > 1 { y.remove(0); }
+  y.remove(0);
+  s.n = 30;
+  assert_eq(names(y), "three:30 four:4 five:5", "a removal in an arm, then one after the if");
+}
+
+#test
+fn test_removals_in_a_loop() {
+  v = mk5();
+  p = &v[2];
+  for _ in 0..2 { v.remove(0); }
+  p.n += 100;
+  assert_eq(names(v), "three:103 four:4 five:5", "before");
+  w = mk5();
+  q = &w[2];
+  for _ in 0..2 { w.remove(3); }
+  q.n += 100;
+  assert_eq(names(w), "one:1 two:2 three:103", "after");
+  x = mk5();
+  r = &x[2];
+  i = len(x) - 1;
+  for _ in 0..5 { if x[i].n >= 3 { x.remove(i); } i -= 1; }
+  r.n += 100;
+  assert_eq("kept {r.t}:{r.n} | {names(x)}", "kept three:103 | one:1 two:2", "its own: a kept copy, later removals leave it");
+  y = mk5();
+  s = &y[4];
+  for _ in 0..2 { y.remove(0); s.n += 1; }
+  assert_eq(names(y), "three:3 four:4 five:7", "a write through the link on every turn");
+  z = mk5();
+  t = &z[1];
+  for _ in 0..3 { z.remove(0); t.n += 10; }
+  assert_eq("kept {t.t}:{t.n} | {names(z)}", "kept two:32 | four:4 five:5", "before, its own, after: the copy keeps the writes");
+  u = vfs();
+  f = &u[2].xs;
+  for _ in 0..2 { u.remove(0); }
+  f += [9];
+  assert_eq(vf_show(u), "3:[3,9]", "a vector field link");
+}
+
+#test
+fn test_inserts_and_nested_loops() {
+  v = mk5();
+  p = &v[2];
+  for _ in 0..2 { v.insert(0, Rec { n: 0, t: "new" }); }
+  p.n += 100;
+  assert_eq(names(v), "new:0 new:0 one:1 two:2 three:103 four:4 five:5", "inserts before");
+  w = mk();
+  q = &w[0];
+  for _ in 0..3 {
+    q.n += 1;
+    w.insert(0, Rec { n: 0, t: "zero" });
+  }
+  assert_eq(w[3].t, "one", "an insert at the bottom of the loop, a use at its top");
+  assert_eq(w[3].n, 4, "every turn's write lands in the moved element");
+  x = mk5();
+  r = &x[2];
+  for i in 0..3 { if i == 1 { x.insert(0, Rec { n: 0, t: "new" }); } else { x.remove(len(x) - 1); } }
+  r.n += 100;
+  assert_eq(names(x), "new:0 one:1 two:2 three:103", "an insert in one arm, a removal in the other");
+  y = mk5();
+  s = &y[2];
+  for _ in 0..2 { for _ in 0..1 { y.remove(0); } }
+  s.n += 100;
+  assert_eq(names(y), "three:103 four:4 five:5", "a loop inside a loop");
+  z = mk5();
+  for k in 0..2 {
+    t = &z[2];
+    for _ in 0..1 { z.remove(0); }
+    t.n += 10 * (k + 1);
+  }
+  assert_eq(names(z), "three:13 four:24 five:5", "the bind in an outer loop: the position starts again at each bind");
 }

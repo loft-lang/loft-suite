@@ -14,6 +14,7 @@
 // @falsified-by: tests/falsified/a-callee-done-with-the-element-before-its-removal-needs-no-form.patch — interpret exit 3 -> 0, native exit 3 -> 0
 // @falsified-by: tests/falsified/a-link-follows-its-element-across-a-callee-that-appends.patch — interpret exit 1 -> 0, native exit 1 -> 0
 // @falsified-by: tests/falsified/a-link-to-a-linked-record-follows-the-events-an-in-line-one-does.patch — interpret exit 1 -> 0, native exit 1 -> 0
+// @falsified-by: tests/falsified/a-link-follows-every-move-after-its-bind.patch — interpret exit 3 -> 0, native exit 3 -> 0
 // (scored with `LOFT_POISON=1` armed.)
 //
 // @falsified-by: tests/falsified/a-callee-that-calls-a-function-value-disturbs-what-it-hands-it.patch — interpret exit 1 -> 0, interpret 2 assertion failures -> 0, native exit 1 -> 0, native 4 assertion failures -> 0
@@ -49,14 +50,17 @@
 // which the in-frame follow (@C191, C13 step 5) takes as it takes any: the position moves one
 // down where the removal lay before it, and where the removal takes the element itself the link
 // names a copy the frame owns, which can be read and changed while its changes land nowhere
-// (C14).  Where the form's body cannot follow — a removal forwarded to another function, a move
-// after the followed one, an element that owns a droppable — the form is withdrawn and the call
-// keeps its refusal (the twin named above).
+// (C14).  Several moves, and moves in a loop of the callee, are followed the same way, with one
+// position state beside the bind.  Where the form's body cannot follow — a removal forwarded to
+// another function, a growth after a followed move, an element that owns a droppable — the form
+// is withdrawn and the call keeps its refusal (the twin named above).
 //
 // The removal's axes: where it lies (before, after, the element itself, a negative index), the
 // removal in an arm of the callee taken or not, a growth before it, the callee's write (one
 // field, a whole record, a read only), a link to a record field, the container (a `&`
-// parameter, a field of a record), and the call in a loop and twice in a row.
+// parameter, a field of a record), and the call in a loop and twice in a row; and in the callee
+// an insert or a removal in a loop (before the element and on it), an insert then a removal, and
+// two removals.
 //
 // A callee DONE with the element before it grows or removes needs no form: the reference is
 // dead at the disturbance (`@FR-B-Ref-Reshape`: "LIVENESS is the condition, not existence"),
@@ -559,4 +563,63 @@ fn test_a_callee_done_with_the_element_before_its_removal() {
   y = &h4[1];
   h_write_remove(y, h4);
   assert_eq("{len(h4)} {h4[0].id}", "2 5", "a droppable link the author bound");
+}
+
+// ── several moves, and moves in a loop, in the callee ──
+
+fn loop_insert_whole(e: &Rec, all: vector<Rec>) {
+  for _i in 0..1 { all.insert(0, Rec { n: 0, t: "zero" }); }
+  e = Rec { n: 20, t: "TWO" };
+}
+
+fn loop_insert_field(e: &Rec, all: vector<Rec>) {
+  for _i in 0..2 { all.insert(0, Rec { n: 0, t: "zero" }); }
+  e.n = 20;
+}
+
+fn insert_then_remove(e: &Rec, all: vector<Rec>) {
+  all.insert(0, Rec { n: 0, t: "zero" });
+  all.remove(0);
+  e = Rec { n: 20, t: "TWO" };
+}
+
+fn two_removals(e: &Rec, all: vector<Rec>) {
+  all.remove(0);
+  all.remove(0);
+  e.n = 30;
+}
+
+fn loop_remove_whole(e: &Rec, all: &vector<Rec>) {
+  for _i in 0..1 { all.remove(0); }
+  e = Rec { n: 26, t: "TWO" };
+}
+
+fn loop_remove_read(e: Rec, w: Wrap) -> integer {
+  for _i in 0..1 { w.a.remove(0); }
+  e.n
+}
+
+#test
+fn test_several_moves_and_a_loop_in_the_callee() {
+  a = mk();
+  loop_insert_whole(a[1], a);
+  assert_eq(names(a), "zero:0 one:1 TWO:20 three:3", "an insert in a loop, a whole write");
+  b = mk();
+  loop_insert_field(b[1], b);
+  assert_eq(names(b), "zero:0 zero:0 one:1 two:20 three:3", "two turns of an insert, a field write");
+  c = mk();
+  insert_then_remove(c[1], c);
+  assert_eq(names(c), "one:1 TWO:20 three:3", "an insert then a removal");
+  d = mk();
+  two_removals(d[2], d);
+  assert_eq(names(d), "three:30", "two removals");
+  g = mk();
+  loop_remove_whole(g[1], g);
+  assert_eq(names(g), "TWO:26 three:3", "a removal in a loop before the element");
+  h = mk();
+  loop_remove_whole(h[0], h);
+  assert_eq(names(h), "two:2 three:3", "a removal in a loop of the element itself: the write lands in the kept copy");
+  w = Wrap { tag: 0, a: mk() };
+  assert_eq(loop_remove_read(w.a[1], w), 2, "a plain parameter read after a removal in a loop");
+  assert_eq(names(w.a), "two:2 three:3", "the removal landed");
 }
