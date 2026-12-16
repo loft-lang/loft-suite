@@ -1,0 +1,161 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-I-Replace` — A CALL HANDING A COLLECTION APART FROM THE PLACE ITS CALLEE REPLACES RUNS.
+// A callee that walks one parameter and gives another a new value while the walk runs is
+// refused only where the caller hands the collection beside a place holding it
+// (`rules/binding/B-Ref-Reshape/a-link-across-a-vectors-growth-or-removal-is-refused.loft`,
+// section a-collection-a-callee-walks-beside-the-place-it-replaces-is-refused).  Every call here
+// hands the two apart, and runs: a vector of its own, another field of the holder, a write
+// INTO the walked collection (followed, `@FR-I-Position`), a replace after the walk, a `const`
+// holder, a wrapper handed two locals, a copy, a plain bind (a copy, `@FR-B-Copy`), a scalar
+// field, and the vector with indices in place of the element and its holder.
+//
+// Axes this file MOVES:  what the caller hands beside the holder (another local, another field,
+//   a copy, a plain bind, the container and indices); what the callee writes (the holder's
+//   collection, another field, a scalar, an element of the walked collection); when (inside the
+//   walk, after it); through a wrapper or directly.
+// Axes HELD:  the walked collection is a vector of integers; one walk per callee.
+// @falsified-by: tests/falsified/a-call-handing-a-collection-apart-from-the-place-its-callee-replaces-runs.patch
+// CHANNEL: assert — the walk's sum and what the holder holds after the call.
+// WITNESS: a build that reads a plain bind as the place it was bound from refuses
+//   test_a_plain_bind_is_a_copy at compile time.
+// HOLDS: every assertion passes on both backends.
+
+struct R { items: vector<integer>, n: integer }
+struct Hold { r: R }
+struct Two { a: vector<integer>, b: vector<integer>, n: integer }
+
+fn walk_reset(e: vector<integer>, h: Hold) -> integer {
+  t = 0;
+  for x in e { if t == 0 { h.r = R { items: [7], n: 9 }; } t += x; }
+  t
+}
+
+fn walk_reset_write(e: vector<integer>, h: Hold) -> integer {
+  t = 0;
+  for x in e { if t == 0 { h.r = R { items: [7], n: 9 }; e[2] = 1000; } t += x; }
+  t
+}
+
+fn walk_other_field(e: vector<integer>, h: Two) -> integer {
+  t = 0;
+  for x in e { if t == 0 { h.b = [7]; } t += x; }
+  t
+}
+
+fn walk_write_into(e: vector<integer>, h: Hold) -> integer {
+  t = 0;
+  for x in e { if t == 0 { h.r.items[2] = 975; } t += x; }
+  h.r.items[0] = 5;
+  t
+}
+
+fn walk_then_reset(e: vector<integer>, h: Hold) -> integer {
+  t = 0;
+  for x in e { t += x; }
+  h.r = R { items: [7], n: 9 };
+  t
+}
+
+fn walk_const(e: vector<integer>, h: const Hold) -> integer {
+  t = 0;
+  for x in e { t += x + h.r.n - 2; }
+  t
+}
+
+fn wrap(e: vector<integer>, h: Hold) -> integer { walk_reset(e, h) }
+
+fn walk_scalar(e: vector<integer>, h: Hold) -> integer {
+  t = 0;
+  for x in e { if t == 0 { h.r.n = 5; } t += x; }
+  t
+}
+
+fn walk_indexed(hs: vector<Hold>, i: integer, j: integer) -> integer {
+  t = 0;
+  for x in hs[i]!.r.items { if t == 0 { hs[j].r = R { items: [7], n: 9 }; } t += x; }
+  t
+}
+
+fn fresh() -> Hold { Hold { r: R { items: [10, 20, 30], n: 2 } } }
+fn pick(k: integer) -> integer { k }
+
+#test
+fn test_a_vector_of_its_own_follows_its_writes() {
+  h = Hold { r: R { items: [1], n: 2 } };
+  w = [10, 20, 30];
+  t = walk_reset_write(w, h);
+  assert_eq("{t} {h.r.n} {w[2]}", "1030 9 1000", "the write into the walked vector is given");
+}
+
+#test
+fn test_another_field_of_the_holder() {
+  h = Two { a: [10, 20, 30], b: [1], n: 0 };
+  t = walk_other_field(h.a, h);
+  assert_eq("{t} {h.b[0]} {len(h.a)}", "60 7 3", "a sibling field");
+}
+
+#test
+fn test_a_write_into_the_walked_collection() {
+  h = fresh();
+  t = walk_write_into(h.r.items, h);
+  assert_eq("{t} {h.r.items[0]} {h.r.items[2]}", "1005 5 975", "an element write is followed");
+}
+
+#test
+fn test_a_replace_after_the_walk() {
+  h = fresh();
+  t = walk_then_reset(h.r.items, h);
+  assert_eq("{t} {h.r.n} {len(h.r.items)}", "60 9 1", "the walk ended first");
+}
+
+#test
+fn test_a_const_holder() {
+  h = fresh();
+  t = walk_const(h.r.items, h);
+  assert_eq("{t} {h.r.n}", "60 2", "nothing written");
+}
+
+#test
+fn test_a_wrapper_handed_two_locals() {
+  h = fresh();
+  w = [1, 2];
+  t = wrap(w, h);
+  assert_eq("{t} {h.r.n}", "3 9", "the wrapper walks its own vector");
+}
+
+#test
+fn test_a_copy_handed() {
+  h = fresh();
+  c = [for y in h.r.items { y + 4 }];
+  t = walk_reset(c, h);
+  assert_eq("{t} {h.r.n} {len(c)}", "72 9 3", "the copy is walked");
+}
+
+#test
+fn test_a_plain_bind_is_a_copy() {
+  hs = [fresh(), fresh()];
+  i = pick(1);
+  j = pick(1);
+  a = hs[i]!;
+  b = &hs[j];
+  if b == null { return; }
+  t = walk_reset(a.r.items, b);
+  assert_eq("{t} {hs[1].r.n} {len(hs[1].r.items)}", "60 9 1", "a is its own copy");
+}
+
+#test
+fn test_a_scalar_field_of_the_holder() {
+  h = fresh();
+  t = walk_scalar(h.r.items, h);
+  assert_eq("{t} {h.r.n}", "60 5", "a scalar write replaces no collection");
+}
+
+#test
+fn test_the_vector_and_indices_handed() {
+  hs = [fresh(), fresh()];
+  t = walk_indexed(hs, pick(1), pick(1));
+  u = walk_indexed(hs, pick(0), pick(1));
+  assert_eq("{t} {u} {hs[1].r.n}", "60 60 9", "the walk is isolated in the callee's own frame");
+}

@@ -5,8 +5,9 @@
 // (`@FR-B-Ref-Reshape`).  A `&` link names the place itself, so a grow, a removal, a `clear` or a
 // method that removes from the vector, with the link still used after it, is refused at the event —
 // where a view would be copied out instead (`@FR-B-Disturb`).  Each section is one refusal with its
-// receipt: a grow, a removal of a droppable element, a clear (loft#2267) and a removing method
-// (loft#2267); the view-side twin is
+// receipt: a grow, a removal of a droppable element, a clear (loft#2267), a removing method
+// (loft#2267), a reference a callee reads after its removal, and a collection a callee walks
+// beside the place it replaces (`@FR-I-Replace`); the view-side twin is
 // `rules/binding/B-Disturb/growing-or-emptying-a-vector-ends-the-places-inside-it.loft`.
 //
 // ── a-live-reference-across-a-grow-is-refused ──
@@ -119,6 +120,30 @@
 // @EXPECT_ERROR: cannot pass both `w` and a reference into it to `bump_after`
 // @EXPECT_ERROR: cannot pass both `b` and a reference into it to `field_after`
 // @EXPECT_ERROR: cannot call `dead_param` while `x` references a place inside `u`
+//
+// ── a-collection-a-callee-walks-beside-the-place-it-replaces-is-refused ──
+//
+// A COLLECTION A CALLEE WALKS, HANDED BESIDE A PLACE HOLDING IT THAT THE CALLEE GIVES A NEW VALUE
+// WHILE THE WALK RUNS, IS REFUSED AT THE CALL (`@FR-I-Replace`, `@FR-B-Ref-Reshape`).  Inside the
+// callee nothing ties its two parameters, so its walk cannot keep the collection it started
+// with; only the caller sees the overlap.  Two elements of one vector may be one place
+// whatever their indices, so a link to `hs[i]` beside one to `hs[j]` is refused too.  A wrapper
+// handing both its own parameters on is judged at its callers.  Shapes: a field of the holder,
+// a field of an element beside its vector, links to two elements, a wrapper, the replace made
+// by a function the walk calls, a `&` holder rebound, a `&` vector rebound.  The calls that
+// hand the two apart run:
+// `rules/iteration/I-Replace/a-call-handing-a-collection-apart-from-the-place-its-callee-replaces-runs.loft`.
+//
+// CHANNEL: the expected diagnostics, every error claimed by one.
+// WITNESS: the build without the refusal compiles every call; the first answers null where
+//   the walk's sum is 60.
+// @EXPECT_ERROR: cannot pass both a collection and the place holding it to `walk_field`
+// @EXPECT_ERROR: cannot pass both a collection and the place holding it to `walk_elem`
+// @EXPECT_ERROR: cannot pass both a collection and the place holding it to `walk_linked`
+// @EXPECT_ERROR: cannot pass both a collection and the place holding it to `walk_wrap`
+// @EXPECT_ERROR: cannot pass both a collection and the place holding it to `walk_via_call`
+// @EXPECT_ERROR: cannot pass both a collection and the place holding it to `walk_rebind`
+// @EXPECT_ERROR: cannot pass both a collection and the place holding it to `walk_vec_rebind`
 
 struct P { n: integer }
 
@@ -228,4 +253,68 @@ fn test_a_reference_a_callee_reads_after_its_removal_is_refused_once() {
   x = &u[1];
   dead_param(x, u);
   assert(x.id + len(v) + len(w) + len(b.list) > 0, "refused before it runs");
+}
+
+struct WR { items: vector<integer>, n: integer }
+struct WH { r: WR }
+
+fn wh() -> WH { WH { r: WR { items: [10, 20, 30], n: 2 } } }
+fn walk_field(e: vector<integer>, h: WH) -> integer {
+  t = 0;
+  for x in e { if t == 0 { h.r = WR { items: [7], n: 9 }; } t += x; }
+  t
+}
+fn walk_elem(e: WR, v: vector<WR>) -> integer {
+  t = 0;
+  for x in e.items { if t == 0 { v[1] = WR { items: [7], n: 9 }; } t += x; }
+  t
+}
+fn walk_linked(e: vector<integer>, h: WH) -> integer {
+  t = 0;
+  for x in e { if t == 0 { h.r = WR { items: [7], n: 9 }; } t += x; }
+  t
+}
+fn walk_inner(e: vector<integer>, h: WH) -> integer {
+  t = 0;
+  for x in e { if t == 0 { h.r = WR { items: [7], n: 9 }; } t += x; }
+  t
+}
+fn walk_wrap(e: vector<integer>, h: WH) -> integer { walk_inner(e, h) }
+fn wreset(h: WH) { h.r = WR { items: [7], n: 9 }; }
+fn walk_via_call(e: vector<integer>, h: WH) -> integer {
+  t = 0;
+  for x in e { if t == 0 { wreset(h); } t += x; }
+  t
+}
+fn walk_rebind(e: vector<integer>, h: &WH) -> integer {
+  t = 0;
+  for x in e { if t == 0 { h = WH { r: WR { items: [7], n: 9 } }; } t += x; }
+  t
+}
+fn walk_vec_rebind(e: vector<integer>, v: &vector<WR>) -> integer {
+  t = 0;
+  for x in e { if t == 0 { v = [WR { items: [7], n: 9 }]; } t += x; }
+  t
+}
+fn wpick(k: integer) -> integer { k }
+
+#test
+fn test_a_collection_a_callee_walks_beside_the_place_it_replaces_is_refused() {
+  h = wh();
+  t = walk_field(h.r.items, h);
+  v = [WR { items: [1], n: 1 }, WR { items: [10, 20, 30], n: 2 }];
+  t += walk_elem(v[1], v);
+  hs = [wh(), wh()];
+  a = &hs[wpick(0)];
+  b = &hs[wpick(1)];
+  if a != null && b != null { t += walk_linked(a.r.items, b); }
+  g = wh();
+  t += walk_wrap(g.r.items, g);
+  k = wh();
+  t += walk_via_call(k.r.items, k);
+  m = wh();
+  t += walk_rebind(m.r.items, m);
+  u = [WR { items: [10, 20, 30], n: 2 }];
+  t += walk_vec_rebind(u[0].items, u);
+  assert(t > 0, "refused before it runs");
 }
