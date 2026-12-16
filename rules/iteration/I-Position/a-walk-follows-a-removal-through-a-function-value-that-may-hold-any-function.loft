@@ -99,3 +99,95 @@ fn test_a_local_holding_one_function_control() {
   assert_eq(out, "a b c d ", "the walk follows the removal");
   assert_eq(names(v), "b:2 c:3 d:4", "the first element went");
 }
+
+// ── a-walk-follows-a-removal-its-callee-makes ──
+//
+// `@FR-I-Position`, `@FR-I-Index`, `@FR-I-Item` — A WALK FOLLOWS A REMOVAL ITS CALLEE MAKES.
+// A callee handed the walked vector that removes from it once, outside a loop, and does
+// nothing else to it runs in a form that moves the walk's index and cursor beside its removal
+// (@PLN236 C13 step 4, P3-D39); the loop variable is read again after the call, so a write
+// through it lands in its element, and where the callee removed that element itself the
+// variable names a copy whose changes land nowhere (C14).  Before, every write was lost (the
+// variable was a copy) and `v[x#index]` named the element after `x`.
+//
+// Axes this section MOVES:  where the callee removes (the element, before it, after it, from
+//   the end); what the callee does first (writes the element); the call's position (a
+//   statement, a condition, followed by `break`); two walks, one callee; a walk over a field;
+//   a vector of integers.
+// Axes HELD:  forward walks over vectors; one removal per callee.  A second call after a
+//   removal keeps `(I-Item)`'s copy (`test_two_calls_keep_the_copy`).
+// @falsified-by: tests/falsified/a-walk-follows-a-removal-its-callee-makes.patch
+// CHANNEL: assert — what the walk gave, what the vector holds, and `x#index`.
+// WITNESS: the build without the form loses every write (`one:1 three:3 four:4`).
+
+fn mk() -> vector<Rec> { [Rec { n: 1, t: "one" }, Rec { n: 2, t: "two" }, Rec { n: 3, t: "three" }, Rec { n: 4, t: "four" }] }
+fn strike(v: vector<Rec>, target: integer) { if v[target].n == 2 { v.remove(target); } }
+fn drop_at(v: vector<Rec>, k: integer) { v.remove(k); }
+fn mark_drop(v: vector<Rec>, i: integer) { v[i].n = 100; if v[i].t == "two" { v.remove(i); } }
+fn drop_if(v: vector<Rec>, i: integer) -> boolean { if v[i].t == "two" { v.remove(i); return true; } false }
+fn strike_int(v: vector<integer>, i: integer) { if v[i] == 2 { v.remove(i); } }
+struct Hold { items: vector<Rec> }
+
+#test
+fn test_the_callee_removes_the_element() {
+  v = mk(); got = 0;
+  for e in v { strike(v, e#index); e.n += 10; if e.t == "two" { got = e.n; } }
+  assert_eq("{names(v)} {got}", "one:11 three:13 four:14 12", "the kept copy takes the write");
+}
+
+#test
+fn test_the_callee_removes_before_the_element() {
+  v = mk(); s = "";
+  for e in v { if e.t == "three" { drop_at(v, 0); } e.n += 10; s += "{e#index}{v[e#index].t == e.t} "; }
+  assert_eq("{names(v)} {s}", "two:12 three:13 four:14 0true 1true 1true 2true ", "x#index follows");
+}
+
+#test
+fn test_the_callee_removes_after_or_from_the_end() {
+  v = mk();
+  for e in v { if e.t == "one" { drop_at(v, 3); } e.n += 10; }
+  w = mk();
+  for e in w { if e.t == "one" { drop_at(w, -1); } e.n += 10; }
+  assert_eq("{names(v)} | {names(w)}", "one:11 two:12 three:13 | one:11 two:12 three:13", "nothing moves");
+}
+
+#test
+fn test_the_callee_writes_the_element_then_removes_it() {
+  v = mk(); got = 0;
+  for e in v { mark_drop(v, e#index); e.n += 10; if e.t == "two" { got = e.n; } }
+  assert_eq("{names(v)} {got}", "one:110 three:110 four:110 110", "the write before the removal is kept");
+}
+
+#test
+fn test_a_call_in_a_condition_and_a_break() {
+  v = mk(); c = 0;
+  for e in v { if drop_if(v, e#index) { c += 1; } }
+  w = mk(); s = 0;
+  for e in w { strike(w, e#index); if e.t == "three" { break; } s += e.n; }
+  assert_eq("{names(v)} {c} {names(w)} {s}", "one:1 three:3 four:4 1 one:1 three:3 four:4 3", "positions follow");
+}
+
+#test
+fn test_two_walks_one_callee_and_a_field() {
+  v = mk(); w = mk();
+  for e in v { strike(v, e#index); e.n += 10; }
+  for e in w { strike(w, e#index); e.n += 20; }
+  h = Hold { items: mk() };
+  for e in h.items { strike(h.items, e#index); e.n += 30; }
+  assert_eq("{names(v)} | {names(w)} | {names(h.items)}",
+    "one:11 three:13 four:14 | one:21 three:23 four:24 | one:31 three:33 four:34", "one form, three walks");
+}
+
+#test
+fn test_a_vector_of_integers() {
+  v = [1, 2, 3, 4]; t = 0; s = "";
+  for x in v { strike_int(v, x#index); t += x; s += "{x#index} "; }
+  assert_eq("{t} {len(v)} {v[1]} {s}", "10 3 3 0 1 1 2 ", "each element once, the index stays at the removal");
+}
+
+#test
+fn test_two_calls_keep_the_copy() {
+  v = mk();
+  for e in v { strike(v, e#index); strike(v, e#index); e.n += 10; }
+  assert_eq(names(v), "one:1 three:3 four:4", "a move after a removal keeps (I-Item)'s copy");
+}
