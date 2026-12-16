@@ -11,6 +11,7 @@
 //   a field grown by a whole vector, `test_a_field_grown_by_a_whole_vector`).
 // @falsified-by: tests/falsified/an-element-handed-with-its-container-follows-it-across-the-callees-growth-or-removal.patch — interpret exit 1 -> 0, native exit 1 -> 0
 // @falsified-by: tests/falsified/a-callees-removal-is-followed-in-its-by-index-form.patch — interpret exit 3 -> 0, native exit 3 -> 0
+// @falsified-by: tests/falsified/a-callee-done-with-the-element-before-its-removal-needs-no-form.patch — interpret exit 3 -> 0, native exit 3 -> 0
 // @falsified-by: tests/falsified/a-link-follows-its-element-across-a-callee-that-appends.patch — interpret exit 1 -> 0, native exit 1 -> 0
 // @falsified-by: tests/falsified/a-link-to-a-linked-record-follows-the-events-an-in-line-one-does.patch — interpret exit 1 -> 0, native exit 1 -> 0
 // (scored with `LOFT_POISON=1` armed.)
@@ -56,6 +57,16 @@
 // removal in an arm of the callee taken or not, a growth before it, the callee's write (one
 // field, a whole record, a read only), a link to a record field, the container (a `&`
 // parameter, a field of a record), and the call in a loop and twice in a row.
+//
+// A callee DONE with the element before it grows or removes needs no form: the reference is
+// dead at the disturbance (`@FR-B-Ref-Reshape`: "LIVENESS is the condition, not existence"),
+// so the call compiles as written, however the reference is spelled — an element read, which
+// the compiler binds to a temporary, or a link the author bound — and whatever the element
+// holds (a drop hook too).  A link read after the call is a use across the removal; the
+// argument that handed it is not.  The plain-parameter twin is
+// `an-element-parameter-dead-before-the-callees-removal-is-accepted`; the refused one is the
+// `a-reference-a-callee-reads-after-its-removal-is-refused-once` section of
+// `a-link-across-a-vectors-growth-or-removal-is-refused`.
 //
 // Crossed with @PLN239 P4 S4's moved form: a recursive callee whose answer the caller stores
 // back is by index and moved where the store-back place lies outside the element, and by index
@@ -512,4 +523,40 @@ fn test_the_call_in_a_loop_and_twice() {
   rm_bump(w[2], w, 0);
   rm_bump(w[0], w, 1);
   assert_eq(rm_names(w), "two:102 four:4", "three is struck after its rm_bump");
+}
+
+// ── a callee done with the element before its removal ──
+
+struct DpS { n: integer }
+struct DpW { a: vector<DpS> }
+struct DpH { id: integer }
+operator drop(self: DpH) { print("D{self.id} "); }
+
+fn dp_fresh() -> DpW { DpW { a: [DpS { n: 1 }, DpS { n: 2 }, DpS { n: 3 }] } }
+fn dp_hv() -> vector<DpH> { [DpH { id: 1 }, DpH { id: 2 }, DpH { id: 3 }] }
+fn link_write_remove(e: &DpS, w: DpW) { e.n = 20; w.a.remove(0); }
+fn h_write_remove(e: &DpH, v: vector<DpH>) { e.id = 5; v.remove(0); }
+fn h_write_remove_amp(e: &DpH, v: &vector<DpH>) { e.id = 5; v.remove(0); }
+
+// Values by hand: each container starts [1, 2, 3]; each call is handed element 1 and its
+// container, writes through the element, then removes element 0: [20, 3] or [5, 3].
+#test
+fn test_a_callee_done_with_the_element_before_its_removal() {
+  w = dp_fresh();
+  x = &w.a[1];
+  link_write_remove(x, w);
+  assert_eq("{len(w.a)} {w.a[0].n}", "2 20", "a link the author bound");
+  h = dp_hv();
+  h_write_remove(h[1], h);
+  assert_eq("{len(h)} {h[0].id}", "2 5", "a droppable element read");
+  h2 = dp_hv();
+  h_write_remove_amp(h2[1], h2);
+  assert_eq("{len(h2)} {h2[0].id}", "2 5", "a `&` vector");
+  h3 = dp_hv();
+  for i in 0..1 { h_write_remove(h3[i + 1], h3); }
+  assert_eq("{len(h3)} {h3[0].id}", "2 5", "the call in a loop");
+  h4 = dp_hv();
+  y = &h4[1];
+  h_write_remove(y, h4);
+  assert_eq("{len(h4)} {h4[0].id}", "2 5", "a droppable link the author bound");
 }
