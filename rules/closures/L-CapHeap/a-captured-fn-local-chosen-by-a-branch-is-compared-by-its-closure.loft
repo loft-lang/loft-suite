@@ -1,0 +1,111 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// `@FR-L-CapHeap` — A CAPTURED FN LOCAL CHOSEN BY A BRANCH IS COMPARED BY ITS CLOSURE.
+//
+// A captured fn-ref is a shared heap value: its closure record is shared like a captured
+// struct.  `pick = if c { fwd } else { inner }` captured by a lambda is a join capture
+// (loft#1721): each arm's closure record is released at the frame's end unless the capture
+// holds it, decided per run by store identity.  The store `pick` holds is its CLOSURE half,
+// `OpFnRefClosure(pick)`; compared as the fn-ref itself, the C backend refused the program
+// ("a reference expected, a Fn found") and the interpreter read the fn-ref as a store.
+//
+// Each section is a frame of its own, where one lambda is the only capture of each record.
+//
+// Values by hand (`k` = 5, `j` = 40; `fwd(q)` = q + 5, `fwd2(q)` = q + 40, `inner(q)` = q + 1;
+// each lambda answers `pick(q) * 2`):
+//   an `if` choosing `fwd`                       : g(1) = 12, fwd(1) = 6
+//   an `if` choosing `inner`                     : 4
+//   two capturing arms, `fwd` chosen             : 12, and fwd2(1) = 41 after
+//   a `match` choosing `fwd`                     : 12
+//   a nested branch choosing `fwd`               : 12
+//   the lambda copied into another local         : 12
+//   30 passes alternating `fwd` and `fwd2`       : 15 * 12 + 15 * 82 = 1410
+//   20 lambdas built in a function and returned, `make(i % 2 == 0, i)`:
+//     even i answer (1 + i) * 2, summing to 200; odd i answer 4, ten of them 40  : 240
+//
+// @catches: LOFT_NO_CAPTURE_STORE_CLOSURE — the release compares the arm with the fn-ref, which the C backend refuses.
+// @falsified-at: c8527ba0e5 — interpret exit 1 -> 0 (loft#2923's double free, the branch's binding), native exit 2 -> 0 (this refusal)
+// CHANNEL: the C backend's refusal; the interpreter reads the fn-ref as a store and answers right, so with only this cure off it passes there.
+// WITNESS: each assert names its section and prints the value it got.
+// HOLDS: every section answers its hand-computed value on both backends, each record released once.
+
+// The lambda over `pick = <choice>`, called with 1, beside `fwd(1)` after it.
+fn pick_if(c: boolean, k: integer, j: integer) -> integer {
+  inner = fn(q: integer) -> integer { q + 1 };
+  fwd = fn(q: integer) -> integer { q + k };
+  pick = if c { fwd } else { inner };
+  g = fn(q: integer) -> integer { pick(q) * 2 };
+  r = g(1);
+  assert_eq(fwd(1), k + 1, "fwd after the capture");
+  r
+}
+
+fn pick_two(c: boolean, k: integer, j: integer) -> integer {
+  fwd = fn(q: integer) -> integer { q + k };
+  fwd2 = fn(q: integer) -> integer { q + j };
+  pick = if c { fwd } else { fwd2 };
+  g = fn(q: integer) -> integer { pick(q) * 2 };
+  r = g(1);
+  assert_eq(fwd2(1), j + 1, "the arm not chosen");
+  r
+}
+
+fn pick_match(c: boolean, k: integer) -> integer {
+  inner = fn(q: integer) -> integer { q + 1 };
+  fwd = fn(q: integer) -> integer { q + k };
+  n = if c { 3 } else { 0 };
+  pick = match n { 3 => fwd, _ => inner };
+  g = fn(q: integer) -> integer { pick(q) * 2 };
+  g(1)
+}
+
+fn pick_nested(c: boolean, k: integer, j: integer) -> integer {
+  inner = fn(q: integer) -> integer { q + 1 };
+  fwd = fn(q: integer) -> integer { q + k };
+  fwd2 = fn(q: integer) -> integer { q + j };
+  pick = if c { if k > 3 { fwd } else { inner } } else { fwd2 };
+  g = fn(q: integer) -> integer { pick(q) * 2 };
+  g(1)
+}
+
+fn pick_copied(c: boolean, k: integer) -> integer {
+  inner = fn(q: integer) -> integer { q + 1 };
+  fwd = fn(q: integer) -> integer { q + k };
+  pick = if c { fwd } else { inner };
+  g = fn(q: integer) -> integer { pick(q) * 2 };
+  copy = g;
+  copy(1)
+}
+
+fn pick_loop(k: integer, j: integer) -> integer {
+  fwd = fn(q: integer) -> integer { q + k };
+  fwd2 = fn(q: integer) -> integer { q + j };
+  s = 0;
+  for i in 0..30 {
+    alt = if i % 2 == 0 { fwd } else { fwd2 };
+    g = fn(q: integer) -> integer { alt(q) * 2 };
+    s += g(1);
+  }
+  s
+}
+
+fn make(c: boolean, k: integer) -> fn(integer) -> integer {
+  inner = fn(q: integer) -> integer { q + 1 };
+  fwd = fn(q: integer) -> integer { q + k };
+  pick = if c { fwd } else { inner };
+  fn(q: integer) -> integer { pick(q) * 2 }
+}
+
+fn main() {
+  c = len("ab") == 2;
+  assert_eq(pick_if(c, 5, 40), 12, "an if choosing fwd");
+  assert_eq(pick_if(!c, 5, 40), 4, "an if choosing inner");
+  assert_eq(pick_two(c, 5, 40), 12, "two capturing arms");
+  assert_eq(pick_match(c, 5), 12, "a match choosing fwd");
+  assert_eq(pick_nested(c, 5, 40), 12, "a nested branch choosing fwd");
+  assert_eq(pick_copied(c, 5), 12, "the lambda copied into another local");
+  assert_eq(pick_loop(5, 40), 1410, "30 passes alternating fwd and fwd2");
+  t = 0;
+  for i in 0..20 { m = make(i % 2 == 0, i); t += m(1); }
+  assert_eq(t, 240, "20 lambdas returned from a function");
+}
