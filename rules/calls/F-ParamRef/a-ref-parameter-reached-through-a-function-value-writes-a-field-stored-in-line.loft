@@ -1,0 +1,80 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-L-Apply`, `@FR-F-ParamRef`, `@FR-B-OutOfLine` — A `&` PARAMETER REACHED THROUGH A FUNCTION
+// VALUE WRITES A FIELD STORED IN LINE.
+//
+// Applying a function value binds its parameters as a direct call does (L-Apply), so a `&`
+// parameter given a record field stored in the holder's own bytes — a non-null record, or an
+// `S?` held inline — is a link to that place, and a write through it lands when the callee
+// makes it (F-ParamRef, @C185); an empty nullable place is given a fresh record first.  The
+// layout is not observable (B-OutOfLine): the answers are the direct call's.  Before, the call
+// through the value lost every write, and with a non-null field could free a store twice
+// (@PLN236 P3-D2).  The tests carry no `#test` mark, so the build before the fix parses them.
+//
+// Axes this file MOVES:  the carrier (a named function bound to a local, a lambda, a parameter
+//   of function type, the direct call as the control); the field (a scalar, a non-null record,
+//   a nullable record present, absent); the write (whole; a field, through a plain parameter).
+// Axes HELD:  one holder, a local; the callee neither recurses nor stores the link.
+// @falsified-at: c8527ba0e5 — interpret exit 1 -> 0, interpret 4 assertion failures -> 0, native exit 1 -> 0, native 8 assertion failures -> 0
+// CHANNEL: assert — what the holder reads after the call.
+// WITNESS: on the control every call through a value leaves the field `1 old`; the direct call
+//   and the scalar field pass.
+// HOLDS: every assertion passes on both backends with nothing leaked.
+
+struct In { n: integer, t: text }
+struct Opt { a: In?, k: integer }
+struct Solid { a: In, k: integer }
+
+fn set_opt(x: &In?) { x = In { n: 5, t: "x" }; }
+fn set_solid(x: &In) { x = In { n: 6, t: "y" }; }
+fn mark(x: In) { x.n += 30; }
+fn bump(x: &integer) { x += 4; }
+fn inner(x: In?) -> text { if x == null { return "-1 -"; } "{x.n} {x.t}" }
+fn via(f: fn(&In?), o: Opt) -> text { f(o.a); inner(o.a) }
+
+fn show(o: Opt) -> text { k = o.k; inner(o.a) + " {k}" }
+
+fn test_the_direct_call_control() {
+  o = Opt { a: In { n: 1, t: "old" }, k: 2 };
+  set_opt(o.a);
+  assert_eq(show(o), "5 x 2", "the direct call writes the field");
+}
+
+fn test_a_named_function_bound_to_a_local() {
+  o = Opt { a: In { n: 1, t: "old" }, k: 2 };
+  g = set_opt;
+  g(o.a);
+  e = Opt { a: null, k: 3 };
+  g(e.a);
+  assert_eq("{show(o)} | {show(e)}", "5 x 2 | 5 x 3", "present and absent are written");
+}
+
+fn test_a_lambda() {
+  o = Opt { a: In { n: 1, t: "old" }, k: 2 };
+  g = fn(x: &In?) { x = In { n: 7, t: "z" }; };
+  g(o.a);
+  assert_eq(show(o), "7 z 2", "the lambda writes the field");
+}
+
+fn test_a_parameter_of_function_type() {
+  o = Opt { a: In { n: 1, t: "old" }, k: 2 };
+  assert_eq(via(set_opt, o), "5 x", "the callee reads the write at once");
+  assert_eq(show(o), "5 x 2", "and so does the caller");
+}
+
+fn test_a_non_null_record_and_a_field_of_it() {
+  s = Solid { a: In { n: 1, t: "old" }, k: 2 };
+  g = set_solid;
+  g(s.a);
+  m = mark;
+  m(s.a);
+  assert_eq("{s.a.n} {s.a.t} {s.k}", "36 y 2", "whole, then a field");
+}
+
+fn test_a_scalar_field() {
+  o = Opt { a: null, k: 2 };
+  g = bump;
+  g(o.k);
+  assert_eq(show(o), "-1 - 6", "the scalar lands as before");
+}
