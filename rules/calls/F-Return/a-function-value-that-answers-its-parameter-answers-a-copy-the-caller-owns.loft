@@ -1,0 +1,78 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A FUNCTION VALUE THAT ANSWERS ITS PARAMETER ANSWERS A COPY THE CALLER OWNS (`@FR-F-Return`,
+// @PLN239 P4 S7).  A returned value never aliases what it came from: a write through the answer
+// leaves the argument as it was, whether the function is called by name or through a value.  A
+// function named as a value whose answer borrows a parameter (`proj`, `whole`, `pick`'s first
+// arm) is called through a body that copies that answer into the caller's buffer, so the caller
+// owns what it gets on every path, and a loop of calls through the value keeps no store.
+//
+// Values by hand:
+//   direct / value proj   : h.inner.n stays 1 / 2, the answers read 11 / 22 after the write
+//   direct / value whole  : h.m stays 0, the answers read 33 / 44
+//   pick through a value  : the parameter's copy (7) or a fresh record (0), b.n stays 7
+//   loop                  : 1000 calls of g(h) with n 5, the sum 5000
+//
+// @falsified-at: none — the answers held before this cell: a call through a value copied a
+//   borrowed answer at its bind and the run time marked it borrowed.  The value body moves
+//   that copy into the callee; no build answered differently.
+//   CHANNEL: the asserts on both backends, and the suite's leak check.
+//   WITNESS: an answer that aliased its argument reads 11 / 22 in `h.inner.n`; an answer
+//     freed by both the callee's body and the caller fails the leak check or reads freed bytes.
+//   HOLDS: projection and whole parameter, by name and through a value, a mixed choice, a loop.
+
+struct In { n: integer }
+struct H { inner: In, m: integer }
+struct P { n: integer }
+
+fn proj(p: H) -> In { p.inner }
+fn whole(p: H) -> H { p }
+fn mk(n: integer) -> P { P { n: n } }
+fn pick(a: P, n: integer) -> P { if n > 0 { a } else { mk(n) } }
+
+fn test_a_projection_answer_is_its_own() {
+  h1 = H { inner: In { n: 1 }, m: 0 };
+  r1 = proj(h1);
+  r1.n = 11;
+  g = proj;
+  h2 = H { inner: In { n: 2 }, m: 0 };
+  r2 = g(h2);
+  r2.n = 22;
+  assert_eq(h1.inner.n, 1, "direct projection leaves its argument");
+  assert_eq(h2.inner.n, 2, "a projection through a value leaves its argument");
+  assert_eq(r1.n * 100 + r2.n, 1122, "the answers took the writes");
+}
+
+fn test_a_whole_parameter_answer_is_its_own() {
+  h3 = H { inner: In { n: 3 }, m: 0 };
+  r3 = whole(h3);
+  r3.m = 33;
+  w = whole;
+  h4 = H { inner: In { n: 4 }, m: 0 };
+  r4 = w(h4);
+  r4.m = 44;
+  assert_eq(h3.m + h4.m, 0, "the arguments keep m");
+  assert_eq(r3.m * 100 + r4.m, 3344, "the answers took the writes");
+}
+
+fn test_a_choice_through_a_value_answers_a_record_the_caller_owns() {
+  f = pick;
+  b = P { n: 7 };
+  kept = f(b, 1);
+  kept.n = 70;
+  made = f(b, 0);
+  assert_eq(b.n, 7, "the argument keeps its n");
+  assert_eq(kept.n * 10 + made.n, 700, "the copy took the write and the fresh one is 0");
+}
+
+fn test_a_loop_of_calls_through_a_value_keeps_no_store() {
+  g = proj;
+  h = H { inner: In { n: 5 }, m: 0 };
+  total = 0;
+  for _ in 0..1000 {
+    r = g(h);
+    total += r.n;
+  }
+  assert_eq(total, 5000, "each call answers 5");
+}
