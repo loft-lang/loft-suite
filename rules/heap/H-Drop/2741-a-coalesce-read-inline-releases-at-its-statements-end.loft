@@ -8,10 +8,13 @@
 // a local hands both to the local, which releases at its own scope's end.
 // Axes it MOVES: the subject (a call, a generator advance, a chain of `??`), the arm taken (the
 //   subject, a borrowed default, a built default), the enclosing block (the function, an if
-//   arm, a loop body, repeated passes), inline versus bound at the function's top, and the
+//   arm, a loop body, repeated passes), inline versus bound at the function's top, the reader
+//   (a format string, a call's argument, a scalar bind), and the
 //   hook's kind (on a member's type, `OpDropAll`; on the record's own type, its `OpDrop`).
 // Values by hand: `d<n>` the hook of the record built with id n, `G<n>` the read, `E` the
-//   statement after; `o`'s own record (id 4) dies last.
+//   statement after; `o`'s own record (id 4) dies last.  The statement that reads the `??` is
+//   the `note` call, not the format string inside it, so `G<n>` comes before `d<n>`
+//   (`@FR-H-Drop`'s read clause, loft#2917).
 // @catches: LOFT_NO_NCC_STATEMENT_SCOPE — the switch keeps the subject's temp at the head of the
 //   function, so its hook runs after `E`
 // LOFT_NO_OWN_HOOK_GUARD fails `test_a_type_that_is_its_own_hook`: reading only an `OpDropAll`
@@ -67,6 +70,9 @@ fn arm() { o = O { m: mk(4) }; if o.m.k > 0 { note("G{(rk(2) ?? o.m).k}"); note(
 fn passes() { o = O { m: mk(4) }; for i in 1..4 { note("G{(rk(i) ?? o.m).k}"); } note("E"); }
 fn built() { for i in 0..3 { note("G{(rk(0) ?? mk(5 + i)).k}"); } note("E"); }
 fn bound() { o = O { m: mk(4) }; x = rk(2) ?? o.m; note("G{x.k}"); note("E"); }
+fn ni(n: integer) { note("N{n}"); }
+fn as_argument() { o = O { m: mk(4) }; ni((rk(2) ?? o.m).k); note("E"); }
+fn scalar_bind() { o = O { m: mk(4) }; x = (rk(2) ?? o.m).k; ni(x); note("E"); }
 
 #test
 fn test_an_inline_coalesce_releases_as_an_inline_call_does() {
@@ -91,7 +97,7 @@ fn test_every_subject_and_arm_releases_at_the_statements_end() {
   c = drain();
   built();
   d = drain();
-  assert("{a} {b} {c} {d}" == "d2,G2,E,d4 d3,G3,E,d4 G4,E,d4 d5,G5,d6,G6,d7,G7,E",
+  assert("{a} {b} {c} {d}" == "G2,d2,E,d4 G3,d3,E,d4 G4,E,d4 G5,d5,G6,d6,G7,d7,E",
     "subjects: {a} {b} {c} {d}");
 }
 
@@ -102,7 +108,19 @@ fn test_the_enclosing_block_bounds_it() {
   a = drain();
   passes();
   b = drain();
-  assert("{a} {b}" == "d2,G2,I,E,d4 d1,G1,d2,G2,d3,G3,E,d4", "blocks: {a} {b}");
+  assert("{a} {b}" == "G2,d2,I,E,d4 G1,d1,G2,d2,G3,d3,E,d4", "blocks: {a} {b}");
+}
+
+#test
+fn test_a_coalesce_outside_a_format_string_releases_at_its_statements_end() {
+  _ = drain();
+  as_argument();
+  a = drain();
+  scalar_bind();
+  b = drain();
+  // An argument's record dies after the call it is handed to; a scalar bound from one dies
+  // before the next statement reads the scalar.
+  assert("{a} {b}" == "N2,d2,E,d4 d2,N2,E,d4", "outside a format: {a} {b}");
 }
 
 #test
@@ -132,6 +150,6 @@ fn test_a_type_that_is_its_own_hook() {
   d = drain();
   own_chain();
   e = drain();
-  assert("{a} {b} {c} {d} {e}" == "D2,G2,E,D4 D9,G9,E,D4 D8,G8,E,D4 D9,G9,D0,G0,D1,G1,E,D4 D3,G3,E,D4",
+  assert("{a} {b} {c} {d} {e}" == "G2,D2,E,D4 G9,D9,E,D4 G8,D8,E,D4 G9,D9,G0,D0,G1,D1,E,D4 G3,D3,E,D4",
     "own hook: {a} {b} {c} {d} {e}");
 }
