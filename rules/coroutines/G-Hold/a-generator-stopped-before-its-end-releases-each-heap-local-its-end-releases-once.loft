@@ -1,0 +1,121 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-G-Hold`, `@FR-H-Drop` — A GENERATOR STOPPED BEFORE ITS END RELEASES EACH HEAP LOCAL ITS
+// END RELEASES, ONCE.
+//
+// A handle releases its frame with every heap local the body allocated, at the frame's end or at
+// its abandonment (`(G-Hold)`), and a value with a drop hook runs it once (`(H-Drop)`).  The
+// abandoned frame now releases what the body's own end releases:
+// - a record a closure built in a loop only borrows: left allocated;
+// - the record a call answers into a lifted local when its buffer was null: left allocated;
+// - a local with a drop hook: its store freed, its hook never run;
+// - a value discarded at its statement's end: its hook already ran there, not again;
+// - a vector a closure took over: released once, by the closure's record.
+//
+// The hook runs are traced to a file; every value is worked out by hand, and the leak gate is
+// the other half of each case.  The bare drops are the discard case's subject, so each `mk(50);`
+// stays as written and draws `dropped-result` (`@FR-F-Unread`).
+// @EXPECT_WARNING: is dropped: nothing reads it
+//
+// @falsified-at: 20642613db — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0,
+//   native 1 assertion failures -> 0
+// @falsified-by: tests/falsified/a-generator-stopped-before-its-end-releases-each-heap-local-its-end-releases-once.patch —
+//   interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 1 assertion
+//   failures -> 0
+// CHANNEL: the assertions and the leak gate, identically on both backends; the store records
+//   report it with the cure off (`LOFT_NO_STOPPED_FRAME_CASCADE`).
+// ARMED: the suite's leak gate — the store report at exit on the interpreter, the native leak
+//   check on the compiled program — which `make falsify` arms as the suite does.  Unarmed, the
+//   left-allocated records answer every value right and the case reads clean.
+// HOLDS: the `dropped-result` warning, and each hook count of a case whose release the patch
+//   does not touch.
+
+struct R { v: integer }
+struct W { n: integer, t: text }
+struct Ctr { calls: integer = 0 }
+struct D { id: integer }
+
+fn trace_path() -> text { return "loft_stopped_frame_trace.tmp"; }
+
+fn note(s: text) {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  if cur != "" { cur += ","; }
+  cur += s;
+  bytes: vector<u8> = [];
+  for c in cur { bytes += [c as u8 ?? 0]; }
+  if !write_bytes(trace_path(), bytes) { println("trace write failed"); }
+}
+
+fn drain() -> text {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  empty: vector<u8> = [];
+  if !write_bytes(trace_path(), empty) { println("trace clear failed"); }
+  return cur;
+}
+
+operator drop(self: D) { note("d{self.id}"); }
+fn mk(id: integer) -> D { note("m{id}"); return D { id: id }; }
+
+fn borrowed_in_a_loop(n: integer) -> iterator<integer> {
+  r = R { v: 0 };
+  for _i in 0..n { c = fn() -> integer { r.v += 1; r.v }; yield c(); }
+}
+
+fn mkw(c: Ctr, n: integer) -> W { c.calls += 1; W { n: n, t: "w{n}" } }
+fn lifted(c: Ctr) -> iterator<integer> { yield mkw(c, 7).n; yield mkw(c, 8).n; }
+
+fn with_a_hook(n: integer) -> iterator<integer> {
+  d = D { id: 0 };
+  for _i in 0..n { d.id += 1; yield d.id; }
+}
+
+fn discarded() -> iterator<integer> { mk(50); yield 1; mk(51); yield 2; mk(52); yield 3; }
+
+fn taken_over(k: integer) -> iterator<integer> {
+  base = [k, k * 10, k * 100];
+  f = fn(m: integer) -> iterator<integer> { for b in base { yield b + m; } };
+  for v in f(1) { yield v; }
+}
+
+fn main() {
+  drain();
+  a = borrowed_in_a_loop(3);
+  assert("{a#next ?? -1},{a#next ?? -1}" == "1,2", "a record a loop's closure borrows");
+
+  c = Ctr {};
+  s = "";
+  #ends "the break after the first value"
+  for v in lifted(c) {
+    s += "{v}";
+    break;
+  }
+  assert(s == "7" && c.calls == 1, "a call's answer lifted at a yield: {s} {c.calls}");
+
+  h = with_a_hook(3);
+  got = "{h#next ?? -1},{h#next ?? -1}";
+  h = with_a_hook(0);
+  assert(got == "1,2", "a local with a hook: {got}");
+  tr = drain();
+  assert(tr == "d2", "its hook ran once, when its generator was dropped: {tr}");
+
+  n = 0;
+  #ends "the break at the second value"
+  for y in discarded() {
+    n += y;
+    if y == 2 { break; }
+  }
+  tr = drain();
+  assert(n == 3, "the discarded values' generator: {n}");
+  assert(tr == "m50,d50,m51,d51", "each hook once, at its statement's end: {tr}");
+
+  t = 0;
+  #ends "the break after the first value"
+  for v in taken_over(1) {
+    t += v;
+    break;
+  }
+  assert(t == 2, "a vector a closure took over: {t}");
+}

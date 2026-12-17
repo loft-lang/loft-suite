@@ -1,0 +1,97 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-L-CapHeap`, `@FR-L-CapOwn`, `@FR-L-CapRebind` — A CAPTURED STRUCT-ENUM IS SHARED AS A
+// STRUCT IS.
+//
+// An enum with fields is a record in a store, so a closure shares it: a write through the
+// variable after the build is seen inside, the closure's own rebind of it reaches the variable,
+// a rebind outside leaves the closure the record it was built with, and each record is released
+// once — by the frame, or by the closure record that adopted it when the closure outlives the
+// frame.  Copied into the record instead, the closure read the build-time copy, its own
+// `x = A { a: ea(x) + 1 }` answered null, and a rebind of the variable outside freed one store
+// twice (P17-D3).
+//
+// @falsified-at: d460a94fd9 — interpret exit 1 -> 0, interpret 3 assertion failures -> 0, native
+//   exit 1 -> 0, native 6 assertion failures -> 0
+// CHANNEL: the assertions — the VALUE of every call, hand-computed.
+// HOLDS: leak, panic and refusals are equal on both trees; the exit and the assertions move.
+
+enum E { A { a: integer }, B }
+
+fn ea(e: E?) -> integer { match e { A { a } => a, B => -2, null => -9 } }
+fn bump(e: &E) { if e is A { e.a = e.a + 1 } }
+fn swap(e: &E) { e = A { a: 99 } }
+fn mk(n: integer) -> E { A { a: n } }
+fn made(n: integer) -> fn() -> integer {
+  x: E = A { a: n };
+  fn() -> integer { x = A { a: ea(x) + 1 }; ea(x) }
+}
+
+#test
+fn test_a_write_through_the_variable_is_seen() {
+  x: E = A { a: 10 };
+  g = fn() -> integer { ea(x) };
+  bump(x);
+  assert(g() == 11 && ea(x) == 11, "bump: {g()} {ea(x)}");
+  y: E = A { a: 10 };
+  h = fn() -> integer { ea(y) };
+  swap(y);
+  assert(h() == 99 && ea(y) == 99, "swap: {h()} {ea(y)}");
+}
+
+#test
+fn test_a_rebind_outside_leaves_the_built_record() {
+  x: E = A { a: 10 };
+  g = fn() -> integer { ea(x) };
+  x = A { a: 100 };
+  assert(g() == 10 && ea(x) == 100, "literal: {g()} {ea(x)}");
+  y: E = A { a: 20 };
+  w: E = A { a: 200 };
+  h = fn() -> integer { ea(y) };
+  y = w;
+  assert(h() == 20 && ea(y) == 200 && ea(w) == 200, "variable: {h()} {ea(y)}");
+  z: E = A { a: 30 };
+  k = fn() -> integer { ea(z) };
+  z = mk(300);
+  assert(k() == 30 && ea(z) == 300, "call: {k()} {ea(z)}");
+  o: E? = A { a: 40 };
+  m = fn() -> integer { ea(o) };
+  o = null;
+  assert(m() == 40 && ea(o) == -9, "null: {m()} {ea(o)}");
+}
+
+#test
+fn test_the_closure_rebinds_its_own() {
+  x: E = A { a: 10 };
+  g = fn() -> integer { x = A { a: ea(x) + 1 }; ea(x) };
+  a = g();
+  b = g();
+  assert(a == 11 && b == 12 && ea(x) == 12, "rebuilt: {a} {b} {ea(x)}");
+  o: E? = A { a: 10 };
+  h = fn() -> integer { o = A { a: ea(o) + 1 }; ea(o) };
+  c = h();
+  d = h();
+  assert(c == 11 && d == 12 && ea(o) == 12, "nullable: {c} {d} {ea(o)}");
+  y: E = A { a: 10 };
+  k = fn() -> integer { r = ea(y); y = B; r };
+  e = k();
+  f = k();
+  assert(e == 10 && f == -2 && ea(y) == -2, "to B: {e} {f} {ea(y)}");
+}
+
+#test
+fn test_each_pass_and_an_escape() {
+  t = 0;
+  for _i in 0..3 {
+    x: E = A { a: 10 };
+    c = fn() -> integer { n = ea(x) + 1; x = A { a: n }; ea(x) };
+    t += c() + c();
+  }
+  assert(t == 69, "passes: {t}");
+  f = made(7);
+  g = made(20);
+  a = f();
+  b = f();
+  assert(a == 8 && b == 9 && g() == 21, "escaped: {a} {b}");
+}
