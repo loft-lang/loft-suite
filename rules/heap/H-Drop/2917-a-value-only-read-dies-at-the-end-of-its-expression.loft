@@ -1,0 +1,94 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A VALUE ONLY READ DIES WITH THE EXPRESSION THAT MADE IT (`@FR-H-Drop`'s read clause,
+// loft#2917).  A fresh value no name holds — a call's answer passed on as an argument,
+// projected, walked or tested — dies when the expression that made it is finished: a statement,
+// each evaluation of a test, a walk's collection after its walk.  Its hooks run there, once.
+// A value something keeps is not read: a bound local keeps it to its scope's end, and so does
+// an answer that can hold its operand — a place (`-> &H`) into it, or a closure that captured
+// it and took its store over (`@FR-L-CapOwn`).
+// Axes it MOVES: the reader (a builtin's argument, a projection, a walk, a loop body, an `if`
+//   test, a place return read through and bound, a closure over the operand bound), the value
+//   (a vector a call answers, a record a call answers), and the bound control.
+// Values by hand: `d<n>` the hook of the `H` with id n, the others the notes each function
+//   writes; a vector's elements release in order.
+// @catches: LOFT_NO_READ_SCOPE — a collection only read runs no hook at all, and a record runs
+//   its hook at its block's end, after the notes
+// LOFT_NO_READ_KEEPER fails `test_a_kept_value_lives_with_its_keeper`: reading a keeper's
+//   operand as only read releases the record a bound place or closure still holds (`d8` before
+//   `A`, and a store freed twice)
+
+struct H { id: integer }
+operator drop(self: H) { note("d{self.id}"); }
+struct S { h: H, k: integer }
+struct L { hs: vector<H> }
+
+fn mk(n: integer) -> vector<H> { v = [H { id: n }, H { id: n + 1 }]; v }
+fn ms(n: integer) -> S { S { h: H { id: n }, k: n } }
+fn ml(n: integer) -> L { L { hs: [H { id: n }] } }
+fn cnt(v: const vector<H>) -> integer { len(v) }
+fn first(l: L) -> &H { l.hs[0] }
+fn keeps(p: const S) -> fn() -> integer { fn() -> integer { p.k } }
+
+fn trace_path() -> text { return "loft_hdrop_2917_trace.tmp"; }
+
+fn note(s: text) {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  if cur != "" { cur += ","; }
+  cur += s;
+  bytes: vector<u8> = [];
+  for c in cur { bytes += [c as u8 ?? 0]; }
+  if !write_bytes(trace_path(), bytes) { println("trace write failed"); }
+}
+
+fn drain() -> text {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  empty: vector<u8> = [];
+  if !write_bytes(trace_path(), empty) { println("trace clear failed"); }
+  return cur;
+}
+
+fn argument() { x = len(mk(10)); note("x{x}"); }
+fn projection() { x = ms(3).h.id; note("x{x}"); }
+fn walk() { s = 0; for h in mk(20) { s += h.id; } note("s{s}"); }
+fn in_loop() { t = 0; for i in 0..2 { t += cnt(mk(30 + 10 * i)); } note("t{t}"); }
+fn test_position() { if len(mk(50)) > 1 { note("in"); } note("E"); }
+fn bound() { r = mk(60); note("x{len(r)}"); note("E"); }
+fn place_read() { x = first(ml(7)).id; note("x{x}"); }
+fn place_bound() { e = first(ml(8)); note("A"); note("x{e.id}"); }
+fn closure_bound() { f = keeps(ms(9)); note("A"); note("r{f()}"); }
+
+#test
+fn test_a_value_only_read_dies_at_its_expressions_end() {
+  _ = drain();
+  argument();
+  a = drain();
+  projection();
+  b = drain();
+  walk();
+  c = drain();
+  in_loop();
+  d = drain();
+  test_position();
+  e = drain();
+  assert("{a} {b} {c} {d} {e}" == "d10,d11,x2 d3,x3 d20,d21,s41 d30,d31,d40,d41,t4 d50,d51,in,E",
+    "read: {a} {b} {c} {d} {e}");
+}
+
+#test
+fn test_a_kept_value_lives_with_its_keeper() {
+  _ = drain();
+  bound();
+  a = drain();
+  place_read();
+  b = drain();
+  place_bound();
+  c = drain();
+  closure_bound();
+  d = drain();
+  // A place read through to a scalar keeps nothing: the record dies with its statement.
+  assert("{a} {b} {c} {d}" == "x2,E,d60,d61 d7,x7 A,x8,d8 A,r9,d9", "kept: {a} {b} {c} {d}");
+}
