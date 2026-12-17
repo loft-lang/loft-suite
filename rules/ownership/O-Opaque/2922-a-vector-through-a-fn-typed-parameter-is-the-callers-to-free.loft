@@ -1,0 +1,76 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @STORE_LIMIT: 200
+//
+// A VECTOR THROUGH A FN-TYPED PARAMETER IS THE CALLER'S TO FREE (`@FR-O-Opaque`'s vector
+// exception).  Every function made a value answers a vector in the buffer the call hands it: a
+// lambda copies its tail, and a value whose answer may be a parameter's store (a field two steps
+// down, a forwarded call) calls its origin with a buffer of its own and copies the answer.  So the
+// caller owns what it gets and releases it in the iteration that made it, and the arguments are
+// never released.  Each loop runs 300 calls under a ceiling of 200 stores.
+//
+// Values by hand:
+//   the mint arm (`q ?? [7]` over null)                 : 1 per call       -> 300
+//   the copy arm (over `[41, 42]`), bound and inline     : 2 per call       -> 600 each
+//   a field two steps down (`o.inner.items`, 3 entries)  : 3 per call       -> 900
+//   a lambda forwarding another (`inner(q)`) over `[41, 42]` : 2 per call   -> 600
+//   a rebind of a local holding 4 entries, `x[1]` summed  : 42 per call     -> 12600; then x is
+//     `[41, 42]`
+//   the arguments after the calls: `[41, 42]` and `o.inner.items` of 3 entries
+//
+// @catches: LOFT_NO_VECTOR_VALUE_BODY — the call's buffer is held until the frame returns, 300 stores in one loop.
+// @falsified-at: c8527ba0e5 — interpret exit 101 -> 0, interpret panicked -> clean; native INERT (it has no store ceiling)
+// CHANNEL: the store ceiling (`@STORE_LIMIT`) on the interpreter, and the VALUES (hand-computed) on both.
+// ARMED: LOFT_STORE_LIMIT=200 (the cell's own); the suite's LOFT_LEAK_CHECK=1 and LOFT_NATIVE_LEAK_CHECK=1.
+// WITNESS: each assert names its section and prints the count it got.
+// HOLDS: each call's answer is released in its own iteration, and the arguments are left whole.
+
+struct Bag { items: vector<integer>, n: integer }
+struct Outer { inner: Bag, k: integer }
+
+fn deep(o: Outer) -> vector<integer> { o.inner.items }
+
+fn bound(f: fn(vector<integer>?) -> vector<integer>, v: vector<integer>?) -> integer {
+  s = 0;
+  for _ in 0..300 { r = f(v); s += len(r); }
+  s
+}
+
+fn inline(f: fn(vector<integer>?) -> vector<integer>, v: vector<integer>?) -> integer {
+  s = 0;
+  for _ in 0..300 { s += len(f(v)); }
+  s
+}
+
+fn of_outer(f: fn(Outer) -> vector<integer>, o: Outer) -> integer {
+  s = 0;
+  for _ in 0..300 { r = f(o); s += len(r); }
+  s
+}
+
+fn rebound(f: fn(vector<integer>?) -> vector<integer>, v: vector<integer>?) -> integer {
+  x: vector<integer> = [5, 6, 7, 8];
+  s = 0;
+  for _ in 0..300 { x = f(v); s += x[1]; }
+  assert_eq(len(x), 2, "the rebound local's length");
+  assert_eq(x[0], 41, "the rebound local's first entry");
+  s
+}
+
+fn main() {
+  some: vector<integer>? = [41, 42];
+  none: vector<integer>? = null;
+  g = fn(q: vector<integer>?) -> vector<integer> { q ?? [7] };
+  assert_eq(bound(g, none), 300, "the mint arm");
+  assert_eq(bound(g, some), 600, "the copy arm");
+  assert_eq(inline(g, some), 600, "the copy arm, inline");
+  o = Outer { inner: Bag { items: [1, 2, 3], n: 0 }, k: 0 };
+  assert_eq(of_outer(deep, o), 900, "a field two steps down");
+  inner = fn(q: vector<integer>?) -> vector<integer> { q ?? [7] };
+  fwd = fn(q: vector<integer>?) -> vector<integer> { inner(q) };
+  assert_eq(bound(fwd, some), 600, "a lambda forwarding another");
+  assert_eq(rebound(g, some), 12600, "a rebind of a local");
+  assert_eq(len(some ?? []), 2, "the argument after the calls");
+  assert_eq((some ?? [])[0], 41, "the argument's first entry");
+  assert_eq(len(o.inner.items), 3, "the record argument after the calls");
+}

@@ -1,0 +1,141 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// loft#2927, `@FR-L-CapOne` — TWO CAPTURES OVER ONE ROOT LOCAL HAVE ONE OWNER.
+//
+// Among records that adopt one store and can coexist, exactly one owns it.  Two captures
+// through DIFFERENT locals can name one store: a fn alias (`pick = fwd`, `both = fwd` hold
+// `fwd`'s closure record, `@FR-L-CapHeap`) and a view (`p = s.inner`, `b = s.inner` hold
+// `s`'s store).  Grouped by the capture's own name, each record owned the store and both
+// cascades released it.  They are grouped by the root and the root's assignment, so one owns
+// and the rest borrow; a root assigned again between the two builds gives them two stores,
+// each with its owner.
+//
+// Each section is a frame of its own.  Values by hand (`k` = 5; `fwd(q)` = q + 5):
+//   two fn aliases, `* 2` and `* 3`                 : 12 and 18
+//   three fn aliases, `* 2`, `* 3`, `* 4`           : 12, 18, 24
+//   an alias of an alias                            : 12 and 18
+//   the root captured directly beside an alias      : 12 and 18
+//   two views of `s.inner` (v = 7), `+ q`, `+ 2q`   : 8 and 9
+//   20 frames returning the alias record, `make(i)` : sum of (1 + i) * 2 = 420
+//   20 frames returning the view record, `view(i)`  : sum of i * 10 + 1 = 1920
+//   the root reassigned between the builds          : 12 and (1 + 40) * 3 = 123
+//   the view's root reassigned between the builds   : 8 and 20 + 2 = 22
+//
+// @catches: LOFT_NO_CAPTURE_ROOT_GROUP — each record owns the root's store and both cascades release it.
+// @falsified-at: c8527ba0e5 — interpret exit 1 -> 0, native exit 1 -> 0
+// CHANNEL: the run (a store released twice, both backends) and the store records (`store-double-end`).
+// WITNESS: each assert names its section and prints the value it got.
+// HOLDS: every section answers its hand-computed value, each store released once.
+
+struct In { v: integer }
+struct S { a: integer, inner: In }
+
+fn two_aliases(k: integer) -> integer {
+  fwd = fn(q: integer) -> integer { q + k };
+  pick = fwd;
+  g = fn(q: integer) -> integer { pick(q) * 2 };
+  both = fwd;
+  g2 = fn(q: integer) -> integer { both(q) * 3 };
+  assert_eq(g2(1), 18, "the second alias");
+  g(1)
+}
+
+fn three_aliases(k: integer) -> integer {
+  fwd = fn(q: integer) -> integer { q + k };
+  a = fwd;
+  g = fn(q: integer) -> integer { a(q) * 2 };
+  b = fwd;
+  g2 = fn(q: integer) -> integer { b(q) * 3 };
+  c = fwd;
+  g3 = fn(q: integer) -> integer { c(q) * 4 };
+  assert_eq(g2(1), 18, "the second of three");
+  assert_eq(g3(1), 24, "the third of three");
+  g(1)
+}
+
+fn alias_of_alias(k: integer) -> integer {
+  fwd = fn(q: integer) -> integer { q + k };
+  a = fwd;
+  b = a;
+  g = fn(q: integer) -> integer { a(q) * 2 };
+  g2 = fn(q: integer) -> integer { b(q) * 3 };
+  assert_eq(g2(1), 18, "the alias of the alias");
+  g(1)
+}
+
+fn root_and_alias(k: integer) -> integer {
+  fwd = fn(q: integer) -> integer { q + k };
+  g = fn(q: integer) -> integer { fwd(q) * 2 };
+  pick = fwd;
+  g2 = fn(q: integer) -> integer { pick(q) * 3 };
+  assert_eq(g2(1), 18, "the alias beside the root");
+  g(1)
+}
+
+fn two_views(n: integer) -> integer {
+  s = S { a: n, inner: In { v: 7 } };
+  p = s.inner;
+  g = fn(q: integer) -> integer { p.v + q };
+  b = s.inner;
+  g2 = fn(q: integer) -> integer { b.v + q * 2 };
+  assert_eq(g2(1), 9, "the second view");
+  g(1)
+}
+
+fn make(k: integer) -> fn(integer) -> integer {
+  fwd = fn(q: integer) -> integer { q + k };
+  pick = fwd;
+  g = fn(q: integer) -> integer { pick(q) * 2 };
+  both = fwd;
+  g2 = fn(q: integer) -> integer { both(q) * 3 };
+  assert_eq(g2(1), (1 + k) * 3, "the alias record left behind");
+  g
+}
+
+fn view(n: integer) -> fn(integer) -> integer {
+  s = S { a: n, inner: In { v: n * 10 } };
+  p = s.inner;
+  g = fn(q: integer) -> integer { p.v + q };
+  b = s.inner;
+  g2 = fn(q: integer) -> integer { b.v + q * 2 };
+  assert_eq(g2(1), n * 10 + 2, "the view record left behind");
+  g
+}
+
+fn root_reassigned(k: integer, j: integer) -> integer {
+  fwd = fn(q: integer) -> integer { q + k };
+  pick = fwd;
+  g = fn(q: integer) -> integer { pick(q) * 2 };
+  fwd = fn(q: integer) -> integer { q + j };
+  both = fwd;
+  g2 = fn(q: integer) -> integer { both(q) * 3 };
+  assert_eq(g2(1), 123, "the alias of the new root");
+  g(1)
+}
+
+fn view_root_reassigned(n: integer) -> integer {
+  s = S { a: n, inner: In { v: 7 } };
+  p = s.inner;
+  g = fn(q: integer) -> integer { p.v + q };
+  s = S { a: n + 1, inner: In { v: 20 } };
+  b = s.inner;
+  g2 = fn(q: integer) -> integer { b.v + q * 2 };
+  assert_eq(g2(1), 22, "the view of the new root");
+  g(1)
+}
+
+fn main() {
+  assert_eq(two_aliases(5), 12, "two fn aliases");
+  assert_eq(three_aliases(5), 12, "three fn aliases");
+  assert_eq(alias_of_alias(5), 12, "an alias of an alias");
+  assert_eq(root_and_alias(5), 12, "the root beside an alias");
+  assert_eq(two_views(5), 8, "two views");
+  t = 0;
+  for i in 0..20 { m = make(i); t += m(1); }
+  assert_eq(t, 420, "20 returned alias records");
+  u = 0;
+  for i in 0..20 { m = view(i); u += m(1); }
+  assert_eq(u, 1920, "20 returned view records");
+  assert_eq(root_reassigned(5, 40), 12, "the root reassigned between the builds");
+  assert_eq(view_root_reassigned(5), 8, "the view's root reassigned between the builds");
+}

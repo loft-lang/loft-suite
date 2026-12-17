@@ -1,0 +1,67 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @STORE_LIMIT: 200
+//
+// A KEYED FIELD ANSWERED FROM MATCH ARMS IS COPIED FOR THE FRAME (`@FR-F-Ret`: a returned value
+// outlives the frame that made it).  A local record's keyed field owns no store of its own, so the
+// return copies it out before the record is released.  Made inside a `match` arm, that copy is
+// still the function's answer: the arm's block hands it up to the frame, and nothing releases it
+// before the return reads it.  The same holds for a `??` arm, and for an arm that answers a
+// parameter beside one that answers the field.
+//
+// Values by hand (300 calls each):
+//   match, both arms the field (2 entries)       : 600
+//   match, one arm the field, one a fresh literal : 2 at n == 0, 1 otherwise -> 2 + 299 = 301
+//   ?? over a null parameter, default the field    : 2 per call, grown by one -> 900
+//   ?? over a present parameter (1 entry)          : 1 per call, grown by one -> 600; the argument keeps 1
+//   match inside an if                             : 600
+//
+// @catches: LOFT_NO_KEYED_TAIL_HOME — the copy stays the match block's, released at its exit before the return reads it.
+// @falsified-at: c8527ba0e5 — interpret exit 1 -> 0, native exit 1 -> 0
+// CHANNEL: the exit status: the interpreter refuses to walk the released hash, native crashes.
+// ARMED: LOFT_STORE_LIMIT=200 (the cell's own); the suite's LOFT_LEAK_CHECK=1 for the leak side.
+// WITNESS: each assert names its section and prints the count it got.
+// HOLDS: the copy a match or ?? arm makes is the frame's until the return reads it.
+
+struct K { k: integer, v: integer }
+struct H { m: hash<K[k]> }
+
+fn both(n: integer) -> hash<K[k]> {
+  loc = H { m: [K { k: 1, v: 1 }, K { k: 2, v: 2 }] };
+  match n { 0 => loc.m, _ => loc.m }
+}
+
+fn one(n: integer) -> hash<K[k]> {
+  loc = H { m: [K { k: 1, v: 1 }, K { k: 2, v: 2 }] };
+  match n { 0 => loc.m, _ => [K { k: 9, v: 9 }] }
+}
+
+fn either(x: hash<K[k]>?) -> hash<K[k]> {
+  loc = H { m: [K { k: 1, v: 1 }, K { k: 2, v: 2 }] };
+  x ?? loc.m
+}
+
+fn nested(n: integer, c: boolean) -> hash<K[k]> {
+  loc = H { m: [K { k: 1, v: 1 }, K { k: 2, v: 2 }] };
+  if c { match n { 0 => loc.m, _ => loc.m } } else { [K { k: 9, v: 9 }] }
+}
+
+fn main() {
+  s = 0;
+  for i in 0..300 { s += len(both(i)); }
+  assert_eq(s, 600, "match, both arms the field");
+  s = 0;
+  for i in 0..300 { s += len(one(i)); }
+  assert_eq(s, 301, "match, one arm the field");
+  s = 0;
+  for i in 0..300 { t = either(null); t += [K { k: 100 + i, v: i }]; s += len(t); }
+  assert_eq(s, 900, "?? over null, the field");
+  arg: hash<K[k]> = [K { k: 5, v: 5 }];
+  s = 0;
+  for i in 0..300 { t = either(arg); t += [K { k: 100 + i, v: i }]; s += len(t); }
+  assert_eq(s, 600, "?? over the argument");
+  assert_eq(len(arg), 1, "the argument after the calls");
+  s = 0;
+  for i in 0..300 { s += len(nested(i, true)); }
+  assert_eq(s, 600, "match inside an if");
+}

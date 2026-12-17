@@ -1,0 +1,122 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @catches: LOFT_NO_ORACLE_BORROW_LIFT — with the lift asking the dep proxy alone the link argument stays unnamed, the bracket's set reads incomplete, and every link route leaks the record the callee made once per call: the census grows by 81 over 90 calls.
+//
+// `@FR-O-Proxy` — an empty dep list is a proxy for "owned" and is unsound alone.  `own_of`
+// answers what a recursive walk answers: the oracle reads a borrow it cannot name
+// (`Join(base=?)`), while the return deps name only the callee's buffer.  The caller frees what
+// the callee made only when the bracket names every argument, and an argument it cannot name —
+// a stored reference read, `own_of(g.b, …)` — is bound to a temp first.  That bind must be asked
+// as the free is asked, proxy OR oracle (loft#2918, main: the bind asked the proxy alone, the link
+// stayed unnamed, and one record leaked per call on both backends).
+//
+// Axes this file MOVES:  the route to the link (a field, bound to a local, a method receiver, a
+//                        vector element, two links); the controls (a `??` argument and a call
+//                        answering a view, which the bracket already names; a variable; a value
+//                        field; a callee whose deps name the borrow).
+// Axes it HOLDS FIXED:   the callee is one recursive join over a `Node`; every route runs in a
+//                        loop of 10, 9 and 90 calls.
+//
+// Hand-computed over 10 calls, i = 0..9: `shape(i)` is a span over an `if` whose true arm borrows
+// leaf `i % 5` and whose false arm is owned, so the walk answers `Join { base: i % 5 + 1 }` and
+// `named` reads `i % 5 + 1`: 2 * (1 + 2 + 3 + 4 + 5) = 30.  The visible-borrow control reads
+// `k = 1` on every call: 10.
+//
+// @falsified-at: d05cf7da12 — interpret exit 1 -> 0, interpret 5 assertion failures -> 0, native exit 1 -> 0, native 10 assertion failures -> 0
+// @falsified-by: tests/falsified/2918-a-link-argument-at-a-borrow-only-the-oracle-sees-is-named-before-the-call.patch — interpret exit 1 -> 0, interpret 5 assertion failures -> 0, native exit 1 -> 0, native 10 assertion failures -> 0
+//   CHANNEL: the census assertions; WITNESS: the five link routes, each one record more per
+//   call (81 over 90 calls) on both backends.
+//   HOLDS: the five controls answer the same on both trees.
+
+enum Own { Owned, Unknown, Borrowed { base: integer }, Join { base: integer } }
+enum Node { NLeaf { b: integer }, NOwned, NIf { t: vector<Node>, f: vector<Node> }, NBlock { ops: vector<Node> }, NSpan { inner: Node } }
+struct B { k: integer, tag: text }
+struct G { b: reference<B>, n: integer }
+struct R { r: reference<B> }
+struct C2 { c: reference<G> }
+struct GV { b: B, n: integer }
+
+fn mkb() -> B { B { k: 1, tag: "linked" } }
+fn intact(b: B) -> boolean { b.k == 1 && b.tag == "linked" }
+fn census() -> integer {
+  m = store_memory();
+  i = m.find("records ");
+  if !i { return -1 }
+  rest = m[i! + 8..];
+  j = rest.find(" ");
+  if !j { return -1 }
+  rest[..j!] as integer ?? -1
+}
+
+fn is_borrowed(o: Own) -> boolean { match o { Borrowed { base: _ } => true, _ => false } }
+fn base_of(o: Own) -> integer? { match o { Borrowed { base } => base, Join { base } => base, _ => null } }
+fn join(a: Own, c: Own) -> Own {
+  if (a == Owned || a == Unknown) && (c == Owned || c == Unknown) { return Owned; }
+  if is_borrowed(a) && is_borrowed(c) { if a == c { return a; } return Borrowed { base: 99 }; }
+  Join { base: base_of(a) ?? base_of(c) ?? 99 }
+}
+// Recursive: a join of two recursive answers, a block's last answer, a tail call.
+fn classify(bb: B, n: Node) -> Own {
+  match n {
+    NLeaf { b } => Borrowed { base: b + bb.k },
+    NIf { t, f } => join(classify(bb, (t[0] ?? NOwned)), classify(bb, (f[0] ?? NOwned))),
+    NBlock { ops } => {
+      if len(ops) == 0 { return Owned; }
+      r = classify(bb, (ops[len(ops) - 1] ?? NOwned));
+      r
+    }
+    NSpan { inner } => classify(bb, inner),
+    _ => Owned,
+  }
+}
+// The oracle reads `Join(base=?)` here; the return deps name only the buffer.
+fn own_of(bb: B, n: Node) -> Own { classify(bb, n) }
+fn own_m(self: B, n: Node) -> Own { classify(self, n) }
+// A control whose return deps name `bb`: the borrow is visible to the dep proxy too.
+fn pick(bb: B, o: Own, i: integer) -> B { if i % 2 == 0 { bb } else { B { k: 1, tag: "linked" } } }
+fn named(o: Own) -> integer { match o { Join { base } => base, Borrowed { base } => base, Owned => 1, Unknown => 0 } }
+fn shape(i: integer) -> Node { NSpan { inner: NIf { t: [NLeaf { b: i % 5 }], f: [NOwned] } } }
+
+fn via_field(g: G, n: integer) -> integer { t = 0; for i in 0..n { t += named(own_of(g.b, shape(i))); } t }
+fn via_bound(g: G, n: integer) -> integer { t = 0; for i in 0..n { o = own_of(g.b, shape(i)); t += named(o); } t }
+fn via_element(rs: vector<R>, n: integer) -> integer { t = 0; for i in 0..n { t += named(own_of(rs[0]!.r, shape(i))); } t }
+fn via_two_links(c: C2, n: integer) -> integer { t = 0; for i in 0..n { t += named(own_of(c.c.b, shape(i))); } t }
+fn via_method(g: G, n: integer) -> integer { t = 0; for i in 0..n { t += named(g.b.own_m(shape(i))); } t }
+fn via_coalesce(bs: vector<B?>, n: integer) -> integer { t = 0; for i in 0..n { t += named(own_of(bs[0] ?? mkb(), shape(i))); } t }
+fn first_b(bs: vector<B>) -> B { bs[0]! }
+fn via_call_view(bs: vector<B>, n: integer) -> integer { t = 0; for i in 0..n { t += named(own_of(first_b(bs), shape(i))); } t }
+fn via_var(g: G, n: integer) -> integer { b = g.b; t = 0; for i in 0..n { t += named(own_of(b, shape(i))); } t }
+fn via_value_field(g: GV, n: integer) -> integer { t = 0; for i in 0..n { t += named(own_of(g.b, shape(i))); } t }
+fn via_visible_borrow(g: G, n: integer) -> integer { t = 0; for i in 0..n { t += pick(g.b, Owned, i).k; } t }
+
+// Each route: its value over 10 calls, then the census across 9 and 90 calls.
+fn steady(f: fn(integer) -> integer, want: integer, what: text) {
+  assert_eq(f(10), want, what);
+  c1 = census();
+  f(9);
+  c2 = census();
+  f(90);
+  c3 = census();
+  assert(c3 - c2 == c2 - c1, "{what} census {c1} {c2} {c3}");
+}
+
+#test
+fn a_link_field() { g = G { b: mkb(), n: 0 }; steady(fn(n: integer) -> integer { via_field(g, n) }, 30, "field"); assert(intact(g.b), "b intact"); }
+#test
+fn a_link_field_bound() { g = G { b: mkb(), n: 0 }; steady(fn(n: integer) -> integer { via_bound(g, n) }, 30, "bound"); assert(intact(g.b), "b intact"); }
+#test
+fn a_link_method_receiver() { g = G { b: mkb(), n: 0 }; steady(fn(n: integer) -> integer { via_method(g, n) }, 30, "method"); assert(intact(g.b), "b intact"); }
+#test
+fn a_link_in_a_vector_element() { rs = [R { r: mkb() }]; steady(fn(n: integer) -> integer { via_element(rs, n) }, 30, "element"); assert(intact(rs[0]!.r), "b intact"); }
+#test
+fn two_links() { g = G { b: mkb(), n: 0 }; c = C2 { c: g }; steady(fn(n: integer) -> integer { via_two_links(c, n) }, 30, "two links"); assert(intact(g.b), "b intact"); }
+#test
+fn control_a_call_answering_a_view() { bs = [mkb()]; steady(fn(n: integer) -> integer { via_call_view(bs, n) }, 30, "call view"); assert(intact(bs[0]!), "b intact"); }
+#test
+fn control_a_coalesce_argument() { bs: vector<B?> = [mkb()]; steady(fn(n: integer) -> integer { via_coalesce(bs, n) }, 30, "coalesce"); }
+#test
+fn control_a_variable() { g = G { b: mkb(), n: 0 }; steady(fn(n: integer) -> integer { via_var(g, n) }, 30, "var"); assert(intact(g.b), "b intact"); }
+#test
+fn control_a_borrow_the_deps_name() { g = G { b: mkb(), n: 0 }; steady(fn(n: integer) -> integer { via_visible_borrow(g, n) }, 10, "visible borrow"); assert(intact(g.b), "b intact"); }
+#test
+fn control_a_value_field() { gv = GV { b: mkb(), n: 0 }; steady(fn(n: integer) -> integer { via_value_field(gv, n) }, 30, "value field"); assert(intact(gv.b), "b intact"); }

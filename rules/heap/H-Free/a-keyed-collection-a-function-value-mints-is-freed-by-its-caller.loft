@@ -1,0 +1,114 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @STORE_LIMIT: 200
+//
+// A KEYED COLLECTION A FUNCTION VALUE MINTS IS FREED BY ITS CALLER (`@FR-H-Free`: every exit
+// releases what the frame owns).  Called through a `fn(…)` parameter, no definition behind the
+// value is known, so its answer is either one it minted or one of its arguments' stores: a
+// keyed lambda copies a capture it answers.  The caller lifts the answer and frees it unless it
+// is an argument's store, so a minted answer is released each call and an argument is left
+// whole.
+//
+// Values by hand (300 calls each, every answer grown by one entry):
+//   bound, mints two entries       : 3 per call, 900
+//   bound, answers the arg's field : 2 per call, 600; the bag keeps its one entry
+//   inline len, mints / the field  : 600 / 300
+//   a temporary argument           : 900 / 600
+//   one of two arguments or a mint : 2, 4, 3 in turn, 900; the arguments keep 1 and 3 entries
+//   sorted in place of hash        : 900 / 600; the bag keeps its one entry
+//   a capture or the argument      : the argument (1) 600, the capture (2) 900; both kept
+//   the capture as a ?? subject, a mint beside it, in match arms : 3 per call, 900 each;
+//     each capture keeps its two entries
+//   Under a ceiling of 200 stores a minted answer nobody frees exhausts the table.
+//
+// @catches: LOFT_NO_VALUE_CALL_WITNESS — without the witnesses nothing frees a minted answer, so the store table grows by one per call and crosses the cell's ceiling.
+// @catches: LOFT_NO_KEYED_CAPTURE_COPY — the lambda answers its capture uncopied, so the caller's free and the closure's release free it twice (`maybe`).
+// @falsified-at: c8527ba0e5 — interpret exit 101 -> 0, interpret panicked -> clean, native leaked kt=104 hash<K[k]>×1000, kt=106 ordered<K[k]>×300 -> clean
+// CHANNEL: the store ceiling (`@STORE_LIMIT`) on the interpreter, the exit leak report on native, and the VALUES (hand-computed).
+// ARMED: LOFT_STORE_LIMIT=200 (the cell's own); the suite's LOFT_LEAK_CHECK=1 and LOFT_NATIVE_LEAK_CHECK=1.
+// WITNESS: each assert names its section and prints the count it got.
+// HOLDS: a minted answer is released each call and an argument's or capture's store is left whole.
+
+struct K { k: integer, v: integer }
+struct Bag { m: hash<K[k]>, n: integer }
+struct SBag { m: sorted<K[k]>, n: integer }
+
+fn mk() -> hash<K[k]> { [K { k: 1, v: 1 }, K { k: 2, v: 2 }] }
+fn mks() -> sorted<K[k]> { [K { k: 1, v: 1 }, K { k: 2, v: 2 }] }
+fn mkbag() -> Bag { Bag { m: [K { k: 9, v: 9 }], n: 0 } }
+
+fn bound(f: fn(Bag) -> hash<K[k]>, bag: Bag) -> integer {
+  s = 0;
+  for i in 0..300 { t = f(bag); t += [K { k: 100 + i, v: i }]; s += len(t); }
+  s
+}
+
+fn inline(f: fn(Bag) -> hash<K[k]>, bag: Bag) -> integer {
+  s = 0;
+  for _ in 0..300 { s += len(f(bag)); }
+  s
+}
+
+fn temporary(f: fn(Bag) -> hash<K[k]>) -> integer {
+  s = 0;
+  for i in 0..300 { t = f(mkbag()); t += [K { k: 100 + i, v: i }]; s += len(t); }
+  s
+}
+
+fn choose(f: fn(hash<K[k]>, hash<K[k]>, integer) -> hash<K[k]>, a: hash<K[k]>, b: hash<K[k]>) -> integer {
+  s = 0;
+  for i in 0..300 { t = f(a, b, i % 3); t += [K { k: 100 + i, v: i }]; s += len(t); }
+  s
+}
+
+fn sorted_bound(f: fn(SBag) -> sorted<K[k]>, bag: SBag) -> integer {
+  s = 0;
+  for i in 0..300 { t = f(bag); t += [K { k: 100 + i, v: i }]; s += len(t); }
+  s
+}
+
+fn maybe(f: fn(hash<K[k]>?) -> hash<K[k]>, h: hash<K[k]>?) -> integer {
+  s = 0;
+  for i in 0..300 { t = f(h); t += [K { k: 100 + i, v: i }]; s += len(t); }
+  s
+}
+
+fn counted(f: fn(integer) -> hash<K[k]>) -> integer {
+  s = 0;
+  for i in 0..300 { t = f(i); t += [K { k: 100 + i, v: i }]; s += len(t); }
+  s
+}
+
+fn main() {
+  bag = Bag { m: [K { k: 3, v: 71 }], n: 0 };
+  assert_eq(bound(fn(q: Bag) -> hash<K[k]> { mk() }, bag), 900, "bound, mints");
+  assert_eq(bound(fn(q: Bag) -> hash<K[k]> { q.m }, bag), 600, "bound, the argument's field");
+  assert_eq(len(bag.m), 1, "the bag after the bound calls");
+  assert_eq(inline(fn(q: Bag) -> hash<K[k]> { mk() }, bag), 600, "inline, mints");
+  assert_eq(inline(fn(q: Bag) -> hash<K[k]> { q.m }, bag), 300, "inline, the argument's field");
+  assert_eq(temporary(fn(q: Bag) -> hash<K[k]> { mk() }), 900, "a temporary argument, mints");
+  assert_eq(temporary(fn(q: Bag) -> hash<K[k]> { q.m }), 600, "a temporary argument's field");
+  a: hash<K[k]> = [K { k: 1, v: 1 }];
+  b: hash<K[k]> = [K { k: 1, v: 1 }, K { k: 2, v: 2 }, K { k: 3, v: 3 }];
+  assert_eq(choose(fn(x: hash<K[k]>, y: hash<K[k]>, w: integer) -> hash<K[k]> { if w == 0 { x } else if w == 1 { y } else { mk() } }, a, b), 900, "one of two arguments or a mint");
+  assert_eq(len(a), 1, "the first argument after the choices");
+  assert_eq(len(b), 3, "the second argument after the choices");
+  sbag = SBag { m: [K { k: 3, v: 71 }], n: 0 };
+  assert_eq(sorted_bound(fn(q: SBag) -> sorted<K[k]> { mks() }, sbag), 900, "sorted, mints");
+  assert_eq(sorted_bound(fn(q: SBag) -> sorted<K[k]> { q.m }, sbag), 600, "sorted, the argument's field");
+  assert_eq(len(sbag.m), 1, "the sorted bag after the calls");
+  cap: hash<K[k]> = [K { k: 1, v: 1 }, K { k: 2, v: 2 }];
+  hs: hash<K[k]>? = [K { k: 5, v: 5 }];
+  hn: hash<K[k]>? = null;
+  g = fn(q: hash<K[k]>?) -> hash<K[k]> { q ?? cap };
+  assert_eq(maybe(g, hs), 600, "the argument");
+  assert_eq(maybe(g, hn), 900, "the capture");
+  assert_eq(len(cap), 2, "the capture after the calls");
+  assert_eq(len(hs ?? []), 1, "the argument after the calls");
+  held: hash<K[k]>? = [K { k: 1, v: 1 }, K { k: 2, v: 2 }];
+  assert_eq(counted(fn(n: integer) -> hash<K[k]> { held ?? [] }), 900, "the capture as the ?? subject");
+  assert_eq(counted(fn(n: integer) -> hash<K[k]> { held ?? mk() }), 900, "the capture as the ?? subject, a mint beside it");
+  assert_eq(counted(fn(n: integer) -> hash<K[k]> { match n { 0 => cap, _ => cap } }), 900, "the capture in match arms");
+  assert_eq(len(held ?? []), 2, "the ?? capture after the calls");
+  assert_eq(len(cap), 2, "the match capture after the calls");
+}

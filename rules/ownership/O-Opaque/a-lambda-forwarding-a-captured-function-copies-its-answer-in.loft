@@ -1,0 +1,56 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @STORE_LIMIT: 200
+//
+// A LAMBDA FORWARDING A CAPTURED FUNCTION COPIES ITS ANSWER IN (`@FR-O-Opaque`'s vector
+// exception).  `fwd = fn(q) { inner(q) }` calls the function it captured with a buffer of its own:
+// that call answers there, never in `fwd`'s buffer, so `fwd` copies the answer into the buffer
+// its own caller handed it and releases the inner one.  The caller then owns what it gets and
+// releases it in the iteration that made it; the argument is never released.  Each loop runs 300
+// calls under a ceiling of 200 stores.
+//
+// Values by hand:
+//   a minting inner (`[i, i + 1]`), `x[1]` summed over i in 0..300 : sum of i + 1 -> 45150
+//   an inner answering its argument (`q ?? [7]`) over `[41, 42]`, bound  : 2 per call -> 600
+//   the same over null, inline, through a parameter                     : 1 per call -> 300
+//   a forwarder of a forwarder over `[41, 42]`                          : 2 per call -> 600
+//   the argument after the calls: `[41, 42]`
+//
+// @catches: LOFT_NO_VECTOR_VALUE_BODY — the inner call's buffer is answered as the forwarder's, outside the buffer its caller handed.
+// @falsified-at: c8527ba0e5 — interpret exit 101 -> 0, interpret panicked -> clean; native INERT (it has no store ceiling)
+// CHANNEL: the store records (`own_sweep.py --cell`: with the cure off the inline answer is never released; the buffer a bound forwarder leaves unused is not a store they follow), the store ceiling on the interpreter, and the VALUES (hand-computed) on both backends.
+// ARMED: LOFT_STORE_LIMIT=200 (the cell's own); the suite's LOFT_LEAK_CHECK=1 and LOFT_NATIVE_LEAK_CHECK=1.
+// WITNESS: each assert names its section and prints the count it got.
+// HOLDS: each forwarded answer is released in its own iteration, and the argument is left whole.
+
+// Through a parameter, so the call knows no one target.
+fn inline(f: fn(vector<integer>?) -> vector<integer>, v: vector<integer>?) -> integer {
+  n = 0;
+  for _ in 0..300 { n += len(f(v)); }
+  n
+}
+
+fn main() {
+  mint = fn(i: integer) -> vector<integer> { [i, i + 1] };
+  fwd_mint = fn(i: integer) -> vector<integer> { mint(i) };
+  s = 0;
+  x: vector<integer> = [];
+  for i in 0..300 { x = fwd_mint(i); s += x[1]; }
+  assert_eq(s, 45150, "a minting inner");
+  assert_eq(x[0], 299, "the last answer's first entry");
+
+  some: vector<integer>? = [41, 42];
+  none: vector<integer>? = null;
+  inner = fn(q: vector<integer>?) -> vector<integer> { q ?? [7] };
+  fwd = fn(q: vector<integer>?) -> vector<integer> { inner(q) };
+  b = 0;
+  for _ in 0..300 { r = fwd(some); b += len(r); }
+  assert_eq(b, 600, "an inner answering its argument, bound");
+  assert_eq(inline(fwd, none), 300, "over null, inline");
+  fwd2 = fn(q: vector<integer>?) -> vector<integer> { fwd(q) };
+  c = 0;
+  for _ in 0..300 { r = fwd2(some); c += len(r); }
+  assert_eq(c, 600, "a forwarder of a forwarder");
+  assert_eq(len(some ?? []), 2, "the argument after the calls");
+  assert_eq((some ?? [])[0], 41, "the argument's first entry");
+}
