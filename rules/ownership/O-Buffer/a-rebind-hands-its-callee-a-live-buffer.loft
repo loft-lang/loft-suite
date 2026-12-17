@@ -1,0 +1,86 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A REBIND HANDS ITS CALLEE A LIVE BUFFER (`@FR-O-Buffer`, loft#2919).  A rebind `t = f(…)`
+// takes the value the buffer holds aside, to release it after the call; the buffer it then hands
+// the callee is a fresh store, never the null sentinel.  A callee whose answer is a local it
+// builds in place fills the buffer it is handed and makes no store of its own, so with a
+// sentinel the local ended empty and the hooks of its new elements never ran.
+//
+// Cells, every trace worked out by hand: a rebind over a literal's value (c_once), over a
+// non-empty one (c_full), over a call's value (c_twice), in a loop, where the second pass rebinds
+// from the buffer the first one filled (c_loop), and with the callee answering its literal as
+// its tail (c_tail), the shape that makes its own store.  The drop hook writes a trace FILE, so
+// a hook that never ran is a missing entry.
+//
+// @falsified-at: d460a94fd9 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native
+//   exit 1 -> 0, native 1 assertion failures -> 0
+//   CHANNEL: the assertions and the leak gate.
+//   WITNESS: `once: x0, want x2,d10,d11` — the local ends empty, no hook runs for its elements.
+//   HOLDS: every rebind's local holds the callee's answer, and each element's hook runs once.
+
+fn trace_path() -> text { return "loft_2919_rebind_trace.tmp"; }
+
+fn note(s: text) {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  if cur != "" { cur += ","; }
+  cur += s;
+  bytes: vector<u8> = [];
+  for c in cur { bytes += [c as u8 ?? 0]; }
+  if !write_bytes(trace_path(), bytes) { println("trace write failed"); }
+}
+
+fn drain() -> text {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  empty: vector<u8> = [];
+  if !write_bytes(trace_path(), empty) { println("trace clear failed"); }
+  return cur;
+}
+
+fn ok(nm: text, got: text, want: text) { assert(got == want, "{nm}: {got}, want {want}"); }
+
+struct H { n: integer }
+operator drop(self: H) { note("d{self.n}"); }
+fn built(b: integer) -> vector<H> { v = [H { n: b }, H { n: b + 1 }]; v }
+fn tail(b: integer) -> vector<H> { [H { n: b }, H { n: b + 1 }] }
+
+fn c_once() {
+  t: vector<H> = [];
+  t = built(10);
+  note("x{len(t)}");
+}
+fn c_full() {
+  t: vector<H> = [H { n: 1 }];
+  t = built(20);
+  note("x{len(t)}");
+}
+fn c_twice() {
+  t = built(30);
+  t = built(40);
+  note("x{len(t)}");
+}
+fn c_loop() {
+  t: vector<H> = [];
+  for i in 5..7 {
+    t = built(10 * i);
+    note("p{len(t)}");
+  }
+  note("x{len(t)}");
+}
+fn c_tail() {
+  t = tail(80);
+  t = tail(90);
+  note("x{len(t)}");
+}
+
+fn main() {
+  _ = drain();
+  c_once(); ok("once", drain(), "x2,d10,d11");
+  c_full(); ok("full", drain(), "d1,x2,d20,d21");
+  c_twice(); ok("twice", drain(), "d30,d31,x2,d40,d41");
+  c_loop(); ok("loop", drain(), "p2,d50,d51,p2,x2,d60,d61");
+  c_tail(); ok("tail", drain(), "d80,d81,x2,d90,d91");
+  println("ok");
+}
