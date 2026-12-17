@@ -1,0 +1,174 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A STEP UNWRAPPED WITH `!` NAMES THE PLACE ITS PLAIN SPELLING DOES (`@FR-B-View`'s materialise
+// clause, `@FR-B-Disturb`, `@FR-B-Copy`; loft#2932).  `d[i]!` is `d[i]` on every path that gets
+// past the check, so `c = d[i]!.code[0] ?? x` binds a view of the same element `c = d[i].code[0]
+// ?? x` does, and a write spelled `d[i]!.code[0] = y` writes the same place `d[i].code[0] = y`
+// does.  When the field the view reads is disturbed while the view is still used — its element
+// overwritten, the field given a new value, grown, removed from, or written by a callee — `c`
+// holds the value it was bound to, whichever step of the path carries the `!`.
+//
+// The axes, one per test: the step that carries the `!` (a vector element at a computed and at
+// a constant index, an element two records down, a keyed lookup, a nullable field) and the side
+// it is on (the view's bind, the write); the disturbance (element overwrite, whole field, growth,
+// removal, a callee's write); the element kind (a struct-enum with a scalar payload, one with a
+// vector payload, a struct); the view's spelling (`??`, `!`, a plain index).  Controls: the same
+// programs with no `!` on the path, and a field of the record itself.  A live-record census holds
+// the copy to no leak.
+//
+// Expected, by hand: every view answers the element as bound — `int 42`, `block 2 42`, `p 42 a`;
+// the length is the field's after the disturbance: 1 after an overwrite, a new value or a callee's
+// write, 2 after a growth, 0 after a removal.
+//
+// @falsified-at: eb6c43efab — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 2 assertion failures -> 0
+//   CHANNEL: an assertion, on both backends.
+//   WITNESS: on main eb6c43efab, both backends, `elem` read "1 int 5", `grown` read
+//   "2 null", `removed` read "0 block 0 -1", `keyed` read "1 int 5".
+//   HOLDS: `plain_path` and `own_field` on both trees.
+
+enum Nd { NdNull, NdInt { n: integer }, NdBlock { ops: vector<integer> } }
+struct P { x: integer, t: text }
+struct Def { name: text, code: vector<Nd> = [], ps: vector<P> = [] }
+struct Data { defs: vector<Def> = [] }
+struct Bag { data: Data }
+struct Wr { o: Def? }
+
+fn show(n: Nd) -> text {
+  match n { NdInt { n } => "int {n}", NdBlock { ops } => "block {len(ops)} {ops[0] ?? -1}", _ => "null" }
+}
+fn mk(nm: text, n: integer) -> Def { Def { name: nm, code: [NdInt { n: n }], ps: [P { x: n, t: "a" }] } }
+fn mkb(nm: text, n: integer) -> Def { Def { name: nm, code: [NdBlock { ops: [n, 7] }] } }
+fn two() -> vector<Def> { [mk("x", 1), mk("y", 42)] }
+fn put(x: Def) { x.code[0] = NdInt { n: 5 }; }
+
+fn elem(d: vector<Def>, i: integer) -> text {
+  c = d[i]!.code[0] ?? Nd.NdNull;
+  d[i].code[0] = NdInt { n: 5 };
+  "{len(d[i]!.code)} {show(c)}"
+}
+
+fn elem_const(d: vector<Def>) -> text {
+  c = d[1]!.code[0] ?? Nd.NdNull;
+  d[1].code[0] = NdInt { n: 5 };
+  "{len(d[1]!.code)} {show(c)}"
+}
+
+fn replaced(d: vector<Def>, i: integer) -> text {
+  c = d[i]!.code[0] ?? Nd.NdNull;
+  d[i].code = [NdInt { n: 5 }];
+  "{len(d[i]!.code)} {show(c)}"
+}
+
+fn grown(d: vector<Def>, i: integer) -> text {
+  c = d[i]!.code[0] ?? Nd.NdNull;
+  d[i].code += [NdInt { n: 5 }];
+  "{len(d[i]!.code)} {show(c)}"
+}
+
+fn removed(d: vector<Def>, i: integer) -> text {
+  c = d[i]!.code[0] ?? Nd.NdNull;
+  d[i].code.remove(0);
+  "{len(d[i]!.code)} {show(c)}"
+}
+
+fn by_callee(d: vector<Def>, i: integer) -> text {
+  c = d[i]!.code[0] ?? Nd.NdNull;
+  put(d[i]!);
+  "{len(d[i]!.code)} {show(c)}"
+}
+
+fn struct_bang(d: vector<Def>, i: integer) -> text {
+  c = d[i]!.ps[0]!;
+  d[i].ps[0] = P { x: 5, t: "f" };
+  "{len(d[i]!.ps)} p {c.x} {c.t}"
+}
+
+fn plain_index(d: vector<Def>, i: integer) -> text {
+  c = d[i]!.code[0];
+  d[i].code[0] = NdInt { n: 5 };
+  "{len(d[i]!.code)} {show(c)}"
+}
+
+fn two_down(b: Bag, i: integer) -> text {
+  c = b.data.defs[i]!.code[0] ?? Nd.NdNull;
+  b.data.defs[i].code[0] = NdInt { n: 5 };
+  "{len(b.data.defs[i]!.code)} {show(c)}"
+}
+
+fn keyed(h: hash<Def[name]>) -> text {
+  c = h["y"]!.code[0] ?? Nd.NdNull;
+  h["y"].code[0] = NdInt { n: 5 };
+  "{len(h["y"]!.code)} {show(c)}"
+}
+
+fn nullable_field(w: Wr) -> text {
+  c = w.o!.code[0] ?? Nd.NdNull;
+  w.o!.code[0] = NdInt { n: 5 };
+  "{len(w.o!.code)} {show(c)}"
+}
+
+fn written_with_bang(d: vector<Def>, i: integer) -> text {
+  c = d[i].code[0] ?? Nd.NdNull;
+  d[i]!.code[0] = NdInt { n: 5 };
+  "{len(d[i]!.code)} {show(c)}"
+}
+
+fn plain_path(d: vector<Def>, i: integer) -> text {
+  c = d[i].code[0] ?? Nd.NdNull;
+  d[i].code[0] = NdInt { n: 5 };
+  "{len(d[i]!.code)} {show(c)}"
+}
+
+fn own_field(d: Def) -> text {
+  c = d.code[0] ?? Nd.NdNull;
+  d.code[0] = NdInt { n: 5 };
+  "{len(d.code)} {show(c)}"
+}
+
+fn census_records() -> integer {
+  cr_t = store_memory();
+  cr_i = cr_t.find("records ");
+  if !cr_i { return -1 }
+  cr_j = cr_i + 8;
+  cr_n = 0;
+  #ends "inherited"
+  while cr_j < len(cr_t) && cr_t[cr_j] >= '0' && cr_t[cr_j] <= '9' {
+    cr_n = cr_n * 10 + (cr_t[cr_j] as integer - '0' as integer);
+    cr_j += 1;
+  }
+  cr_n
+}
+
+fn census(n: integer) -> integer {
+  tot = 0;
+  for _s in 0..n {
+    if elem([mkb("x", 1), mkb("y", 42)], 1) == "1 block 2 42" { tot += 1 }
+    if grown(two(), 1) == "2 int 42" { tot += 1 }
+  }
+  assert(tot == 2 * n, "census total {tot}");
+  census_records()
+}
+
+#test
+fn test_a_step_unwrapped_with_bang_names_the_place_its_plain_spelling_does() {
+  assert(elem(two(), 1) == "1 int 42", "elem: {elem(two(), 1)}");
+  assert(elem([mkb("x", 1), mkb("y", 42)], 1) == "1 block 2 42", "elem block: {elem([mkb("x", 1), mkb("y", 42)], 1)}");
+  assert(elem_const(two()) == "1 int 42", "elem_const: {elem_const(two())}");
+  assert(replaced(two(), 1) == "1 int 42", "replaced: {replaced(two(), 1)}");
+  assert(grown(two(), 1) == "2 int 42", "grown: {grown(two(), 1)}");
+  assert(removed([mkb("x", 1), mkb("y", 42)], 1) == "0 block 2 42", "removed: {removed([mkb("x", 1), mkb("y", 42)], 1)}");
+  assert(by_callee(two(), 1) == "1 int 42", "by_callee: {by_callee(two(), 1)}");
+  assert(struct_bang(two(), 1) == "1 p 42 a", "struct_bang: {struct_bang(two(), 1)}");
+  assert(plain_index(two(), 1) == "1 int 42", "plain_index: {plain_index(two(), 1)}");
+  b = Bag { data: Data { defs: two() } };
+  assert(two_down(b, 1) == "1 int 42", "two_down");
+  h: hash<Def[name]> = [mk("x", 1), mk("y", 42)];
+  assert(keyed(h) == "1 int 42", "keyed");
+  assert(nullable_field(Wr { o: mk("y", 42) }) == "1 int 42", "nullable_field");
+  assert(written_with_bang(two(), 1) == "1 int 42", "written_with_bang: {written_with_bang(two(), 1)}");
+  assert(plain_path(two(), 1) == "1 int 42", "plain_path (control): {plain_path(two(), 1)}");
+  assert(own_field(mk("y", 42)) == "1 int 42", "own_field (control): {own_field(mk("y", 42))}");
+  assert(census_records() >= 0, "the census answers");
+  assert(census(1000) == census(10), "census grows: {census(10)} -> {census(1000)}");
+}
