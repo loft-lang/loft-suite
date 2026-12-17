@@ -1,0 +1,83 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-L-CapWrite` — CLOSURES THAT CANNOT BOTH BE BUILT MAY WRITE ONE SCALAR.
+//
+// A scalar a closure writes is a cell that closure holds, and two closures that can both exist
+// on one run are refused (@C74): the cell would have no single owner.  Closures that cannot
+// coexist — opposite arms of a branch, the arms of a `match`, or an arm that returns and the code
+// after it — leave the cell to one closure on each run, as `(L-CapOne)` says of two records.  So
+// each is admitted, and the closure built on a run writes the variable.  Two closures that can
+// coexist stay refused (`two-closures-reassigning-one-scalar-are-refused`).
+//
+// Every value is worked out by hand.
+//
+// @falsified-at: 5cd09522fa — interpret exit 3 -> 0, native exit 3 -> 0
+// @falsified-by: tests/falsified/closures-that-cannot-both-be-built-may-write-one-scalar.patch —
+//   interpret exit 3 -> 0, native exit 3 -> 0
+// CHANNEL: the exit code, identically on both backends — a refusal at compile time of closures
+//   that never coexist.
+// HOLDS: two closures that can coexist stay refused (the guard beside it); on the fixed tree
+//   leak and panic are clean.
+
+fn returns_early(p: boolean) -> fn() -> integer {
+  x = 10;
+  if p {
+    return fn() -> integer { x += 1; x };
+  }
+  fn() -> integer { x + 5 }
+}
+
+fn in_arms(p: boolean) -> fn() -> integer {
+  x = 10;
+  if p { fn() -> integer { x += 1; x } } else { fn() -> integer { x += 5; x } }
+}
+
+fn in_match(k: integer) -> fn() -> integer {
+  x = 10;
+  match k {
+    0 => fn() -> integer { x += 1; x },
+    1 => fn() -> integer { x += 10; x },
+    _ => fn() -> integer { x -= 3; x }
+  }
+}
+
+fn called_in_place(p: boolean) -> integer {
+  x = 10;
+  if p {
+    c = fn() { x += 1 };
+    c();
+    c();
+  } else {
+    d = fn() { x += 2 };
+    d();
+  }
+  x
+}
+
+fn main() {
+  f = returns_early(true);
+  g = returns_early(false);
+  a = f();
+  b = f();
+  assert(a == 11 && b == 12, "the counter returned from the arm: {a} {b}");
+  assert(g() == 15 && g() == 15, "the reader after the arm");
+
+  h = in_arms(true);
+  k = in_arms(false);
+  assert(h() == 11 && h() == 12 && k() == 15 && k() == 20, "opposite arms");
+
+  m0 = in_match(0);
+  m1 = in_match(1);
+  m2 = in_match(2);
+  assert(m0() == 11 && m0() == 12 && m1() == 20 && m2() == 7, "the arms of a match");
+
+  assert(called_in_place(true) == 12 && called_in_place(false) == 12, "called where it is built");
+
+  total = 0;
+  for i in 0..100 {
+    c = returns_early(i % 2 == 0);
+    total += c() + c();
+  }
+  assert(total == 2650, "built on every pass: {total}");
+}

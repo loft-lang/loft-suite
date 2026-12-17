@@ -1,0 +1,200 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A VIEW REBOUND ON A PATH NOT TAKEN KEEPS ITS VALUE (`@FR-B-View`'s materialise clause,
+// `@FR-B-Disturb`, `@FR-B-Copy`; loft#2931).  `c = h.code[0] ?? d` binds a view of `h`'s element;
+// a loop or an `if` arm that rebinds `c` from a call may not run, and on that path `c` is still
+// the view.  When the container is then disturbed — the field given a new value, the element
+// overwritten — and `c` read, `c` holds the value it was bound to: the path that runs a loop
+// body no times, and the arm not taken, are joined like any other path, and a literal that
+// reads its destination under another name is staged whichever bind of `c` reaches it.
+//
+// The axes, one per test: the construct that rebinds (`while`, `for`, `if`) run no times and run;
+// the element kind (a struct-enum with a scalar payload, one with a vector payload, a struct);
+// the disturbance (the whole field given a new value from a literal holding `c`, the element
+// overwritten and `c` read after); the container a parameter or a local; and the filed shape,
+// a field reached through a vector of records.  Controls: the rebinding loop or arm run (the
+// rebound value is fresh, and right before the fix) and no rebind at all.  A live-record census
+// holds the copy to no leak.
+//
+// Expected, by hand: every skipped path answers the element as bound, `int 42` / `p 42 a` /
+// `block 2 42`; a path run once answers `int 43`, twice `int 44` (`bump` adds one); the field
+// given `[5, c]` has length 2, the overwritten element leaves length 1.  The filed shape reads
+// `int 42 | block body 1 int 7`.
+//
+// @falsified-at: eb6c43efab — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 2 assertion failures -> 0
+//   WITNESS: on main eb6c43efab, both backends, `w_skip` read "2 int 5", the filed shape "int 5 | null".
+//   HOLDS: on both trees, the controls that run the rebinding loop or arm, and `none`.
+
+enum Nd { NdNull, NdInt { n: integer }, NdBlock { ops: vector<integer> } }
+struct H { code: vector<Nd> = [] }
+struct P { x: integer, t: text }
+struct HP { code: vector<P> = [] }
+
+fn bump(n: Nd) -> Nd {
+  match n {
+    NdInt { n } => NdInt { n: n + 1 },
+    NdBlock { ops } => NdBlock { ops: [for o in ops { o + 1 }] },
+    _ => n
+  }
+}
+fn show(n: Nd) -> text {
+  match n { NdInt { n } => "int {n}", NdBlock { ops } => "block {len(ops)} {ops[0] ?? -1}", _ => "null" }
+}
+fn bump_p(p: P) -> P { P { x: p.x + 1, t: p.t } }
+
+fn mk_int() -> H { H { code: [NdInt { n: 42 }] } }
+fn mk_block() -> H { H { code: [NdBlock { ops: [42, 8] }] } }
+
+fn w_skip(h: H, k: integer) -> text {
+  c = h.code[0] ?? Nd.NdNull;
+  while k > 0 {
+    c = bump(c);
+    k -= 1;
+  }
+  h.code = [NdInt { n: 5 }, c];
+  "{len(h.code)} {show(h.code[1]!)}"
+}
+
+fn for_skip(h: H, k: integer) -> text {
+  c = h.code[0] ?? Nd.NdNull;
+  for _j in 0..k {
+    c = bump(c);
+  }
+  h.code = [NdInt { n: 5 }, c];
+  "{len(h.code)} {show(h.code[1]!)}"
+}
+
+fn w_bang(h: H, k: integer) -> text {
+  c = h.code[0]!;
+  while k > 0 {
+    c = bump(c);
+    k -= 1;
+  }
+  h.code = [c];
+  "{len(h.code)} {show(h.code[0]!)}"
+}
+
+fn elem_if(h: H, k: integer) -> text {
+  c = h.code[0] ?? Nd.NdNull;
+  if k > 0 {
+    c = bump(c);
+  }
+  h.code[0] = NdInt { n: 5 };
+  "{len(h.code)} {show(c)}"
+}
+
+fn elem_while(h: H, k: integer) -> text {
+  c = h.code[0] ?? Nd.NdNull;
+  while k > 0 {
+    c = bump(c);
+    k -= 1;
+  }
+  h.code[0] = NdInt { n: 5 };
+  "{len(h.code)} {show(c)}"
+}
+
+fn struct_skip(h: HP, k: integer) -> text {
+  c = h.code[0] ?? P { x: -1, t: "d" };
+  while k > 0 {
+    c = bump_p(c);
+    k -= 1;
+  }
+  h.code = [P { x: 5, t: "f" }, c];
+  "{len(h.code)} p {h.code[1]!.x} {h.code[1]!.t}"
+}
+
+fn none(h: H) -> text {
+  c = h.code[0] ?? Nd.NdNull;
+  h.code = [NdInt { n: 5 }, c];
+  "{len(h.code)} {show(h.code[1]!)}"
+}
+
+fn local_skip(k: integer) -> text {
+  h = mk_int();
+  c = h.code[0] ?? Nd.NdNull;
+  while k > 0 {
+    c = bump(c);
+    k -= 1;
+  }
+  h.code = [NdInt { n: 5 }, c];
+  "{len(h.code)} {show(h.code[1]!)}"
+}
+
+// The filed shape: the field reached through a vector of records held in a nested record.
+enum Fd { FdNull, FdInt { n: integer }, FdBlock { block: vector<Blk2> } }
+struct Blk2 { name: text, ops: vector<Fd> = [] }
+struct Def { name: text, code: vector<Fd> = [] }
+struct Data { defs: vector<Def> = [] }
+struct Bag { data: Data }
+fn fbump(n: Fd) -> Fd { match n { FdInt { n } => FdInt { n: n + 1 }, _ => n } }
+fn fshow(n: Fd) -> text {
+  match n {
+    FdInt { n } => "int {n}",
+    FdBlock { block } => "block {block[0]!.name} {len(block[0]!.ops)} {fshow(block[0]!.ops[0] ?? Fd.FdNull)}",
+    _ => "null"
+  }
+}
+fn redo(b: Bag, i: integer, k: integer) {
+  code = b.data.defs[i]!.code[0] ?? Fd.FdNull;
+  while k > 0 {
+    code = fbump(code);
+    k -= 1;
+  }
+  b.data.defs[i].code = [FdInt { n: 5 }, code];
+}
+fn filed() -> text {
+  b = Bag { data: Data { defs: [
+    Def { name: "x", code: [FdInt { n: 42 }] },
+    Def { name: "y", code: [FdBlock { block: [Blk2 { name: "body", ops: [FdInt { n: 7 }] }] }] }
+  ] } };
+  redo(b, 0, 0);
+  redo(b, 1, 0);
+  "{fshow(b.data.defs[0].code[1] ?? Fd.FdNull)} | {fshow(b.data.defs[1].code[1] ?? Fd.FdNull)}"
+}
+
+fn census_records() -> integer {
+  cr_t = store_memory();
+  cr_i = cr_t.find("records ");
+  if !cr_i { return -1 }
+  cr_j = cr_i + 8;
+  cr_n = 0;
+  #ends "inherited"
+  while cr_j < len(cr_t) && cr_t[cr_j] >= '0' && cr_t[cr_j] <= '9' {
+    cr_n = cr_n * 10 + (cr_t[cr_j] as integer - '0' as integer);
+    cr_j += 1;
+  }
+  cr_n
+}
+
+fn census(n: integer) -> integer {
+  tot = 0;
+  for s in 0..n {
+    h = mk_int();
+    if w_skip(h, s % 2) == "2 int {42 + s % 2}" { tot += 1 }
+    g = mk_int();
+    if elem_if(g, s % 2) == "1 int {42 + s % 2}" { tot += 1 }
+  }
+  assert(tot == 2 * n, "census total {tot}");
+  census_records()
+}
+
+#test
+fn test_a_view_rebound_on_a_path_not_taken_keeps_its_value() {
+  assert(w_skip(mk_int(), 0) == "2 int 42", "w_skip 0: {w_skip(mk_int(), 0)}");
+  assert(w_skip(mk_int(), 2) == "2 int 44", "w_skip 2 (control): {w_skip(mk_int(), 2)}");
+  assert(w_skip(mk_block(), 0) == "2 block 2 42", "w_skip block 0: {w_skip(mk_block(), 0)}");
+  assert(w_skip(mk_block(), 2) == "2 block 2 44", "w_skip block 2 (control): {w_skip(mk_block(), 2)}");
+  assert(for_skip(mk_int(), 0) == "2 int 42", "for_skip 0: {for_skip(mk_int(), 0)}");
+  assert(for_skip(mk_int(), 1) == "2 int 43", "for_skip 1 (control): {for_skip(mk_int(), 1)}");
+  assert(w_bang(mk_int(), 0) == "1 int 42", "w_bang 0: {w_bang(mk_int(), 0)}");
+  assert(elem_if(mk_int(), 0) == "1 int 42", "elem_if 0: {elem_if(mk_int(), 0)}");
+  assert(elem_if(mk_int(), 1) == "1 int 43", "elem_if 1 (control): {elem_if(mk_int(), 1)}");
+  assert(elem_while(mk_int(), 0) == "1 int 42", "elem_while 0: {elem_while(mk_int(), 0)}");
+  assert(struct_skip(HP { code: [P { x: 42, t: "a" }] }, 0) == "2 p 42 a", "struct_skip 0");
+  assert(none(mk_int()) == "2 int 42", "none (control): {none(mk_int())}");
+  assert(local_skip(0) == "2 int 42", "local_skip 0: {local_skip(0)}");
+  assert(filed() == "int 42 | block body 1 int 7", "filed: {filed()}");
+  assert(census_records() >= 0, "the census answers");
+  assert(census(1000) == census(10), "census grows: {census(10)} -> {census(1000)}");
+}
