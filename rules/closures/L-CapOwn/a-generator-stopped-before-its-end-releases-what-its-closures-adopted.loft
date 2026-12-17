@@ -1,0 +1,93 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-L-CapOwn`, `@FR-G-Hold` — A GENERATOR STOPPED BEFORE ITS END RELEASES WHAT ITS CLOSURES
+// ADOPTED.
+//
+// A closure in a generator's frame takes over the record or the scalar cell it captures, and its
+// record releases them (`(L-CapOwn)`).  A generator the consumer stops early is released by its
+// handle with every heap local its body allocated (`(G-Hold)`), so the closure record's captures
+// go with it.  The release freed the record's own store and left what it had adopted allocated:
+// one record or cell per generator, so a loop of early stops grew without bound.
+//
+// Every value is worked out by hand; the leak gate is the other half of each case.
+//
+// @falsified-at: 20642613db — interpret leaked kt=102 R×1003, kt=110 __cell_integer×1001 -> clean, native
+//   leaked kt=102 R×1003, kt=110 __cell_integer×1001 -> clean
+// @falsified-by: tests/falsified/a-generator-stopped-before-its-end-releases-what-its-closures-adopted.patch —
+//   interpret leaked kt=102 R×1003, kt=110 __cell_integer×1001 -> clean, native leaked kt=102 R×1003,
+//   kt=110 __cell_integer×1001 -> clean
+// CHANNEL: the leak gate, identically on both backends; the store records report it with the
+//   cure off (`LOFT_NO_STOPPED_FRAME_CASCADE`).
+
+struct R { v: integer }
+struct H { f: fn() -> integer }
+
+fn over_record(n: integer) -> iterator<integer> {
+  r = R { v: 0 };
+  c = fn() -> integer { r.v += 1; r.v };
+  for _i in 0..n { yield c(); }
+}
+
+fn over_cell(n: integer) -> iterator<integer> {
+  x = 0;
+  c = fn() -> integer { x += 1; x };
+  for _i in 0..n { yield c(); }
+}
+
+fn two_closures(n: integer) -> iterator<integer> {
+  r = R { v: 0 };
+  c = fn() -> integer { r.v += 1; r.v };
+  d = fn() -> integer { r.v += 10; r.v };
+  for _i in 0..n { yield c(); yield d(); }
+}
+
+fn in_a_field(n: integer) -> iterator<integer> {
+  r = R { v: 0 };
+  h = H { f: fn() -> integer { r.v += 1; r.v } };
+  for _i in 0..n { yield h.f(); }
+}
+
+fn both(n: integer) -> iterator<integer> {
+  r = R { v: 0 };
+  x = 0;
+  c = fn() -> integer { r.v += 1; x += 1; r.v + x };
+  for _i in 0..n { yield c(); }
+}
+
+fn never_advanced(n: integer) -> iterator<integer> {
+  r = R { v: 0 };
+  c = fn() -> integer { r.v += 1; r.v };
+  for _i in 0..n { yield c(); }
+}
+
+fn main() {
+  a = over_record(3);
+  assert("{a#next ?? -1},{a#next ?? -1}" == "1,2", "a record, read twice and dropped");
+
+  s = "";
+  #ends "the break at the third value"
+  for v in over_cell(5) {
+    if v == 3 { break; }
+    s += "{v},";
+  }
+  assert(s == "1,2,", "a scalar cell, left with break: {s}");
+
+  t = two_closures(3);
+  assert("{t#next ?? -1},{t#next ?? -1}" == "1,11", "two closures over one record");
+
+  f = in_a_field(3);
+  assert("{f#next ?? -1},{f#next ?? -1}" == "1,2", "a closure held in a field");
+
+  total = 0;
+  for _k in 0..1000 {
+    #ends "the break past the second value; the generator yields five"
+    for v in both(5) {
+      if v > 2 { break; }
+      total += v;
+    }
+  }
+  assert(total == 2000, "a thousand early stops: {total}");
+
+  _n = never_advanced(3);
+}
