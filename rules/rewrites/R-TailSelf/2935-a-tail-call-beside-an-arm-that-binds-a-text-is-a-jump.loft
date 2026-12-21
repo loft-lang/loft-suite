@@ -1,0 +1,142 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A TAIL SELF-CALL IN A MATCH ARM IS A JUMP WHERE AN ARM BINDS A TEXT (`@FR-R-TailSelf`, @C155,
+// loft#2935).  An arm that binds a text field releases the binding after the arm's value is
+// made, so the arm's block ends in a release and not in its value.  A jump from inside that
+// value runs the release first; the path that does not jump runs it before the function
+// answers.  Read as the block's value, the release hid the call: the compiler stopped with an
+// internal error where no other arm jumped.
+//
+// Axes it MOVES: the arm holding the call (one beside the text arm, the text arm itself, two
+// text arms), an argument that reads the bound text, the number of texts bound, the result
+// (integer, boolean, text, a record, a vector, `integer?`), locals the frame owns, and the
+// depth (20 000 and more, past the 10 000 frames a call stops at, and shallow).  HELD: one
+// struct enum in a vector; the match is the body's tail.  Values hand-computed.
+//
+// Cross-backend; `main` runs every cell so the leak gate reads the file.
+//
+// @falsified-at: eb6c43efab — interpret exit 101 -> 0, native exit 101 -> 0 (the compile stops
+//   with "calls itself in tail position, but the lowered body shows no shape")
+// CHANNEL: exit — the internal compiler error; the asserts for the values.
+// ARMED: no instrument.
+// WITNESS: each message prints the value.
+// HOLDS: the same function with an integer field in place of the text
+//   (`a-self-call-in-tail-position-runs-to-any-depth`), and the arm spelled `=> { return f(…); }`.
+
+enum N {
+  Bin { l: integer, r: integer },
+  Un { op: text, nx: integer },
+  Two { a: text, b: text, nx: integer },
+  Leaf
+}
+
+struct R { t: text, n: integer }
+
+fn ring() -> vector<N> {
+  v: vector<N> = [Bin { l: 1, r: 2 }, Leaf, Un { op: "&", nx: 0 }];
+  v
+}
+
+fn edge(ns: vector<N>, n: integer?, right: boolean, wider: boolean = false) -> integer {
+  if n == null || n! < 0 || n! >= len(ns) {
+    return -1;
+  }
+  match ns[n!] {
+    Bin { l, r } => edge(ns, if right { r } else { l }, right, true),
+    Un { op } => if op == "&" && wider { n! } else { -1 },
+    _ => -1
+  }
+}
+
+fn deep(ns: vector<N>, i: integer, k: integer) -> integer {
+  match ns[i] ?? Leaf {
+    Un { op, nx } => if k == 0 { len(op) + 40 } else { deep(ns, nx, k - 1) },
+    Bin { l, r } => deep(ns, if k < 0 { l } else { r }, k),
+    _ => -1
+  }
+}
+
+fn reads(ns: vector<N>, i: integer, k: integer, s: integer) -> integer {
+  match ns[i] ?? Leaf {
+    Un { op, nx } => if k == 0 { s } else { reads(ns, nx, k - 1, s + len(op)) },
+    Bin { l, r } => reads(ns, if k < 0 { l } else { r }, k, s),
+    _ => -1
+  }
+}
+
+fn both(ns: vector<N>, i: integer, k: integer) -> integer {
+  match ns[i] ?? Leaf {
+    Two { a, b, nx } => if k == 0 { len(a) * 10 + len(b) } else { both(ns, nx, k - 1) },
+    Un { op, nx } => both(ns, nx, k - len(op)),
+    _ => -1
+  }
+}
+
+fn flag(ns: vector<N>, i: integer, k: integer, w: boolean = false) -> boolean {
+  match ns[i] ?? Leaf {
+    Bin { l, r } => flag(ns, if k > 0 { r } else { l }, k, true),
+    Un { op } => op == "&" && w,
+    _ => false
+  }
+}
+
+fn says(ns: vector<N>, i: integer, k: integer) -> text {
+  match ns[i] ?? Leaf {
+    Un { op, nx } => if k == 0 { "got {op}" } else { says(ns, nx, k - 1) },
+    Bin { l, r } => says(ns, if k < 0 { l } else { r }, k),
+    _ => "none"
+  }
+}
+
+fn rec(ns: vector<N>, i: integer, k: integer) -> R {
+  match ns[i] ?? Leaf {
+    Un { op, nx } => if k == 0 { R { t: op, n: k + 3 } } else { rec(ns, nx, k - 1) },
+    Bin { l, r } => rec(ns, if k < 0 { l } else { r }, k),
+    _ => R { t: "none", n: 0 }
+  }
+}
+
+fn vec(ns: vector<N>, i: integer, k: integer) -> vector<integer> {
+  match ns[i] ?? Leaf {
+    Un { op, nx } => if k == 0 { [len(op), 8] } else { vec(ns, nx, k - 1) },
+    Bin { l, r } => vec(ns, if k < 0 { l } else { r }, k),
+    _ => [0]
+  }
+}
+
+fn owns(ns: vector<N>, i: integer, k: integer) -> integer? {
+  own = [k, k + 1];
+  s = "x{k}";
+  match ns[i] ?? Leaf {
+    Bin { l, r } => owns(ns, if k < 0 { l } else { r }, k + len(own) + len(s)),
+    Un { op } => if op == "&" { len(own) + len(s) + k } else { null },
+    _ => null
+  }
+}
+
+fn main() {
+  ns = ring();
+  a = edge(ns, 0, true);
+  assert(a == 2, "the call beside the text arm: {a}, want 2");
+  a = edge(ns, 0, false);
+  assert(a == -1, "the call that reaches a leaf: {a}, want -1");
+  b = deep(ns, 0, 100000);
+  assert(b == 41, "the call inside the text arm: {b}, want 41");
+  c = reads(ns, 0, 20000, 7);
+  assert(c == 20007, "an argument reading the bound text: {c}, want 20007");
+  pair: vector<N> = [Two { a: "abc", b: "de", nx: 1 }, Un { op: "&", nx: 0 }];
+  d = both(pair, 0, 40000);
+  assert(d == 32, "two arms binding texts: {d}, want 32");
+  assert(flag(ns, 0, 1), "a boolean result through the jump");
+  assert(!flag(ns, 2, 1), "a boolean result with no jump");
+  e = says(ns, 0, 20000);
+  assert(e == "got &", "a text result: {e}, want got &");
+  f = rec(ns, 0, 20000);
+  assert(f.t == "&" && f.n == 3, "a record result: {f.t} {f.n}, want & 3");
+  g = vec(ns, 0, 20000);
+  assert(g == [1, 8], "a vector result: {g}, want [1,8]");
+  h = owns(ns, 0, 5);
+  assert(h == 13, "a frame that owns a vector and a text: {h}, want 13");
+  assert(owns(ns, 1, 5) == null, "a null result with no jump");
+}

@@ -1,0 +1,120 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A CAPTURE A LAMBDA WRITES IS ONE CELL FOR THE LAMBDA NESTED IN IT (`@FR-L-CapWrite`).  A
+// lambda gives an outer name a new value and builds a second lambda that reads the name.  The
+// write reaches the outer variable, and the nested lambda, built after it, reads the new value.
+// One built before the write only reads the name, so it keeps the value of its build
+// (`@FR-L-CapScalar`).  The nested
+// lambda's record is laid out before the enclosing one is known to write the name, so the
+// function's end settles it.  Where the enclosing lambda's own end emptied the list the
+// function reads, the nested record kept a plain integer slot and was filled with a link.
+//
+// Axes it MOVES: the type of the name (integer, float, boolean, a plain enum, text), the depth
+// of the reader (two and three lambdas down), where the write stands (before the build, after
+// it), how the name is written (a new value, `+=`), a name nobody writes beside it, and a value
+// struct the nested lambda only reads.  HELD: every closure is called in the function that
+// built it.  Values hand-computed.
+//
+// Cross-backend; `main` runs every cell so the leak gate reads the file.
+//
+// @falsified-at: a58bba1681 — interpret exit 1 -> 0, native exit 1 -> 0 (by hand, on that
+//   commit's build; the released builds before the defect came in answer as this one does)
+// CHANNEL: exit — the interpreter's write to a read-only store, the C backend's refusal.
+// ARMED: no instrument.
+// WITNESS: each message prints the values.
+// HOLDS: `L-CapWrite` cells of one level, and a nested lambda that is the only writer.
+
+enum Hue { Red, Green }
+
+value struct P { x: integer, y: integer }
+
+fn main() {
+  i = 3;
+  fi = fn(p: integer) -> integer {
+    i = 50;
+    inner = fn(q: integer) -> integer { q + i };
+    inner(p)
+  };
+  r = fi(1);
+  assert(r == 51 && i == 50, "integer: {r} {i}, want 51 50");
+
+  f = 0.5;
+  ff = fn(p: float) -> float {
+    f = 2.5;
+    inner = fn(q: float) -> float { q * f };
+    inner(p)
+  };
+  rf = ff(2.0);
+  assert(rf == 5.0 && f == 2.5, "float: {rf} {f}, want 5 2.5");
+
+  b = false;
+  fb = fn(p: integer) -> integer {
+    b = true;
+    inner = fn(q: integer) -> integer { if b { q } else { -q } };
+    inner(p)
+  };
+  rb = fb(4);
+  assert(rb == 4 && b, "boolean: {rb} {b}, want 4 true");
+
+  h = Red;
+  fh = fn(p: integer) -> integer {
+    h = Green;
+    inner = fn(q: integer) -> integer { if h == Green { q + 1 } else { 0 } };
+    inner(p)
+  };
+  rh = fh(6);
+  assert(rh == 7 && h == Green, "enum: {rh} {h}, want 7 Green");
+
+  t = "a";
+  ft = fn(p: text) -> text {
+    t = "new";
+    inner = fn(q: text) -> text { "{q}{t}" };
+    inner(p)
+  };
+  rt = ft("x");
+  assert(rt == "xnew" && t == "new", "text: {rt} {t}, want xnew new");
+
+  d = 1;
+  fd = fn(p: integer) -> integer {
+    d = 20;
+    mid = fn(q: integer) -> integer {
+      low = fn(s: integer) -> integer { s + d };
+      low(q) + d
+    };
+    mid(p)
+  };
+  rd = fd(2);
+  assert(rd == 42 && d == 20, "three deep: {rd} {d}, want 42 20");
+
+  a = 1;
+  fa = fn(p: integer) -> integer {
+    inner = fn(q: integer) -> integer { q + a };
+    a = 30;
+    first = inner(p);
+    a += 5;
+    first * 100 + inner(p)
+  };
+  ra = fa(2);
+  assert(ra == 303 && a == 35, "written after the build: {ra} {a}, want 303 35");
+
+  n = 7;
+  still = 1000;
+  fs = fn(p: integer) -> integer {
+    n = 8;
+    inner = fn(q: integer) -> integer { q + n + still };
+    inner(p)
+  };
+  rs = fs(1);
+  assert(rs == 1009 && n == 8 && still == 1000, "beside an unwritten name: {rs} {n} {still}");
+
+  v = P { x: 3, y: 4 };
+  w = 0;
+  fv = fn(p: integer) -> integer {
+    w = 10;
+    inner = fn(q: integer) -> integer { q + v.x * v.y + w };
+    inner(p)
+  };
+  rv = fv(1);
+  assert(rv == 23 && w == 10 && v.x == 3, "beside a value struct: {rv} {w} {v.x}, want 23 10 3");
+}
