@@ -1,0 +1,98 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A CALL HANDED THE CALLER'S OWN RETURN BUFFER IS NOT ADOPTED (`@FR-F-Ret`).  `return
+// pass(name_expr(e, 5))` inside an arm of a function that copies its answer into its return
+// buffer hands `pass` that buffer as its own.  `pass` may answer its argument or a record in
+// the buffer, and whichever it answers, the store being handed up is the caller's: the local
+// the call is bound to is not its owner, so the frame never frees it.  A copy variant of `pass`
+// (one that always answers its buffer) is taken only where the buffer is a store the frame owns.
+//
+// Axes it MOVES: where the return stands (an arm of a tail `if`, an arm of a tail `match`, a
+// block inside an arm, a statement before the tail), how deep the call is (one pass, two), the
+// path `pass` takes (hands back its argument, or builds), and the tail's other arms (a call
+// handed a frame buffer, a parameter's element, a fresh record).  Each cell runs twice and
+// reads the parameter back afterwards.
+// Values hand-computed: `name_expr(e, k)` is `{k, "n"}`; `pass` answers its argument below 100
+// and `{0, "big"}` above; the parameter's element is `{3, "a"}`.
+//
+// The functions stand before the records and callees they use: the order that makes a function
+// copy its answer into a return buffer it is handed (`LOFT_WALK_ORDER=source` today).
+//
+// Cross-backend; `main` runs every cell so the leak gate reads the file.
+//
+// @falsified-at: 32354e2ef6 — interpret and native: error: a store was freed twice -> clean
+// CHANNEL: the run's exit — the bound local's free released the caller's buffer, and the
+//   caller freed it again.  32354e2ef6 walks in source order; a build walking in mention
+//   order reads the callees' headers first and lets these functions borrow, so the cell
+//   answers there with or without the cure.
+// ARMED: none; `LOFT_POISON=1` reads the poison word instead of stopping.
+// WITNESS: `error: a store was freed twice`, on both backends.
+// HOLDS: the cells whose return hands `pass` a frame buffer answered on the unfixed build.
+
+fn in_if(e: E, n: integer) -> Ex {
+  if n == 0 { pass(name_expr(e, 4)) } else if n == 2 { return pass(name_expr(e, 5)); } else { e.items[0] }
+}
+
+fn in_match(e: E, n: integer) -> Ex {
+  match n {
+    0 => pass(name_expr(e, 4)),
+    2 => { if e.items[0].v > 1 { return pass(name_expr(e, 5)); } e.items[0] },
+    _ => e.items[0]
+  }
+}
+
+fn in_block(e: E, n: integer) -> Ex {
+  if n == 0 { pass(name_expr(e, 4)) } else { if n == 2 { return pass(name_expr(e, 5)); } e.items[0] }
+}
+
+fn two_deep(e: E, n: integer) -> Ex {
+  if n == 0 { pass(name_expr(e, 4)) } else if n == 2 { return pass(pass(name_expr(e, 5))); } else { e.items[0] }
+}
+
+fn builds(e: E, n: integer) -> Ex {
+  if n == 0 { pass(name_expr(e, 4)) } else if n == 2 { return pass(name_expr(e, 500)); } else { e.items[0] }
+}
+
+fn fresh_tail(e: E, n: integer) -> Ex {
+  if n == 0 { pass(name_expr(e, 4)) } else if n == 2 { return pass(name_expr(e, 5)); } else { name_expr(e, 7) }
+}
+
+fn early(e: E, n: integer) -> Ex {
+  if n == 2 { return pass(name_expr(e, 5)); }
+  e.items[0]
+}
+
+fn pass(x: Ex) -> Ex {
+  if x.v > 100 { return Ex { v: 0, s: "big" }; }
+  x
+}
+
+fn name_expr(e: E, k: integer) -> Ex { Ex { v: k + 0 * len(e.items), s: "n" } }
+
+struct Ex { v: integer, s: text }
+struct E { items: vector<Ex> }
+
+fn show(x: Ex) -> text { "{x.v}{x.s}" }
+
+fn main() {
+  e = E { items: [Ex { v: 3, s: "a" }] };
+  for round in 0..2 {
+    assert(show(in_if(e, 0)) == "4n", "in_if 0 round {round}");
+    assert(show(in_if(e, 1)) == "3a", "in_if 1 round {round}");
+    assert(show(in_if(e, 2)) == "5n", "in_if 2 round {round}");
+    assert(show(in_match(e, 0)) == "4n", "in_match 0 round {round}");
+    assert(show(in_match(e, 2)) == "5n", "in_match 2 round {round}");
+    assert(show(in_match(e, 3)) == "3a", "in_match 3 round {round}");
+    assert(show(in_block(e, 2)) == "5n", "in_block 2 round {round}");
+    assert(show(in_block(e, 1)) == "3a", "in_block 1 round {round}");
+    assert(show(two_deep(e, 2)) == "5n", "two_deep 2 round {round}");
+    assert(show(builds(e, 2)) == "0big", "builds 2 round {round}");
+    assert(show(fresh_tail(e, 2)) == "5n", "fresh_tail 2 round {round}");
+    assert(show(fresh_tail(e, 1)) == "7n", "fresh_tail 1 round {round}");
+    assert(show(early(e, 2)) == "5n", "early 2 round {round}");
+    assert(show(early(e, 1)) == "3a", "early 1 round {round}");
+  }
+  assert(show(e.items[0]) == "3a", "the parameter read back");
+  println("ok");
+}

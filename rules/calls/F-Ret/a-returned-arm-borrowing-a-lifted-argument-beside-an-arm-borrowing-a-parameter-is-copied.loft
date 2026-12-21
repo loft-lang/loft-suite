@@ -1,0 +1,116 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A RETURNED ARM BORROWING A LIFTED ARGUMENT, BESIDE AN ARM BORROWING A PARAMETER, IS COPIED
+// (`@FR-F-Ret`).  `if c { jn(mk(13)) } else { e.items[0] }` as a function's value: `jn` may
+// hand back its argument, the argument is a call lifted into a frame temporary, and the other
+// arm answers a record of the parameter `e`.  A function hands out an owned value, never a view
+// of a local, so the first arm's answer is copied before the frame frees the temporary.  The
+// second arm is a view of the caller's own store, which the caller's bind copies.  An arm that
+// borrows a parameter does not stop the other arm's copy.
+//
+// Axes it MOVES: the other arm (a parameter's element, the same element through the borrowing
+// callee, a local bound to that element first, `null`, a fresh record), the callee (one
+// argument, a parameter beside the lifted argument), the spelling (`if`, `match`, an arm inside
+// an arm), and the path the callee takes (hands back its argument, or builds).  Each cell runs
+// twice and reads the parameter back afterwards.
+// Values hand-computed: `mk(n)` is `{n, "m"}`; `jn` answers its argument below 100 and
+// `{0, "big"}` above; the parameter's element is `{3, "a"}`.
+//
+// Cross-backend; `main` runs every cell so the leak gate reads the file.
+//
+// @falsified-at: 32354e2ef6 — interpret and native: error: a store was freed twice -> clean
+// CHANNEL: the run's exit — the frame freed the temporary the answer still named, and the
+//   caller's bind freed it again.
+// ARMED: none; `LOFT_POISON=1` reads the poison word in `a.s` instead of stopping.
+// WITNESS: `error: a store was freed twice: store #1`, on both backends.
+// HOLDS: the `null`, fresh-record and local-first controls answered on the unfixed build.
+
+struct Ex { v: integer, s: text }
+struct E { items: vector<Ex> }
+
+fn mk(n: integer) -> Ex { Ex { v: n, s: "m" } }
+
+// Hands back its argument below 100, else a record it builds.
+fn jn(x: Ex) -> Ex {
+  if x.v > 100 { return Ex { v: 0, s: "big" }; }
+  x
+}
+
+// The same with a parameter beside the argument.
+fn jn2(e: E, x: Ex) -> Ex {
+  if x.v > 100 { return Ex { v: len(e.items), s: "big" }; }
+  x
+}
+
+// The shape that freed twice: the other arm is a parameter's element.
+fn param_arm(e: E, n: integer) -> Ex {
+  if n > 0 { jn(mk(13)) } else { e.items[0] }
+}
+
+fn param_arm_two_args(e: E, n: integer) -> Ex {
+  if n > 0 { jn2(e, mk(13)) } else { e.items[0] }
+}
+
+fn param_arm_through_callee(e: E, n: integer) -> Ex {
+  if n > 0 { jn(mk(13)) } else { jn(e.items[0]) }
+}
+
+fn param_arm_builds(e: E, n: integer) -> Ex {
+  if n > 0 { jn(mk(213)) } else { e.items[0] }
+}
+
+fn param_arm_match(e: E, n: integer) -> Ex {
+  match n {
+    0 => e.items[0],
+    _ => jn(mk(13))
+  }
+}
+
+fn param_arm_nested(e: E, n: integer, d: integer) -> Ex {
+  if n > 0 { if d > 0 { jn(mk(13)) } else { e.items[0] } } else { e.items[0] }
+}
+
+// Controls: a local bound first, `null`, a fresh record.
+fn control_local(e: E, n: integer) -> Ex {
+  f = e.items[0];
+  if n > 0 { jn(mk(13)) } else { f }
+}
+
+fn control_null(e: E, n: integer) -> Ex? {
+  if n > 0 { jn(mk(13)) } else { null }
+}
+
+fn control_build(e: E, n: integer) -> Ex {
+  if n > 0 { jn(mk(13)) } else { mk(4) }
+}
+
+fn main() {
+  e = E { items: [Ex { v: 3, s: "a" }] };
+  for round in 0..2 {
+    a = param_arm(e, 2);
+    b = param_arm(e, 0);
+    assert(a.v == 13 && a.s == "m" && b.v == 3 && b.s == "a", "param_arm {a.v}{a.s} {b.v}{b.s}");
+    a2 = param_arm_two_args(e, 2);
+    b2 = param_arm_two_args(e, 0);
+    assert(a2.v == 13 && a2.s == "m" && b2.v == 3, "two_args {a2.v}{a2.s} {b2.v}");
+    a3 = param_arm_through_callee(e, 2);
+    b3 = param_arm_through_callee(e, 0);
+    assert(a3.v == 13 && a3.s == "m" && b3.v == 3 && b3.s == "a", "through {a3.v}{a3.s} {b3.v}");
+    a4 = param_arm_builds(e, 2);
+    assert(a4.v == 0 && a4.s == "big", "builds {a4.v}{a4.s}");
+    a5 = param_arm_match(e, 2);
+    b5 = param_arm_match(e, 0);
+    assert(a5.v == 13 && a5.s == "m" && b5.v == 3, "match {a5.v}{a5.s} {b5.v}");
+    a6 = param_arm_nested(e, 1, 1);
+    b6 = param_arm_nested(e, 1, 0);
+    assert(a6.v == 13 && a6.s == "m" && b6.v == 3, "nested {a6.v}{a6.s} {b6.v}");
+    c1 = control_local(e, 2);
+    c2 = control_null(e, 2);
+    c3 = control_null(e, 0);
+    c4 = control_build(e, 0);
+    assert(c1.v == 13 && (c2.v ?? -1) == 13 && c3 == null && c4.v == 4, "controls {c1.v} {c4.v}");
+    assert(len(e.items) == 1 && e.items[0].v == 3 && e.items[0].s == "a", "e {round}");
+  }
+  println("ok");
+}
