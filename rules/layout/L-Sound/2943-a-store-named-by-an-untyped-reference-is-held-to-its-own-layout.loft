@@ -1,0 +1,63 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A STORE NAMED BY AN UNTYPED `reference` IS HELD TO ITS OWN LAYOUT (`@FR-L-Sound`, @C170,
+// loft#2943).  A function taking `r: reference` writes, loads and verifies whatever record it
+// is handed: the layout an image is held to is the store's own, known when the call runs.  Two
+// record types go through one function, so no one layout fits both, and an image of the other
+// type is refused with the value left as it was.  The C backend read the parameter's type,
+// which names no layout, and stopped with a panic.
+//
+// Axes it MOVES: the native (`store_persist_copy`, `store_load`, `store_load_url_trusted`,
+// `store_verify`), the record (scalars and a text; a float and a vector; a hash, a nested
+// record and a nullable link), and the image (its own, another type's, one that is not there).
+// HELD: a local path; one level of wrapper.  Values hand-computed.
+//
+// @falsified-at: eb6c43efab — native exit 101 -> 0 (the C writer panics, "index out of
+//   bounds"); the interpreter answers alike on both.
+// CHANNEL: exit — the panic; the asserts for the values.
+// ARMED: no instrument.
+// WITNESS: each message prints the answers.
+// HOLDS: the same loads through a parameter of the record's type (`store_load(r, path)`).
+
+struct Rec { a: integer, t: text }
+struct Oth { z: float, v: vector<integer> }
+struct Leaf { id: integer, name: text }
+struct Root { h: hash<Leaf[id]>, l: Leaf, link: reference<Leaf>? }
+
+fn fetch(r: reference, path: text) -> boolean { store_load(r, path) }
+fn fetch_url(r: reference, url: text) -> boolean { store_load_url_trusted(r, url) }
+fn save(r: const reference, path: text) -> boolean { store_persist_copy(r, path) }
+fn sound(r: const reference) -> boolean { store_verify(r) }
+
+fn main() {
+  p = "{temp_dir() ?? "/tmp"}/loft_2943_{now()}_{ticks()}";
+  r = Rec { a: 3, t: "hey" };
+  o = Oth { z: 1.5, v: [4, 5] };
+  t = Root { h: [Leaf { id: 4, name: "four" }], l: Leaf { id: 1, name: "one" }, link: null };
+  saved = save(r, "{p}_r") && save(o, "{p}_o") && save(t, "{p}_t");
+
+  r2 = Rec { a: 0, t: "" };
+  got_r = fetch(r2, "{p}_r");
+  o2 = Oth { z: 0.0, v: [] };
+  got_o = fetch(o2, "{p}_o");
+  t2 = Root { h: [], l: Leaf { id: 0, name: "" }, link: null };
+  got_t = fetch(t2, "{p}_t");
+  keep = Rec { a: 9, t: "keep" };
+  got_other = fetch(keep, "{p}_o");
+  got_none = fetch(keep, "{p}_none");
+  got_url = fetch_url(keep, "file://{p}_none");
+  for s in ["_r", "_o", "_t"] {
+    _ = delete("{p}{s}");
+    _ = delete("{p}{s}.dschema");
+  }
+
+  assert(saved, "each record is written through the untyped parameter");
+  assert(got_r && r2.a == 3 && r2.t == "hey", "scalars and a text: {got_r} {r2.a} {r2.t}");
+  assert(got_o && o2.z == 1.5 && o2.v == [4, 5], "a float and a vector: {got_o} {o2.z} {o2.v}");
+  name = t2.h[4]?.name ?? "-";
+  assert(got_t && name == "four" && t2.l.name == "one", "a hash and a record: {got_t} {name} {t2.l.name}");
+  assert(!got_other && !got_none && !got_url, "refused: {got_other} {got_none} {got_url}");
+  assert(keep.a == 9 && keep.t == "keep", "a refused load leaves the value: {keep.a} {keep.t}");
+  assert(sound(r2) && sound(t2), "what was loaded verifies");
+}
