@@ -1,0 +1,148 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// `@FR-O-Owner` — A VECTOR A CALL THROUGH A FUNCTION VALUE ANSWERS HAS AN OWNER, EVEN IN A LOCAL
+// THAT BORROWS ELSEWHERE.  Every function made a value answers its vector in the buffer the call
+// hands it, so the caller owns the answer (`@FR-R-WorkBuffer`).  A local has ONE type: once it
+// views a backing at any bind (`r = field(q)`), it frees nothing it holds at any bind.  So the
+// value call's bind hands its answer to an owner of its own, declared at the frame's top, which
+// a rebind frees, wherever that bind stands relative to the borrowing one.
+//
+// Each shape runs its loops 3 and then 30 times and answers the live-store count INSIDE its own
+// function.  One store per pass held to the function's end makes the two counts differ; an owned
+// answer keeps them equal.  The shapes: a lambda in a local, a named function in a local, a
+// capturing lambda, a lambda that answers its argument (the argument stays the caller's), a call
+// in one arm of an `if`, a local bound before the loop, a value call and a borrow in one loop, and
+// a fn-typed parameter.  The controls were right before: a direct call, and the borrowing loop
+// first.
+//
+// @catches: LOFT_NO_VALUE_CALL_OWNER — the switch leaves a value call's bind a bare pointer into a borrowing local, so each pass holds one store to the function's end, which is what this program checks.
+// @falsified-at: c8527ba0e5 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 1 assertion failures -> 0
+// CHANNEL: the assertions — the live-store count inside each function, and the values.
+// ARMED: no instrument.  `store_memory()`'s census, read by the program itself.
+// WITNESS: on the control every shape's count grows with its passes and the controls' do not: a
+//   lambda 5 at 3 passes and 32 at 30, a named function 5 / 32, a capture 6 / 33, its argument
+//   6 / 33, in a branch 4 / 17, bound before 6 / 33, one loop 5 / 32, a fn-typed parameter
+//   5 / 32; a direct call and the borrow first 3 / 3.  The first assertion stops the run.
+// HOLDS: leak, panic and refusals are equal on both trees and both backends (none, none, 0): only
+//   the exit and the assertions move.
+
+struct Q { xs: vector<integer> }
+fn field(q: Q) -> vector<integer> { q.xs }
+fn named(v: integer) -> vector<integer> { [v, v + 1] }
+
+// The `N` of `stores: N live`.
+fn live() -> integer {
+  t = "{store_memory()}";
+  at = t.find("stores: ") ?? 0;
+  rest = t[at + 8..t.size()];
+  rest[0..rest.find(" ") ?? 0] as integer ?? -1
+}
+
+fn a_lambda(q: Q, n: integer) -> integer {
+  fresh = fn(v: integer) -> vector<integer> { [v, v + 1] };
+  t = 0;
+  for _i in 0..n { r = fresh(7); t += r[1]; }
+  for _i in 0..n { r = field(q); t += len(r); }
+  assert(t == 10 * n, "a lambda: {t}");
+  live()
+}
+
+fn a_named_function(q: Q, n: integer) -> integer {
+  fresh = named;
+  t = 0;
+  for _i in 0..n { r = fresh(7); t += r[1]; }
+  for _i in 0..n { r = field(q); t += len(r); }
+  assert(t == 10 * n, "a named function: {t}");
+  live()
+}
+
+fn a_capture(q: Q, n: integer) -> integer {
+  k = 5;
+  fresh = fn(v: integer) -> vector<integer> { [v, v + k] };
+  t = 0;
+  for _i in 0..n { r = fresh(7); t += r[1]; }
+  for _i in 0..n { r = field(q); t += len(r); }
+  assert(t == 14 * n, "a capture: {t}");
+  live()
+}
+
+fn its_argument(q: Q, n: integer) -> integer {
+  keep = [5, 6];
+  same = fn(v: vector<integer>) -> vector<integer> { v };
+  t = 0;
+  for _i in 0..n { r = same(keep); t += r[1]; }
+  for _i in 0..n { r = field(q); t += len(r); }
+  assert(t == 8 * n && len(keep) == 2 && keep[0] == 5, "its argument: {t} {len(keep)}");
+  live()
+}
+
+fn in_a_branch(q: Q, n: integer) -> integer {
+  fresh = named;
+  t = 0;
+  for i in 0..n { if i % 2 == 0 { r = fresh(i); t += r[0]; } }
+  for _i in 0..n { r = field(q); t += len(r); }
+  // The even `i` below `n`, summed, and 2 per pass of the second loop.
+  e = 0;
+  for i in 0..n { if i % 2 == 0 { e += i; } }
+  assert(t == e + 2 * n, "in a branch: {t}");
+  live()
+}
+
+fn bound_before(q: Q, n: integer) -> integer {
+  fresh = named;
+  r = fresh(1);
+  t = r[0];
+  for i in 0..n { r = fresh(i); t += r[1]; }
+  r = field(q);
+  t += len(r);
+  // 1, then i + 1 for i below n, then 2.
+  assert(t == 1 + n * (n + 1) / 2 + 2, "bound before: {t}");
+  live()
+}
+
+fn one_loop(q: Q, n: integer) -> integer {
+  fresh = named;
+  t = 0;
+  for _i in 0..n { r = fresh(7); t += r[1]; r = field(q); t += len(r); }
+  assert(t == 10 * n, "one loop: {t}");
+  live()
+}
+
+fn through(f: fn(integer) -> vector<integer>, q: Q, n: integer) -> integer {
+  t = 0;
+  for _i in 0..n { r = f(7); t += r[1]; }
+  for _i in 0..n { r = field(q); t += len(r); }
+  assert(t == 10 * n, "a fn-typed parameter: {t}");
+  live()
+}
+
+fn control_direct(q: Q, n: integer) -> integer {
+  t = 0;
+  for _i in 0..n { r = named(7); t += r[1]; }
+  for _i in 0..n { r = field(q); t += len(r); }
+  assert(t == 10 * n, "control, a direct call: {t}");
+  live()
+}
+
+fn control_borrow_first(q: Q, n: integer) -> integer {
+  fresh = named;
+  t = 0;
+  for _i in 0..n { r = field(q); t += len(r); }
+  for _i in 0..n { r = fresh(7); t += r[1]; }
+  assert(t == 10 * n, "control, the borrow first: {t}");
+  live()
+}
+
+fn main() {
+  q = Q { xs: [1, 2] };
+  assert(a_lambda(q, 3) == a_lambda(q, 30), "a lambda: {a_lambda(q, 3)} {a_lambda(q, 30)}");
+  assert(a_named_function(q, 3) == a_named_function(q, 30), "a named function: {a_named_function(q, 3)} {a_named_function(q, 30)}");
+  assert(a_capture(q, 3) == a_capture(q, 30), "a capture: {a_capture(q, 3)} {a_capture(q, 30)}");
+  assert(its_argument(q, 3) == its_argument(q, 30), "its argument: {its_argument(q, 3)} {its_argument(q, 30)}");
+  assert(in_a_branch(q, 3) == in_a_branch(q, 30), "in a branch: {in_a_branch(q, 3)} {in_a_branch(q, 30)}");
+  assert(bound_before(q, 3) == bound_before(q, 30), "bound before: {bound_before(q, 3)} {bound_before(q, 30)}");
+  assert(one_loop(q, 3) == one_loop(q, 30), "one loop: {one_loop(q, 3)} {one_loop(q, 30)}");
+  assert(through(named, q, 3) == through(named, q, 30), "a fn-typed parameter: {through(named, q, 3)} {through(named, q, 30)}");
+  assert(control_direct(q, 3) == control_direct(q, 30), "control, a direct call: {control_direct(q, 3)} {control_direct(q, 30)}");
+  assert(control_borrow_first(q, 3) == control_borrow_first(q, 30), "control, the borrow first: {control_borrow_first(q, 3)} {control_borrow_first(q, 30)}");
+}
