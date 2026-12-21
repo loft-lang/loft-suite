@@ -1,0 +1,99 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A RETURNED BRANCH BINDS EACH ARM WHEN ONE ARM IS A LITERAL OR A CHAIN (`@FR-F-Ret`).  A
+// function's answer is an `if` or a `match` with one arm `pass(n, member(n))`: `member` answers
+// a local of its own, which the call lifts into a temporary of this frame, and `pass` may hand
+// that temporary back.  The frame frees its temporaries at exit, so that arm's answer must be
+// bound into the answer's own slot, copied where it is the temporary.  The branch is written
+// out arm by arm for that, and an arm that is a struct literal, a `??` chain or a block ending
+// in either is written out with it: none of them may leave the passing arm handing up the
+// temporary the frame then frees.
+//
+// Axes it MOVES: the other arm (a literal, a block ending in a literal, a nested `if` of a
+// literal, a `??` chain of fresh records, a `??` chain viewing a parameter's field, a
+// parameter's element) and the branch (`if`, `match`).  Every answer is changed after it is
+// bound, and the parameter's records are read back at the end: a
+// view handed up must arrive as a copy.
+// Values hand-computed: `member(3)` is `mk(30)` with `v + 1`, `{31, "m30"}`; `mk(n)` is
+// `{n, "m<n>"}`; the parameter holds `opt = {9, "o"}` and `items = [{8, "i"}]`.
+//
+// @falsified-at: 940df18e8b — interpret and native: error: a store was freed twice -> clean
+// CHANNEL: the passing arm's answer: the frame freed the temporary `pass` handed back, and the
+//   caller freed it again.  It fails in both walk orders.
+// ARMED: none; `LOFT_POISON=1` reads the poison word instead of stopping.
+// WITNESS: `error: a store was freed twice`, on both backends.
+
+struct Ex { v: integer, s: text }
+struct Ctx { opt: Ex?, items: vector<Ex> }
+
+fn mk(n: integer) -> Ex { Ex { v: n, s: "m{n}" } }
+
+fn member(k: integer) -> Ex {
+  a = mk(k * 10);
+  a.v += 1;
+  a
+}
+
+fn pass(n: integer, r: Ex) -> Ex {
+  if n > 100 { return Ex { v: 0, s: "t" }; }
+  r
+}
+
+fn beside_literal(n: integer) -> Ex {
+  if n == 3 { pass(n, member(n)) } else { Ex { v: 55, s: "lit" } }
+}
+
+fn beside_block(n: integer) -> Ex {
+  match n {
+    3 => pass(n, member(n)),
+    _ => { t = n * 2; Ex { v: t, s: "b" } }
+  }
+}
+
+fn beside_nested_if(n: integer) -> Ex {
+  match n {
+    3 => pass(n, member(n)),
+    1 => if n > 0 { Ex { v: 1, s: "a" } } else { mk(n) },
+    _ => mk(n)
+  }
+}
+
+fn beside_owned_chain(n: integer) -> Ex {
+  match n {
+    3 => pass(n, member(n)),
+    _ => mk(n + 50) ?? mk(0)
+  }
+}
+
+fn beside_viewing_chain(c: Ctx, n: integer) -> Ex {
+  match n {
+    3 => pass(n, member(n)),
+    2 => c.items[0],
+    _ => c.opt ?? mk(0)
+  }
+}
+
+fn run_all(c: Ctx) -> text {
+  out = "";
+  for i in 2..4 { y = beside_literal(i); y.v += 1000; y.s += "!"; out += "{y.v}{y.s} "; }
+  for i in 2..4 { y = beside_block(i); y.v += 1000; y.s += "!"; out += "{y.v}{y.s} "; }
+  for i in 1..4 { y = beside_nested_if(i); y.v += 1000; y.s += "!"; out += "{y.v}{y.s} "; }
+  for i in 2..4 { y = beside_owned_chain(i); y.v += 1000; y.s += "!"; out += "{y.v}{y.s} "; }
+  for i in 1..4 { y = beside_viewing_chain(c, i); y.v += 1000; y.s += "!"; out += "{y.v}{y.s} "; }
+  out
+}
+
+fn check(c: Ctx) -> text {
+  "{c.opt?.v ?? 0}{c.opt?.s ?? \"\"} {c.items[0].v}{c.items[0].s}"
+}
+
+fn main() {
+  c = Ctx { opt: Ex { v: 9, s: "o" }, items: [Ex { v: 8, s: "i" }] };
+  for round in 0..2 {
+    got = run_all(c);
+    assert(got == "1055lit! 1031m30! 1004b! 1031m30! 1001a! 1002m2! 1031m30! 1052m52! 1031m30! 1009o! 1008i! 1031m30! ", "round {round}: {got}");
+  }
+  assert(check(c) == "9o 8i", "the parameter read back: {check(c)}");
+  println("ok");
+}
