@@ -1,0 +1,78 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// `@FR-O-Buffer` — A BRANCH ARM CALLING THROUGH A FUNCTION VALUE IS COPIED INTO THE BUFFER.
+// A vector-answering body whose tail is a branch answers its return buffer on every arm.  An arm
+// that calls through a function value cannot hand that call the buffer: the call makes a store
+// of its own, so the arm copies it into the buffer, as the tail's forward copy does, and the
+// store goes with the arm's local.  A `vector<T>?` body keeps a null answer null.
+//
+// The arms: an `if` and a `match` in a named function, a nested `if`, a lambda forwarding a
+// captured value, and the optional twin answering null and a vector.  Each is called 3 and then
+// 30 times; each loop counts the live stores inside it, and the values are computed by hand.
+//
+// @falsified-at: pending — `LOFT_NO_VALUE_CALL_ARM_COPY=1` leaves each value-call arm as it
+//   stands; while the run-time hand-up stands it frees that arm's store at the frame's return,
+//   so this cell answers alike (the hand-up's sentinel reads one free per such arm).  It
+//   falsifies once that hand-up is removed.
+// CHANNEL: the values and the live-store counts.
+// @ARMED: LOFT_STRICT_STORES=1
+// HOLDS: every count equal at 3 and 30, every value, on both backends.
+
+fn live() -> integer {
+  t = "{store_memory()}";
+  at = t.find("stores: ") ?? 0;
+  rest = t[at + 8..t.size()];
+  rest[0..rest.find(" ") ?? 0] as integer ?? -1
+}
+
+fn by_if(f: fn(integer) -> vector<integer>, k: integer) -> vector<integer> {
+  if k < 2 { f(k) } else { [9] }
+}
+fn by_match(f: fn(integer) -> vector<integer>, k: integer) -> vector<integer> {
+  match k {
+    0 => f(k),
+    1 => [1],
+    _ => f(k + 1)
+  }
+}
+fn nested(f: fn(integer) -> vector<integer>, k: integer) -> vector<integer> {
+  if k < 2 {
+    if k == 0 { f(k) } else { [1] }
+  } else {
+    f(k)
+  }
+}
+fn maybe(f: fn(integer) -> vector<integer>?, k: integer) -> vector<integer>? {
+  if k < 2 { f(k) } else { [9] }
+}
+
+fn run(m: integer) -> integer {
+  g = fn(k: integer) -> vector<integer> { [k, k] };
+  o = fn(k: integer) -> vector<integer>? { if k == 0 { null } else { [k, k, k] } };
+  w = fn(k: integer) -> vector<integer> { if k < 2 { g(k) } else { [9] } };
+  s = 0;
+  for i in 0..m {
+    k = i % 3;
+    s += len(by_if(g, k));
+    s += len(by_match(g, k)) * 10;
+    s += len(nested(g, k)) * 100;
+    s += len(w(k)) * 1000;
+    r = maybe(o, k);
+    if r == null { s += 10000; } else { s += len(r) * 100000; }
+  }
+  s
+}
+
+fn main() {
+  b3 = live();
+  a = run(3);
+  d3 = live() - b3;
+  b30 = live();
+  c = run(30);
+  d30 = live() - b30;
+  // k = 0, 1, 2 answer: by_if 2, 2, 1; by_match 2, 1, 2; nested 2, 1, 2; w 2, 2, 1;
+  // maybe null, 3, 1.
+  assert(a == 5 + 50 + 500 + 5000 + 10000 + 400000, "three calls {a}");
+  assert(c == 10 * (5 + 50 + 500 + 5000 + 10000 + 400000), "thirty calls {c}");
+  assert(d3 == d30, "live stores {d3} after 3, {d30} after 30");
+}
