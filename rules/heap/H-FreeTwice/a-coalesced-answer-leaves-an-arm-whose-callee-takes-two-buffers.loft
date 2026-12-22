@@ -1,0 +1,66 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @catches: LOFT_NO_GUARDED_RELEASE_VAR — the switch leaves the `??` temp released in the arm that hands it out, which is what this program checks.
+// `@FR-H-FreeTwice` — A `??` ANSWER LEAVES THE ARM IT IS MADE IN WHEN ITS CALLEE TAKES TWO
+// BUFFERS.
+//
+// `two` is handed a buffer for its answer and one for the vectors `holds` builds, so the arm's
+// release of the `??` temp stands behind a test per buffer.  The arm hands that temp out: its
+// record is the function's answer, released once by the caller.
+//
+// Hand-computed: raw answers got = 5; k = 1 answers ex(33); k = 9 answers null, so got = 5.  The
+// record made after each call (77) must not land in the answer's store.
+//
+// @falsified-at: 4f8ea80fb8 — interpret exit 1 -> 0, native exit 1 -> 0
+// CHANNEL: the re-free refusal, both backends.
+// ARMED: no instrument — a second free stops the program by default on both trees.
+// WITNESS: main stops with `a store was freed twice: store #9` (interpret), `store #7` (native).
+// HOLDS: no assertion fails on either tree.
+
+struct X { n: integer, v: vector<integer> }
+
+fn ex(n: integer) -> X { X { n: n, v: [n, n] } }
+fn ds(k: integer) -> vector<integer> { if k > 5 { return [k]; } [k, k + 1] }
+
+fn holds(k: integer) -> boolean {
+  deps = ds(k);
+  seen: vector<integer> = [];
+  for _ in 0..3 {
+    next: vector<integer> = [];
+    for d in deps {
+      if seen.contains(d) { continue; }
+      seen += [d];
+      if d == 4 { return true; }
+      next += ds(d + 1);
+    }
+    deps = next;
+  }
+  false
+}
+
+fn two(x: X, k: integer) -> X? {
+  if k == 9 { return null; }
+  if holds(k) { return ex(33); }
+  ex(x.n + 1)
+}
+
+fn returned(raw: boolean, k: integer) -> X {
+  got = ex(5);
+  return if raw { got } else { two(got, k) ?? got };
+}
+
+fn as_tail(raw: boolean, k: integer) -> X {
+  got = ex(5);
+  if raw { got } else { two(got, k) ?? got }
+}
+
+fn show(r: X) -> text { q = ex(77); "{r.n}{r.v[1] ?? 0}{q.n}" }
+
+fn main() {
+  assert(show(returned(true, 1)) == "5577" && show(returned(true, 9)) == "5577", "the raw arm");
+  assert(show(returned(false, 1)) == "333377", "the callee's answer");
+  assert(show(returned(false, 9)) == "5577", "the default");
+  assert(show(as_tail(true, 1)) == "5577" && show(as_tail(true, 9)) == "5577", "the raw arm, a tail");
+  assert(show(as_tail(false, 1)) == "333377", "the callee's answer, a tail");
+  assert(show(as_tail(false, 9)) == "5577", "the default, a tail");
+}

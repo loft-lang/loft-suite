@@ -1,0 +1,62 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#2954 — in a closure, a local that already holds a record is bound again from a captured one.
+// @FR-B-Copy — the later bind copies too, whether the capture is read whole or out of the cell a
+// closure's own write makes of it, and the store the local held is released.
+// Values by hand: the local answers its own write, the variable its own.
+//
+// @catches: LOFT_NO_CAPTURE_ARM_COPY
+// @falsified-at: 4f8ea80fb8 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0,
+// native exit 1 -> 0, native 1 assertion failures -> 0
+// CHANNEL: assertion failures, both backends.
+// WITNESS: main says `through a branch: got 11 9 11, want 11 9 7`.
+// HOLDS: nothing leaks on this tree.
+struct S { n: integer }
+enum E { A { a: integer }, B }
+
+fn made(n: integer) -> S? { if n > 0 { S { n: n } } else { null } }
+fn mark(n: integer) -> E? { if n > 0 { A { a: n } } else { null } }
+fn num(s: S?) -> integer { if s == null { -1 } else { s.n } }
+fn enumed(e: E?) -> integer { match e { A { a } => a, B => -2, null => -9 } }
+
+fn whole() {
+  d = S { n: 7 };
+  a = fn() -> integer { x = S { n: 4 }; y = x.n; x = d; x.n += y; x.n };
+  assert_eq("{a()} {d.n}", "11 7", "a plain rebind");
+  b = fn(c: boolean) -> integer { x = S { n: 4 }; y = x.n; x = if c { d } else { S { n: 5 } }; x.n += y; x.n };
+  assert_eq("{b(true)} {b(false)} {d.n}", "11 9 7", "through a branch");
+  l = fn() -> integer { x = S { n: 1 }; for i in 0..4 { x = if i % 2 == 0 { x } else { d }; x.n += 2; } x.n };
+  assert_eq("{l()} {d.n}", "9 7", "in a loop");
+}
+
+fn cells() {
+  d = made(7);
+  a = fn(k: integer) -> text {
+    x = made(4);
+    if k == 0 { x = d; } else { x = if k == 1 { d } else { made(5) }; }
+    if x != null { x.n += 2; }
+    r = "{num(x)} {num(d)}";
+    d = made(50);
+    r += " {num(x)}";
+    d = null;
+    r += " {num(x)} {num(d)}";
+    d = made(7);
+    r
+  };
+  assert_eq("{a(0)}; {a(1)}; {a(2)}; {num(d)}", "9 7 9 9 -1; 9 7 9 9 -1; 7 7 7 7 -1; 7", "a nullable record");
+  e = mark(7);
+  b = fn(k: integer) -> text {
+    x = mark(4);
+    if k == 0 { x = e; } else { x = if k == 1 { e } else { mark(5) }; }
+    e = mark(50);
+    r = "{enumed(x)}";
+    e = null;
+    r += " {enumed(x)} {enumed(e)}";
+    e = mark(7);
+    r
+  };
+  assert_eq("{b(0)}; {b(1)}; {b(2)}; {enumed(e)}", "7 7 -9; 7 7 -9; 5 5 -9; 7", "a nullable struct-enum");
+}
+
+fn main() { whole(); cells(); }

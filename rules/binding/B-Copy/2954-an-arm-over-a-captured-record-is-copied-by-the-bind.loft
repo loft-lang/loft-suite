@@ -1,0 +1,71 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#2954 — in a closure, a local bound through a branch to a captured record.
+// @FR-B-Copy — the bind copies whichever arm hands the record over: a write through the local
+// leaves the captured variable alone, and a write of the variable leaves the local alone.
+// Values by hand: the local is written after the bind and answers its own value; the variable
+// answers what it held.  An arm that reads a field, and an absent record, keep what they are.
+//
+// @falsified-at: 4f8ea80fb8 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0,
+// native exit 1 -> 0, native 1 assertion failures -> 0
+// CHANNEL: assertion failures, both backends.
+// WITNESS: main says `an if: got 9 9 6, want 9 7 6`: the write reached the captured record.
+// HOLDS: no store is leaked on either tree.
+struct S { n: integer }
+struct T { n: text, v: vector<text> }
+struct H { s: S }
+enum E { A { a: integer }, B }
+
+fn made(n: integer) -> S? { if n > 0 { S { n: n } } else { null } }
+fn lined(n: text) -> T { T { n: n, v: [n] } }
+fn num(s: S?) -> integer { if s == null { -1 } else { s.n } }
+fn enumed(e: E?) -> integer { match e { A { a } => a, B => -2, null => -9 } }
+fn text_of(t: T) -> text { "{t.n}{len(t.v)}" }
+
+fn branches() {
+  d = S { n: 7 };
+  a = fn(c: boolean) -> integer { x = if c { d } else { S { n: 4 } }; x.n += 2; x.n };
+  assert_eq("{a(true)} {d.n} {a(false)}", "9 7 6", "an if");
+  b = fn(k: integer) -> integer { x = if k == 0 { S { n: 1 } } else if k == 1 { d } else { S { n: 4 } }; x.n += 2; x.n };
+  assert_eq("{b(1)} {d.n} {b(0)} {b(2)}", "9 7 3 6", "an else-if");
+  m = fn(k: integer) -> integer { x = match k { 0 => d, 1 => { d }, _ => S { n: 4 } }; x.n += 2; x.n };
+  assert_eq("{m(0)} {m(1)} {d.n} {m(2)}", "9 9 7 6", "a match");
+  w = fn(c: boolean) -> integer { x = if c { d } else { S { n: 4 } }; d.n = 50; x.n };
+  assert_eq("{w(true)} {d.n}", "7 50", "the variable written after the bind");
+}
+
+fn coalesces() {
+  u = made(0);
+  p = made(3);
+  d = S { n: 7 };
+  a = fn() -> integer { x = u ?? d; x.n += 2; x.n };
+  assert_eq("{a()} {d.n}", "9 7", "the default");
+  b = fn() -> integer { x = p ?? d; x.n += 2; x.n };
+  assert_eq("{b()} {num(p)} {d.n}", "5 3 7", "the subject");
+  c = fn() -> integer { x = u ?? u ?? d; x.n += 2; x.n };
+  assert_eq("{c()} {d.n}", "9 7", "a chain");
+  e = fn(k: boolean) -> integer { x = if k { u ?? d } else { d }; x.n += 2; x.n };
+  assert_eq("{e(true)} {e(false)} {d.n}", "9 9 7", "in an arm");
+}
+
+fn kinds() {
+  d = lined("a");
+  a = fn(c: boolean) -> text { x = if c { d } else { lined("z") }; x.n += "!"; x.v += ["w"]; text_of(x) };
+  assert_eq("{a(true)} {a(true)} {text_of(d)} {a(false)}", "a!2 a!2 a1 z!2", "a record that owns text and a vector");
+  g: E = A { a: 7 };
+  b = fn(c: boolean) -> integer { x = if c { g } else { B }; g = A { a: 50 }; enumed(x) };
+  assert_eq("{b(true)} {enumed(g)}", "7 50", "a struct-enum");
+}
+
+fn kept() {
+  z = made(0);
+  h = H { s: S { n: 3 } };
+  d = S { n: 7 };
+  a = fn(c: boolean) -> integer { x = if c { z } else { made(4) }; num(x) };
+  assert_eq("{a(true)} {a(false)}", "-1 4", "an absent record");
+  b = fn(c: boolean) -> integer { x = if c { h.s } else { d }; x.n + d.n };
+  assert_eq("{b(true)} {b(false)}", "10 14", "a field beside it");
+}
+
+fn main() { branches(); coalesces(); kinds(); kept(); }

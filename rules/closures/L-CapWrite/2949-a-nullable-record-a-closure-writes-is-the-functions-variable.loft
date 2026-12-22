@@ -1,0 +1,92 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// `@FR-L-CapWrite` — A NULLABLE RECORD A CLOSURE WRITES IS THE FUNCTION'S OWN VARIABLE
+// (loft#2949).
+//
+// What a closure assigns to a captured `S?` or struct-enum `E?` is what the function reads
+// after the call, and what the function assigns is what the closure reads: from absent to
+// present and back, from a call, a literal, a literal that reads the value it replaces, a
+// `??`, a closure nested in the closure, and a second closure over the same variable.
+//
+// Hand-computed: each assertion's right side is the value the last write before it gave.
+//
+// @falsified-at: 4f8ea80fb8 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0,
+// native exit 1 -> 0, native 1 assertion failures -> 0
+// CHANNEL: assertion failures, both backends.
+// WITNESS: main says `written absent`: 1 closure write of null leaves the record present.
+// HOLDS: no store is leaked on either tree.
+
+struct S { n: integer, t: text }
+enum E { A { a: integer }, B }
+
+fn ms(n: integer) -> S? { if n > 0 { S { n: n, t: "s{n}" } } else { null } }
+fn me(n: integer) -> E? { if n > 0 { A { a: n } } else { null } }
+fn sn(s: S?) -> integer { if s == null { -1 } else { s.n } }
+fn st(s: S?) -> text { if s == null { "none" } else { s.t } }
+fn ea(e: E?) -> integer { match e { A { a } => a, B => -2, null => -9 } }
+
+fn from_a_call() {
+  v = ms(1);
+  f = fn(n: integer) { v = ms(n); };
+  f(3);
+  assert(sn(v) == 3 && st(v) == "s3", "a present value replaced: {sn(v)}");
+  f(0);
+  assert(v == null, "written absent");
+  f(4);
+  assert(sn(v) == 4, "present again: {sn(v)}");
+  v = ms(6);
+  f(7);
+  assert(sn(v) == 7, "after the function's own write: {sn(v)}");
+}
+
+fn from_a_literal() {
+  v: S? = S { n: 10, t: "ten" };
+  f = fn() -> integer { v = S { n: sn(v) + 1, t: "{st(v)}+" }; sn(v) };
+  r = f();
+  assert(r == 11 && sn(v) == 11 && st(v) == "ten+", "reads what it replaces: {r} {st(v)}");
+  v = null;
+  assert(f() == 0 && st(v) == "none+", "from absent: {st(v)}");
+}
+
+fn an_enum() {
+  v: E? = A { a: 10 };
+  f = fn() -> integer { v = A { a: ea(v) + 1 }; ea(v) };
+  r = f();
+  assert(r == 11 && ea(v) == 11, "an enum literal: {r}");
+  v = B;
+  assert(ea(v) == -2, "a unit variant");
+  g = fn(n: integer) { v = me(n); };
+  g(0);
+  assert(ea(v) == -9, "an enum written absent");
+  g(3);
+  assert(ea(v) == 3, "an enum from a call");
+}
+
+fn a_default() {
+  v = ms(0);
+  d = S { n: 7, t: "d" };
+  f = fn() { v = v ?? d; };
+  f();
+  assert(sn(v) == 7 && d.n == 7, "the default taken");
+  f();
+  assert(sn(v) == 7, "and kept");
+}
+
+fn two_closures() {
+  v = ms(1);
+  read = fn() -> integer { sn(v) };
+  write = fn(n: integer) { v = ms(n); };
+  write(2);
+  assert(read() == 2 && sn(v) == 2, "one closure reads what another wrote: {read()}");
+  outer = fn() { inner = fn() { v = ms(5); }; inner(); };
+  outer();
+  assert(read() == 5, "a nested closure's write: {read()}");
+}
+
+fn main() {
+  from_a_call();
+  from_a_literal();
+  an_enum();
+  a_default();
+  two_closures();
+}

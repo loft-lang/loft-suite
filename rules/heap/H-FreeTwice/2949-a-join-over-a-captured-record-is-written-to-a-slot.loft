@@ -1,0 +1,47 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @catches: LOFT_NO_COALESCE_NAME — the switch writes the join to the slot directly, whose copy then releases the captured record, which is what this program reads.
+// `@FR-H-FreeTwice` — A JOIN OVER A CAPTURED RECORD, WRITTEN TO A SLOT, RELEASES IT ONCE
+// (loft#2949).
+//
+// `h.v = u ?? d`, an `if` or a `match` whose arm is a captured record copies that record into
+// the slot: the variable the closure captured stays the function's, so it reads the same after
+// the call, and calling twice releases nothing twice.
+//
+// Hand-computed: d.n is 7 throughout; the slot holds 7 where the default or the arm is taken.
+//
+// @falsified-at: 4f8ea80fb8 — interpret exit 1 -> 0, native exit 1 -> 0
+// CHANNEL: the re-free refusal, both backends.
+// ARMED: no instrument — a second free stops the program by default on both trees.
+// WITNESS: main stops with `a store was freed twice: store #2` (interpret), `store #0` (native).
+// HOLDS: no assertion fails on either tree.
+
+struct S { n: integer, t: text }
+struct H { v: S? }
+
+fn ms(n: integer) -> S? { if n > 0 { S { n: n, t: "s{n}" } } else { null } }
+fn sn(s: S?) -> integer { if s == null { -1 } else { s.n } }
+
+fn main() {
+  d = S { n: 7, t: "d" };
+  h = H { v: null };
+
+  coalesce = fn(n: integer) { h.v = ms(n) ?? d; };
+  coalesce(0);
+  coalesce(0);
+  assert(sn(h.v) == 7 && d.n == 7, "the captured default: {sn(h.v)} {d.n}");
+  coalesce(3);
+  assert(sn(h.v) == 3 && d.n == 7, "the value: {sn(h.v)} {d.n}");
+
+  branch = fn(c: boolean) { h.v = if c { d } else { ms(4) }; };
+  branch(true);
+  branch(true);
+  assert(sn(h.v) == 7 && d.n == 7, "an if arm: {sn(h.v)} {d.n}");
+  branch(false);
+  assert(sn(h.v) == 4 && d.n == 7, "the other arm: {sn(h.v)} {d.n}");
+
+  arm = fn(k: integer) { h.v = match k { 1 => d, _ => ms(5) }; };
+  arm(1);
+  arm(1);
+  assert(sn(h.v) == 7 && d.n == 7 && d.t == "d", "a match arm: {sn(h.v)} {d.n}");
+}
