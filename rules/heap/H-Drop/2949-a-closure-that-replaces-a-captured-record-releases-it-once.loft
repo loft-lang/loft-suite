@@ -1,0 +1,82 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// `@FR-H-Drop` — A CLOSURE THAT REPLACES A CAPTURED RECORD RELEASES IT ONCE (loft#2949).
+//
+// A captured local is a local whichever side of the closure writes it: what a write displaces
+// is released then, a null written to it releases what it held, and the last value is released
+// where the function ends.  The drop hook writes a trace FILE, which `main` compares.
+//
+// By hand, for `whole`: the first write displaces nothing (one), the second displaces 1 (two),
+// the null displaces 2 (null), the third displaces nothing (three), and 3 goes at the end.
+// `from_call` is the same with the record made by a call, `kept` never written by its function.
+//
+// @falsified-at: PENDING
+
+struct D { n: integer }
+
+fn trace_path() -> text { "loft_2949_drop_trace.tmp" }
+
+fn note(s: text) {
+  cur = file(trace_path()).content() ?? "";
+  if cur != "" { cur += ","; }
+  cur += s;
+  bytes: vector<u8> = [];
+  for c in cur { bytes += [c as u8 ?? 0]; }
+  if !write_bytes(trace_path(), bytes) { println("trace write failed"); }
+}
+
+fn drain() -> text {
+  cur = file(trace_path()).content() ?? "";
+  empty: vector<u8> = [];
+  if !write_bytes(trace_path(), empty) { println("trace clear failed"); }
+  cur
+}
+
+operator drop(self: D) { note("d{self.n}"); }
+
+fn make(n: integer) -> D? { if n > 0 { D { n: n } } else { null } }
+fn held(d: D?) -> integer { if d == null { -1 } else { d.n } }
+
+fn whole() {
+  u: D? = null;
+  w = fn(k: integer) { u = D { n: k }; };
+  w(1);
+  note("one{held(u)}");
+  w(2);
+  note("two{held(u)}");
+  u = null;
+  note("null{held(u)}");
+  w(3);
+  note("three{held(u)}");
+}
+
+fn from_call() {
+  u = make(1);
+  w = fn(k: integer) { u = make(k); };
+  w(2);
+  note("two{held(u)}");
+  w(0);
+  note("none{held(u)}");
+  w(4);
+  note("four{held(u)}");
+}
+
+fn kept() {
+  u = make(5);
+  w = fn() { u = D { n: 6 }; };
+  w();
+  note("end");
+}
+
+fn main() {
+  _ = drain();
+  whole();
+  got = drain();
+  assert(got == "one1,d1,two2,d2,null-1,three3,d3", "a literal: {got}");
+  from_call();
+  got = drain();
+  assert(got == "d1,two2,d2,none-1,four4,d4", "a call: {got}");
+  kept();
+  got = drain();
+  assert(got == "d5,end,d6", "never read outside: {got}");
+}
