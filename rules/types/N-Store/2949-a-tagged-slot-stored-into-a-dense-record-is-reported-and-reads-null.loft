@@ -1,0 +1,82 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-N-Store` for an `S?` that is read out of the slot that stores it: a struct field, a
+// `vector<S?>` element and a variable a closure writes (`@FR-L-CapWrite`).  Handed to a
+// parameter, a `&` parameter, a struct literal's field or an appended element of the dense `S`,
+// it is reported once, and an absent one arrives as null (`@FR-L-Null-Which`), never as the
+// record the slot held before.  A present one arrives as itself.
+//
+// Each fn carries exactly one report; every value is hand-computed: the slot holds `n: 7`,
+// is emptied, and `rd` answers -55 for null and `n + 1` for a record.
+//
+// @falsified-at: ff82b08b4b — interpret FAIL -> ok, native FAIL -> ok
+//   CHANNEL: the expected warnings, one per fn, and the asserts.
+//   ARMED: no instrument.
+//   WITNESS: "expected warnings not found for: cell_arg, …"; run bare, `rd` of an emptied field
+//     answers 8, the record the slot held before, where null answers -55.
+//   HOLDS: every present value on both trees; no leak on either.
+struct R { n: integer }
+struct H { r: R? }
+struct P { r: R }
+
+fn rec(b: boolean) -> R? { if b { R { n: 7 } } else { null } }
+fn rd(r: R) -> integer { if r == null { -55 } else { r.n + 1 } }
+fn seen(r: &R) -> integer { got = if r == null { -55 } else { r.n + 1 }; r.n = 50; got }
+
+// @EXPECT_WARNING: a nullable `R?` is stored into parameter 1 of `rd`
+fn field_arg(keep: boolean) -> integer { h = H { r: rec(true) }; if !keep { h.r = null; } rd(h.r) }
+// @EXPECT_WARNING: a nullable `R?` is stored into parameter 1 of `rd`
+fn elem_arg(keep: boolean) -> integer { v: vector<R?> = [rec(true)]; if !keep { v[0] = null; } rd(v[0]) }
+// @EXPECT_WARNING: a nullable `R?` is stored into parameter 1 of `rd`
+fn cell_arg(keep: boolean) -> integer { c = rec(true); f = fn() { if !keep { c = null; } }; f(); rd(c) }
+
+// @EXPECT_WARNING: a nullable `R?` is stored into parameter 1 of `seen`
+fn field_link(keep: boolean) -> integer { h = H { r: rec(true) }; if !keep { h.r = null; } seen(h.r) }
+// @EXPECT_WARNING: a nullable `R?` is stored into parameter 1 of `seen`
+fn elem_link(keep: boolean) -> integer { v: vector<R?> = [rec(true)]; if !keep { v[0] = null; } seen(v[0]) }
+// @EXPECT_WARNING: a nullable `R?` is stored into parameter 1 of `seen`
+fn cell_link(keep: boolean) -> integer { c = rec(true); f = fn() { if !keep { c = null; } }; f(); seen(c) }
+
+// @EXPECT_WARNING: a nullable `R?` is stored into
+fn field_init(keep: boolean) -> integer { h = H { r: rec(true) }; if !keep { h.r = null; } p = P { r: h.r }; p.r.n }
+// @EXPECT_WARNING: a nullable `R?` is stored into
+fn field_push(keep: boolean) -> integer { h = H { r: rec(true) }; if !keep { h.r = null; } v: vector<R> = []; v += [h.r]; v[0]!.n }
+
+// A guard before the closure runs proves nothing of what the closure writes.
+// @EXPECT_WARNING: a nullable `R?` is stored into parameter 1 of `rd`
+fn guard_outside(keep: boolean) -> integer {
+  c = rec(true);
+  f = fn() { if !keep { c = null; } };
+  if c == null { return -1; }
+  f();
+  rd(c)
+}
+// Nor does one in the body that writes it.
+// @EXPECT_WARNING: a nullable `R?` is stored into parameter 1 of `rd`
+fn guard_inside() -> text {
+  c = rec(true);
+  f = fn() -> integer { if c == null { return -1; } r = rd(c); c = null; r };
+  "{f()} {f()}"
+}
+
+fn main() {
+  assert_eq(field_arg(true), 8, "a field, present");
+  assert_eq(field_arg(false), -55, "a field, absent");
+  assert_eq(elem_arg(true), 8, "an element, present");
+  assert_eq(elem_arg(false), -55, "an element, absent");
+  assert_eq(cell_arg(true), 8, "a captured variable, present");
+  assert_eq(cell_arg(false), -55, "a captured variable, absent");
+  assert_eq(field_link(true), 8, "a field through a link, present");
+  assert_eq(field_link(false), -55, "a field through a link, absent");
+  assert_eq(elem_link(true), 8, "an element through a link, present");
+  assert_eq(elem_link(false), -55, "an element through a link, absent");
+  assert_eq(cell_link(true), 8, "a captured variable through a link, present");
+  assert_eq(cell_link(false), -55, "a captured variable through a link, absent");
+  assert_eq(field_init(true), 7, "a literal's field, present");
+  assert(field_init(false) != 7, "a literal's field took the record the slot held before");
+  assert_eq(field_push(true), 7, "an appended element, present");
+  assert(field_push(false) != 7, "an appended element took the record the slot held before");
+  assert_eq(guard_outside(false), -55, "a guard before the closure runs");
+  assert_eq(guard_inside(), "8 -1", "a guard in the body that writes");
+}
