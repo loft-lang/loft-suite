@@ -1,0 +1,84 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-P-Cap-View`, `@FR-P-Cap` — A CAPTURE OF A TUPLE VARIABLE IS A SECOND NAME FOR IT.  A tuple
+// variable held on the stack (a local no `&` links, a by-value parameter) is the subject's own
+// place, and `p`, `p: _` or `p: (…)` at the arm root names that variable: a write through the
+// capture is a write to the variable, a write to the variable is seen through the capture, and a
+// by-value parameter's write stays in the callee.  A tuple with a nullable member, which no `&`
+// can hold, is captured the same way.  `p = …` stays refused (`@FR-P-CapNoAssign`, its own cell).
+//
+// Axes: the variable (a local, a by-value parameter), the member kinds (integer, `integer?`,
+// text), the spelling (`p`, `p: (…)` with member bindings, a guard), the write's direction
+// (through the capture, through the variable), a compound write in a loop, the capture named as
+// the subject itself, and the capture as the arm's answer.  A tuple held in a record is the cell
+// `a-capture-of-a-whole-tuple-is-a-view-of-its-place.loft`.
+//
+// @falsified-at: ce0bfdb5ed — interpret exit 3 -> 0, native exit 3 -> 0
+// @falsified-by: tests/falsified/a-capture-of-a-tuple-variable-is-a-second-name-for-it.patch — interpret exit 3 -> 0, native exit 3 -> 0
+//   CHANNEL: a refusal at the first capture of a stack variable, on BOTH backends.
+//   ARMED: nothing.  HOLDS: nothing runs.
+
+fn first_nine(t: (integer, integer)) -> integer {
+  match t { p => { p.0 = 9; } }
+  t.0 + t.1
+}
+
+fn by_guard(t: (integer, integer)) -> integer {
+  match t { p if p.0 > 5 => { p.1 = 100; } p => { p.1 = 7; } }
+  t.1
+}
+
+fn whole(t: (integer, text)) -> (integer, text) {
+  match t { (0, _) => (0, "z"), p => p }
+}
+
+fn test_a_local() {
+  t = (1, 2);
+  match t { p => { p.0 = 9; } }
+  assert_eq(t.0, 9, "the write reaches the variable");
+  assert_eq(t.1, 2, "the other member is kept");
+}
+
+fn test_a_by_value_parameter() {
+  a = (1, 2);
+  assert_eq(first_nine(a), 11, "the write reaches the parameter");
+  assert_eq(a.0, 1, "the caller's tuple is not written");
+  assert_eq(by_guard((9, 1)), 100, "a guarded arm writes the parameter");
+  assert_eq(by_guard((1, 1)), 7, "and the arm after it");
+}
+
+fn test_member_kinds() {
+  t = (1, 2 as integer?);
+  match t { p => { p.1 = null; p.0 = 9; } }
+  assert_eq(t.0, 9, "an integer member beside a nullable one");
+  assert_eq(t.1 ?? -1, -1, "the nullable member is written null");
+  s = ("ab", 2);
+  match s { q => { q.0 = "zz{q.1}"; } }
+  assert_eq(s.0, "zz2", "a text member");
+}
+
+fn test_both_directions() {
+  t = (1, 2);
+  seen = 0;
+  match t { p => { t = (5, 6); seen = p.0; } }
+  assert_eq(seen, 5, "a write to the variable is seen through the capture");
+  u = (1, 2);
+  match u { p: (a, b) => { p.0 = 9; seen = a * 100 + p.0 * 10 + b; } }
+  assert_eq(seen, 192, "member bindings keep the value matched; the capture sees the write");
+}
+
+fn test_a_loop_and_the_same_name() {
+  t = (1, 2);
+  for i in 0..3 { match t { p => { p.0 += i; } } }
+  assert_eq(t.0, 4, "1 + 0 + 1 + 2");
+  match t { t => { t.0 = 9; } }
+  assert_eq(t.0, 9, "a capture named as the subject");
+  t = (1, 1);
+  assert_eq(t.0, 1, "after the arm the name is the variable again, and assigned");
+}
+
+fn test_the_answer() {
+  (a, b) = whole((4, "xy"));
+  assert_eq("{a}{b}", "4xy", "the capture as the arm's answer");
+}
