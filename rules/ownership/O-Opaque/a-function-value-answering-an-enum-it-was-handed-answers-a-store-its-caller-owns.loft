@@ -1,0 +1,72 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// `@FR-O-Opaque` — A FUNCTION VALUE ANSWERING AN ENUM IT WAS HANDED ANSWERS A STORE ITS CALLER OWNS.
+// An enum whose variants hold fields lives in a store, as a record does.  A function made a
+// value that answers such an enum from its parameter — the parameter itself, a field, an
+// element, `null` or the parameter, the parameter or a fresh variant — answers a copy in its
+// return buffer, and a lambda answering its parameter does too, so the caller owns and frees
+// every answer it binds.  The parameters' own values are read again after the calls.
+//
+// Each function is called through a fn-typed parameter (a lambda through a local) 3 and then
+// 30 times; each answer is bound to a local; each loop counts the live stores inside it, and
+// the values are computed by hand.
+//
+// @falsified-at: df62b7e697 with the interpreter's run-time hand-up removed, before enum
+//   answers joined the value bodies — interpret exit 0 -> 1 (a store freed twice, `r3` then
+//   `r2`); with the value bodies made but the call still reading a lambda's enum as a borrow,
+//   33 stores never freed.
+// CHANNEL: the values, the parameters' values after the calls, and the live-store counts.
+// @ARMED: LOFT_STRICT_STORES=1
+// HOLDS: every count equal at 3 and 30, every value, on both backends.
+
+struct P { n: integer, t: text }
+enum Sh { Dot { p: P }, Box { w: integer } }
+struct H { s: Sh, v: vector<Sh> }
+
+fn live() -> integer {
+  t = "{store_memory()}";
+  at = t.find("stores: ") ?? 0;
+  rest = t[at + 8..t.size()];
+  rest[0..rest.find(" ") ?? 0] as integer ?? -1
+}
+
+fn val(s: Sh?) -> integer { match s { Dot { p } => p.n, Box { w } => w * 10, _ => 1000 } }
+fn maybe(s: Sh, k: integer) -> Sh? { if k == 0 { null } else { s } }
+fn field(h: H) -> Sh { h.s }
+fn elem(h: H, k: integer) -> Sh { h.v[k]! }
+fn join(s: Sh, k: integer) -> Sh { if k == 1 { s } else { Sh::Box { w: k } } }
+
+fn run(fm: fn(Sh, integer) -> Sh?, ff: fn(H) -> Sh, fe: fn(H, integer) -> Sh, fj: fn(Sh, integer) -> Sh, h: H, m: integer) -> integer {
+  q = Sh::Dot { p: P { n: 4, t: "q" } };
+  lp = fn(s: Sh) -> Sh { s };
+  s = 0;
+  for i in 0..m {
+    k = i % 3;
+    r1 = fm(h.s, k); s += val(r1);
+    r2 = ff(h); s += val(r2);
+    r3 = fe(h, k % 2); s += val(r3);
+    r4 = fj(q, k); s += val(r4);
+    r5 = lp(h.s); s += val(r5);
+  }
+  s + val(q)
+}
+
+fn main() {
+  h = H { s: Sh::Dot { p: P { n: 2, t: "h" } }, v: [Sh::Box { w: 3 }, Sh::Dot { p: P { n: 5, t: "e" } }] };
+  // (Three calls first, one of each `k`: the C build sets up a few stores the first time each
+  // branch calls through a value, kept to the end, which no later call adds to.)
+  w = run(maybe, field, elem, join, h, 3);
+  b3 = live();
+  a = run(maybe, field, elem, join, h, 3);
+  d3 = live() - b3;
+  b30 = live();
+  c = run(maybe, field, elem, join, h, 30);
+  d30 = live() - b30;
+  // k = 0, 1, 2 answer: maybe null, 2, 2; field 2 each; elem 30, 5, 30; join 0, 4, 20;
+  // lp 2 each — 1105 per three calls, and `q` reads 4 after them.
+  assert(w == 1105 + 4, "the first three calls {w}");
+  assert(a == 1105 + 4, "three calls {a}");
+  assert(c == 10 * 1105 + 4, "thirty calls {c}");
+  assert(val(h.s) == 2 && val(h.v[1]) == 5, "the parameters keep their values");
+  assert(d3 == d30, "live stores {d3} after 3, {d30} after 30");
+}
