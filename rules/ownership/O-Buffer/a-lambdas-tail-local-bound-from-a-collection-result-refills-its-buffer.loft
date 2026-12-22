@@ -1,0 +1,103 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// `@FR-O-Buffer` — A LAMBDA'S TAIL LOCAL BOUND FROM A COLLECTION RESULT REFILLS ITS BUFFER.
+// A lambda answering a collection is handed a buffer by each call through its value, and its
+// answer is that buffer.  When its tail is a local (`{ r = xs.map(…); r }`) the buffer is that
+// local, so binding the local to a collection built elsewhere — a `map`, a `filter`, a
+// comprehension — refills the buffer with it, as a write through a `&vector` does.  The named
+// function with the same body copies its local into its buffer at the tail; the two answer
+// alike and hold nothing per call.
+//
+// The forms: a `map`, a `filter` and a comprehension bound to the tail local of a lambda, each
+// called through its value 3 and then 30 times, and the named function with the `map` body
+// called directly and through a value.  Each loop answers the live stores inside it.
+//
+// @falsified-at: pending — `LOFT_NO_BUFFER_ARG_REFILL=1` rebinds the buffer; while the run-time
+//   hand-up stands it frees the dropped buffer at the lambda's return, so this cell answers alike
+//   (the M11 sentinel reads one B per call); it falsifies once that hand-up is removed.
+// CHANNEL: the values, and the live-store counts inside each loop, at 3 and 30 passes.
+// ARMED: the M11 sentinel (`probes/p4s7/m11-b-frame-sentinel.patch`, B): while the run-time
+//   hand-up stands it frees, at the lambda's return, the buffer a rebound local dropped, so
+//   the live-store counts cannot move; the sentinel reads one B per call there.
+// HOLDS: the values and the live-store counts are equal on both trees while the hand-up
+//   stands; the counts are this program's channel once it is removed.
+
+fn live() -> integer {
+  t = "{store_memory()}";
+  at = t.find("stores: ") ?? 0;
+  rest = t[at + 8..t.size()];
+  rest[0..rest.find(" ") ?? 0] as integer ?? -1
+}
+
+fn named(v: integer) -> vector<integer> {
+  xs = [1, 2];
+  r = xs.map(|x| { x + v });
+  r
+}
+
+fn lam_map(n: integer) -> integer {
+  g = fn(v: integer) -> vector<integer> { xs = [1, 2]; r = xs.map(|x| { x + v }); r };
+  t = 0;
+  for i in 0..n {
+    m = g(7 + i);
+    t += m[1] ?? 0;
+  }
+  assert(t == 9 * n + n * (n - 1) / 2, "lambda map: {t}");
+  live()
+}
+
+fn lam_filter(n: integer) -> integer {
+  g = fn(v: integer) -> vector<integer> { xs = [1, 2, 9]; r = xs.filter(|x| { x < v }); r };
+  t = 0;
+  for _i in 0..n {
+    m = g(7);
+    t += len(m) * 10 + (m[1] ?? 0);
+  }
+  assert(t == 22 * n, "lambda filter: {t}");
+  live()
+}
+
+fn lam_comprehension(n: integer) -> integer {
+  g = fn(v: integer) -> vector<integer> { r = [for x in 1..4 { x * v }]; r };
+  t = 0;
+  for _i in 0..n {
+    m = g(2);
+    t += len(m) * 100 + (m[2] ?? 0);
+  }
+  assert(t == 306 * n, "lambda comprehension: {t}");
+  live()
+}
+
+fn named_direct(n: integer) -> integer {
+  t = 0;
+  for i in 0..n {
+    m = named(7 + i);
+    t += m[1] ?? 0;
+  }
+  assert(t == 9 * n + n * (n - 1) / 2, "named direct: {t}");
+  live()
+}
+
+fn named_value(n: integer) -> integer {
+  g = named;
+  t = 0;
+  for i in 0..n {
+    m = g(7 + i);
+    t += m[1] ?? 0;
+  }
+  assert(t == 9 * n + n * (n - 1) / 2, "named value: {t}");
+  live()
+}
+
+#test
+fn test_a_lambdas_rebound_tail_local_answers_its_buffer() {
+  assert(lam_map(3) == lam_map(30), "map: {lam_map(3)} {lam_map(30)}");
+  assert(lam_filter(3) == lam_filter(30), "filter: {lam_filter(3)} {lam_filter(30)}");
+  assert(lam_comprehension(3) == lam_comprehension(30), "comprehension: {lam_comprehension(3)} {lam_comprehension(30)}");
+}
+
+#test
+fn test_the_named_twin_answers_alike() {
+  assert(named_direct(3) == named_direct(30), "direct: {named_direct(3)} {named_direct(30)}");
+  assert(named_value(3) == named_value(30), "value: {named_value(3)} {named_value(30)}");
+}
