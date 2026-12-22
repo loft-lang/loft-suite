@@ -1,0 +1,97 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// The rule this cell guards: `@FR-O-Complete`, with `@FR-B-RefType-Return` and `@FR-N-Default`.
+// @catches: LOFT_NO_NCC_PLACE_SUBJECT — the switch reads a place answer as an owned `??` subject, which the place binds check.
+// @catches: LOFT_NO_HOLDER_ARM_OWNERS — the switch leaves a mint arm's store with no owner, which the mint-arm bind checks.
+//
+// A call declared `-> const &T?` answers a PLACE in a store its caller already holds.  Discharged
+// with a default — the type's own (`x = f(s)?`) or one the program gives (`f(s) ?? T { … }`) —
+// the join is that place on one path and a record this frame builds on the other, so the bound
+// local owns neither: the default's work reference owns the built record, and the caller's
+// local owns the place.  Read as an owned call, the bind moved the place into the local, whose
+// release freed the caller's store a second time.
+//
+// The same holds for a subject that is a value branch of a place on one arm and a minted record
+// on the other (`(if c { f(s) } else { g(s) }) ?? d`): the minted arm keeps its own owner, and
+// the holder of the subject, which releases nothing, does not take that store over.
+//
+// Axes this file MOVES:  the discharge (`?`, `?? T { … }`); present or absent; a second bind of
+//                        the same kind; a bind in a loop; a bind inside a function reading its
+//                        parameter; a copy out of a function; a value-branch subject (two
+//                        place arms; a place arm and a mint arm, each arm taken).
+// Axes it HOLDS FIXED:   one record type with a text and a vector field; the place is element 0
+//                        of a vector field of a local.
+//
+// The controls were already clean: `f(s)!`, a projection subject (`s.parts[0]?`), a `-> T?`
+// callee that answers a field (copied at the call), and the absent path of every form.
+//
+// Values by hand: mk(1) holds one Part "tower" with limbs 7, 8, 9 (three); mk(0) holds none.
+// place(s) answers that Part, or null when there is none; mint(s) answers a new Part "own" with
+// limbs 5 and 6 (two), or null when s holds none.  `?` defaults a Part to "" with no limbs.
+//
+// @falsified-at: eb6c43efab — interpret exit 1 -> 0, native exit 1 -> 0
+//   CHANNEL: the exit on both backends: the first place bind frees the caller's store twice.
+//   ARMED: the leak gate the suite runs with (`LOFT_LEAK_CHECK`), for the mint-arm bind.
+//   HOLDS: every assert on both backends, and no store left at the end.
+
+struct Limb { lb: integer }
+struct Part { pt_name: text, pt_limbs: vector<Limb> }
+struct PartSet { ps_parts: vector<Part> }
+
+fn place(ps: PartSet) -> const &Part? {
+  if len(ps.ps_parts) > 0 { ps.ps_parts[0] } else { null }
+}
+
+fn mint(ps: PartSet) -> Part? {
+  if len(ps.ps_parts) > 0 { Part { pt_name: "own", pt_limbs: [Limb { lb: 5 }, Limb { lb: 6 }] } } else { null }
+}
+
+fn mk(n: integer) -> PartSet {
+  if n == 0 {
+    PartSet { ps_parts: [] }
+  } else {
+    PartSet { ps_parts: [Part { pt_name: "tower", pt_limbs: [Limb { lb: 7 }, Limb { lb: 8 }, Limb { lb: 9 }] }] }
+  }
+}
+
+fn limbs_of(ps: PartSet) -> integer {
+  p = place(ps)?;
+  len(p.pt_limbs)
+}
+
+fn copied(ps: PartSet) -> Part {
+  p = place(ps)?;
+  p
+}
+
+fn main() {
+  ps = mk(1);
+  p = place(ps)?;
+  assert(p.pt_name == "tower" && len(p.pt_limbs) == 3, "type default, present: {p.pt_name}");
+  given = place(ps) ?? Part { pt_name: "dflt", pt_limbs: [] };
+  assert(given.pt_name == "tower" && given.pt_limbs[2].lb == 9, "given default, present: {given.pt_name}");
+  again = place(ps)?;
+  assert(again.pt_limbs[0].lb + p.pt_limbs[1].lb == 15, "a second bind of the same place");
+  total = 0;
+  for _ in 0..4 {
+    q = place(ps)?;
+    total += len(q.pt_limbs);
+  }
+  assert(total == 12, "a bind in a loop: {total}");
+  assert(limbs_of(ps) + limbs_of(ps) == 6, "a bind inside a function");
+  c = copied(ps);
+  assert(c.pt_name == "tower" && len(ps.ps_parts[0].pt_limbs) == 3, "a copy out of a function");
+  yes = len(ps.ps_parts) > 0;
+  two = (if yes { place(ps) } else { place(ps) }) ?? Part { pt_name: "dflt", pt_limbs: [] };
+  assert(two.pt_name == "tower", "two place arms: {two.pt_name}");
+  viewed = (if yes { place(ps) } else { mint(ps) }) ?? Part { pt_name: "dflt", pt_limbs: [] };
+  assert(viewed.pt_name == "tower", "place arm taken: {viewed.pt_name}");
+  minted = (if !yes { place(ps) } else { mint(ps) }) ?? Part { pt_name: "dflt", pt_limbs: [] };
+  assert(minted.pt_name == "own" && len(minted.pt_limbs) == 2, "mint arm taken: {minted.pt_name}");
+  none = mk(0);
+  e = place(none)?;
+  assert(e.pt_name == "" && len(e.pt_limbs) == 0, "type default, absent");
+  d = place(none) ?? Part { pt_name: "dflt", pt_limbs: [] };
+  assert(d.pt_name == "dflt", "given default, absent: {d.pt_name}");
+  assert(len(ps.ps_parts[0].pt_limbs) == 3, "the caller's record is whole");
+}
