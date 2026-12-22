@@ -1,0 +1,64 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// `@FR-O-Buffer` — AN EXPLICIT RETURN THROUGH A FN-REF PARAMETER IS COPIED INTO THE BUFFER.
+// A function answering a record answers it in the buffer its caller hands it.  A call through a
+// function-value PARAMETER answers a store of its own, or the capture of the closure the caller
+// passed, never that buffer: `return f(4);` copies the answer in, as the tail `{ f(4) }` does,
+// and the copy is the caller's.  Handed up as it stood, the caller freed its empty buffer and
+// only the run-time hand-up released the answer.
+//
+// The exits: an explicit `return` read inline and bound, one behind an earlier exit, a capturing
+// lambda, and a lambda answering a record it captured — the copy leaves the capture as it was.
+// A loop calls the inline form 3 and 30 times and answers the live-store count inside it: an
+// owned answer keeps the two equal, while an answer only the hand-up releases is held to the
+// end of the frame that called.
+//
+// @catches: LOFT_NO_RETURN_FNREF_COPY — the switch hands the callee's own store up again: the run-time hand-up releases it only at the frame's end, so each pass holds one store, which is what this program checks.
+// @falsified-at: 5fcb7ee8e9 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 1 assertion failures -> 0
+// @falsified-by: tests/falsified/an-explicit-return-through-a-fn-ref-parameter-is-copied-into-the-buffer.patch — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 1 assertion failures -> 0
+// CHANNEL: the live-store counts inside `passes`, and the values.
+// ARMED: the M11 hand-up sentinel reads one hand-up per call in `passes` with the copy off, none
+//   with it on.
+// HOLDS: the values, panic and refusals are equal with the copy and without it: only the
+//   live-store assertion moves.
+
+struct Pt { x: integer, y: integer }
+
+fn mk_pt(n: integer) -> Pt { return Pt { x: n + 7, y: n * 2 }; }
+fn ret_param(f: fn(integer) -> Pt) -> Pt { return f(4); }
+fn mid_param(n: integer, f: fn(integer) -> Pt) -> Pt {
+  if n > 0 { return f(n); }
+  mk_pt(0)
+}
+
+// The `N` of `stores: N live`.
+fn live() -> integer {
+  t = "{store_memory()}";
+  at = t.find("stores: ") ?? 0;
+  rest = t[at + 8..t.size()];
+  rest[0..rest.find(" ") ?? 0] as integer ?? -1
+}
+
+fn passes(n: integer) -> integer {
+  t = 0;
+  for _i in 0..n { t += ret_param(mk_pt).x; }
+  assert(t == 11 * n, "passes: {t}");
+  live()
+}
+
+fn main() {
+  // mk_pt(4) = 11/8.
+  assert(ret_param(mk_pt).x == 11, "inline {ret_param(mk_pt).x}");
+  q = ret_param(mk_pt);
+  assert(q.y == 8, "bound {q.y}");
+  // mk_pt(3) = 10/6 through the exit; mk_pt(0) = 7/0 at the tail.
+  assert(mid_param(3, mk_pt).x == 10 && mid_param(0, mk_pt).x == 7, "mid {mid_param(3, mk_pt).x}");
+  c = 5;
+  assert(ret_param(fn(i: integer) -> Pt { Pt { x: c, y: i } }).x == 5, "a capture");
+  p = Pt { x: 41, y: 42 };
+  r = ret_param(fn(i: integer) -> Pt { p });
+  r.x = 1;
+  assert(p.x == 41 && r.x == 1 && r.y == 42, "a captured record is copied: {p.x} {r.x}");
+  assert(passes(3) == passes(30), "the live stores grow with the passes: {passes(3)} {passes(30)}");
+  println("ok");
+}

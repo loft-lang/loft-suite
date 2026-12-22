@@ -1,0 +1,67 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A RECORD COPIED FROM A VALUE CALL'S ANSWER IS ABSENT WHERE THE ANSWER IS (`@FR-N-Road`: a
+// whole-record copy tests its source, whatever the source is).  A `-> S?` whose value is a call
+// through a function value answering `S?` copies that answer into its return buffer; its slot's
+// `fn(…) -> S?` says the answer may be nothing, so the copy tests it, as it tests a direct call's.
+// Copied untested, a miss became a record of defaults: `opt_tail(-1, mk_pt)` was present and
+// `.x` read 0.  The call at the tail and at an explicit `return`, mid-body behind other exits;
+// through a parameter, a local and an element of a vector of functions; a plain function, a
+// capturing lambda and a lambda answering only `null`.  Each value is computed by hand.
+//
+// @catches: LOFT_NO_RET_CALL_TEST — the switch copies a call's answer untested again: a miss is handed up as a record of defaults.
+// @falsified-at: 5fcb7ee8e9 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 1 assertion failures -> 0
+// @falsified-by: tests/falsified/2951-a-record-copied-from-a-value-calls-answer-is-absent-where-the-answer-is.patch — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 1 assertion failures -> 0
+// CHANNEL: the asserts: on the pushed head the tail through a parameter answers `0/0` for a miss.
+// HOLDS: the leak gate and the strict store checks on both backends, with the test and without it.
+
+struct Pt { x: integer, y: integer }
+
+fn mk_pt(n: integer) -> Pt? {
+  if n < 0 { return null; }
+  Pt { x: n + 7, y: n * 2 }
+}
+
+fn opt_tail(n: integer, f: fn(integer) -> Pt?) -> Pt? { f(n) }
+fn opt_return(n: integer, f: fn(integer) -> Pt?) -> Pt? { return f(n); }
+fn opt_mid(n: integer, f: fn(integer) -> Pt?) -> Pt? {
+  if n > 100 { return Pt { x: 1, y: 1 }; }
+  if n != 50 { return f(n); }
+  Pt { x: 2, y: 2 }
+}
+fn via_local(n: integer) -> Pt? {
+  g = mk_pt;
+  return g(n);
+}
+fn via_vec(fs: vector<fn(integer) -> Pt?>, n: integer) -> Pt? {
+  f = fs[0];
+  f(n)
+}
+
+fn s(p: Pt?) -> text { if p { "{p.x}/{p.y}" } else { "none" } }
+
+fn main() {
+  // mk_pt(4) = 11/8, mk_pt(3) = 10/6, mk_pt(-1) = none.
+  assert(s(opt_tail(4, mk_pt)) == "11/8", "a tail call's hit: {s(opt_tail(4, mk_pt))}");
+  assert(s(opt_tail(-1, mk_pt)) == "none", "a tail call's miss: {s(opt_tail(-1, mk_pt))}");
+  assert(opt_tail(-1, mk_pt) == null, "a tail call's miss, in place");
+  assert(s(opt_return(3, mk_pt)) == "10/6", "a return's hit: {s(opt_return(3, mk_pt))}");
+  assert(s(opt_return(-1, mk_pt)) == "none", "a return's miss: {s(opt_return(-1, mk_pt))}");
+  missed = opt_return(-2, mk_pt);
+  assert(missed == null, "a return's miss, bound: {s(missed)}");
+  // Behind other exits: 200 takes the literal 1/1, 50 the tail 2/2, 5 the call 12/10.
+  assert(s(opt_mid(200, mk_pt)) == "1/1" && s(opt_mid(50, mk_pt)) == "2/2", "mid, the other exits");
+  assert(s(opt_mid(5, mk_pt)) == "12/10" && s(opt_mid(-5, mk_pt)) == "none", "mid {s(opt_mid(-5, mk_pt))}");
+  assert(s(via_local(1)) == "8/2" && s(via_local(-1)) == "none", "a local {s(via_local(-1))}");
+  fs: vector<fn(integer) -> Pt?> = [mk_pt];
+  assert(s(via_vec(fs, 0)) == "7/0" && s(via_vec(fs, -1)) == "none", "an element {s(via_vec(fs, -1))}");
+  // A capture: n below k answers nothing, otherwise n/k.
+  k = 3;
+  cap = fn(n: integer) -> Pt? { if n < k { null } else { Pt { x: n, y: k } } };
+  assert(s(opt_tail(4, cap)) == "4/3" && s(opt_tail(1, cap)) == "none", "a capture {s(opt_tail(1, cap))}");
+  assert(s(opt_return(9, cap)) == "9/3" && s(opt_return(2, cap)) == "none", "a capture, return");
+  nul = fn(n: integer) -> Pt? { null };
+  assert(s(opt_tail(9, nul)) == "none" && s(opt_mid(9, nul)) == "none", "a lambda answering null");
+  println("ok");
+}
