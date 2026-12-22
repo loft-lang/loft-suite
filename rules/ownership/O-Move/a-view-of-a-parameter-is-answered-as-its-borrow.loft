@@ -1,0 +1,74 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-O-Move`, `@FR-B-View`, `@FR-R-CopyView` — A VIEW OF A PARAMETER IS ANSWERED AS ITS BORROW.
+// A function whose every exit answers a view rooted at a parameter — the parameter, a field,
+// an element, a pattern capture, a local holding one, a local that walks it — answers the
+// borrow `{Attr(param)}`; the copy (O-Move) owes is the caller's bind, which (B-View) keeps a
+// view where nothing can tell.  Each spelling below answers the same value; the cases after
+// them are where the copy CAN be observed and must still be taken: the place written before
+// the exit, a fresh value on another path, the caller's source or result written after the
+// bind.  Open while D-own-58 and D-bind-72 are: today the answers hold and the cost does not.
+
+struct In { v: integer }
+struct Box { inner: In, items: vector<In> }
+enum Nd { Leaf { v: integer }, Span { inner: Nd } }
+
+fn by_param(b: Box) -> Box { b }
+fn by_field(b: Box) -> In { b.inner }
+fn by_elem(b: Box, i: integer) -> In { b.items[i] ?? In { v: -1 } }
+fn by_local(b: Box) -> In { r = b.inner; r }
+fn by_capture(n: Nd) -> Nd { match n { Span { inner } => inner, _ => n } }
+fn by_walk(n: Nd) -> Nd {
+  at = n;
+  #ends "each round steps one Span down a finite tree"
+  while at is Span {
+    match at {
+      Span { inner } => { at = inner; },
+      _ => {}
+    }
+  }
+  at
+}
+
+// The place the view names is written before the exit: the answer is the value at the bind.
+fn take_then_write(b: Box) -> In { r = b.inner; b.inner = In { v: 5 }; r }
+// A view on one path and a fresh value on the other: the caller owns the answer on both.
+fn view_or_fresh(b: Box, k: integer) -> In { if k > 0 { b.inner } else { In { v: 9 } } }
+
+fn leaf(n: Nd) -> integer { match n { Leaf { v } => v, _ => -1 } }
+
+fn wrapped(depth: integer, v: integer) -> Nd {
+  t = Leaf { v: v };
+  for _ in 0..depth { t = Span { inner: t }; }
+  t
+}
+
+fn main() {
+  b = Box { inner: In { v: 7 }, items: [In { v: 11 }] };
+  assert(by_param(b).inner.v == 7, "the parameter: {by_param(b).inner.v}");
+  assert(by_field(b).v == 7, "a field: {by_field(b).v}");
+  assert(by_elem(b, 0).v == 11, "an element: {by_elem(b, 0).v}");
+  assert(by_local(b).v == 7, "a local holding a field: {by_local(b).v}");
+  n = wrapped(40, 3);
+  assert(leaf(by_walk(n)) == 3, "a walk 40 spans down: {leaf(by_walk(n))}");
+  assert(leaf(by_capture(by_capture(wrapped(2, 4)))) == 4, "a capture, twice");
+
+  // The copy that can be observed is taken.
+  c = Box { inner: In { v: 1 }, items: [] };
+  r = take_then_write(c);
+  assert(r.v == 1 && c.inner.v == 5, "written before the exit: {r.v} {c.inner.v}");
+  d = Box { inner: In { v: 3 }, items: [] };
+  x = view_or_fresh(d, 1);
+  d.inner.v = 4;
+  assert(x.v == 3 && view_or_fresh(d, 0).v == 9, "a view or a fresh value: {x.v}");
+  e = Box { inner: In { v: 1 }, items: [] };
+  f = by_field(e);
+  e.inner.v = 2;
+  f.v = 6;
+  assert(f.v == 6 && e.inner.v == 2, "the source and the result written after the bind: {f.v} {e.inner.v}");
+  g = wrapped(3, 8);
+  u = by_walk(g);
+  g = Leaf { v: 1 };
+  assert(leaf(u) == 8 && leaf(g) == 1, "the source rebound after the bind: {leaf(u)} {leaf(g)}");
+}
