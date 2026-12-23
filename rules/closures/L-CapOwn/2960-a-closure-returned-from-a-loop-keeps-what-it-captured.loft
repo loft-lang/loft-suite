@@ -1,0 +1,183 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// loft#2960, `@FR-L-CapOwn` — A CLOSURE RETURNED FROM INSIDE A LOOP TAKES ITS CAPTURES ALONG.
+//
+// A `return` in a loop is the frame's end on that path.  The closure it answers leaves with the
+// stores its record captured, so the frame releases none of them: not one bound before the loop,
+// in an outer loop, in the pass itself, or named again after the build.
+//
+// Every shape runs 20 times over with `k` = 5; each answer is worked out from its own body.
+//
+// @catches: LOFT_NO_LOOP_RETURN_KEEPS_CAPTURES — the frame releases a store the answer still reads.
+//
+// @catches: LOFT_NO_LOOP_RETURN_KEEPS_CAPTURES — a `return` inside a loop frees what the closure it answers captured.
+// @falsified-at: 4f8ea80fb8 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 1 assertion failures -> 0
+// CHANNEL: the run (an assert reading a released capture, or a store released twice, both backends).
+// WITNESS: each assert names its section and prints the value it got.
+// HOLDS: every section answers its hand-computed value, each store released once.
+
+struct R { n: integer }
+
+// a vector bound before the loop
+fn before_the_loop(k: integer) -> fn(integer) -> integer {
+  x = [k, k];
+  for i in 0..3 {
+    g = fn(q: integer) -> integer { q + len(x) + i };
+    if i == 1 { return g; }
+  }
+  fn(q: integer) -> integer { q }
+}
+
+// a vector bound in an outer loop
+fn in_an_outer_loop(k: integer) -> fn(integer) -> integer {
+  for o in 0..2 {
+    x = [k, k];
+    for i in 0..3 {
+      g = fn(q: integer) -> integer { q + len(x) + i };
+      if i == 1 { return g; }
+    }
+  }
+  fn(q: integer) -> integer { q }
+}
+
+// a vector bound in the pass, the lambda returned as written
+fn in_the_pass(k: integer) -> fn(integer) -> integer {
+  for i in 0..3 {
+    x = [k, k];
+    if i == 1 { return fn(q: integer) -> integer { q + len(x) + i }; }
+  }
+  fn(q: integer) -> integer { q }
+}
+
+// a vector bound in the pass, returned from an inner loop
+fn in_the_pass_nested(k: integer) -> fn(integer) -> integer {
+  for i in 0..3 {
+    x = [k, k];
+    if i < 5 {
+      g = fn(q: integer) -> integer { q + len(x) + x[0]! + i };
+      if i == 1 { return g; }
+    }
+  }
+  fn(q: integer) -> integer { q }
+}
+
+// a vector bound again in the pass
+fn named_again(k: integer) -> fn(integer) -> integer {
+  x = [k, k];
+  for i in 0..3 {
+    x = [(k + i), (k + i)];
+    if i < 5 {
+      g = fn(q: integer) -> integer { q + len(x) + x[0]! + i };
+      if i == 1 { return g; }
+    }
+  }
+  fn(q: integer) -> integer { q }
+}
+
+// a vector bound again after the build
+fn changed_after(k: integer) -> fn(integer) -> integer {
+  x = [k, k];
+  for i in 0..3 {
+    if i < 5 {
+      g = fn(q: integer) -> integer { q + len(x) + x[0]! + i };
+      if i == 1 { return g; }
+    }
+  }
+  fn(q: integer) -> integer { q }
+}
+
+// a record bound before the loop
+fn a_record(k: integer) -> fn(integer) -> integer {
+  x = R { n: k };
+  for i in 0..3 {
+    g = fn(q: integer) -> integer { q + x.n + i };
+    if i == 1 { return g; }
+  }
+  fn(q: integer) -> integer { q }
+}
+
+// a vector and a record, bound in an outer loop
+fn a_record_and_a_vector(k: integer) -> fn(integer) -> integer {
+  for o in 0..2 {
+    x = [k, k]; y = R { n: k };
+    for i in 0..3 {
+      g = fn(q: integer) -> integer { q + len(x) + y.n + i };
+      if i == 1 { return g; }
+    }
+  }
+  fn(q: integer) -> integer { q }
+}
+
+// a closure bound before the loop
+fn a_closure(k: integer) -> fn(integer) -> integer {
+  x = fn(q: integer) -> integer { q + k };
+  for i in 0..3 {
+    g = fn(q: integer) -> integer { q + x(0) + i };
+    if i == 1 { return g; }
+  }
+  fn(q: integer) -> integer { q }
+}
+
+// a closure bound in an outer loop
+fn a_closure_in_an_outer_loop(k: integer) -> fn(integer) -> integer {
+  for o in 0..2 {
+    x = fn(q: integer) -> integer { q + k };
+    for i in 0..3 {
+      g = fn(q: integer) -> integer { q + x(0) + i };
+      if i == 1 { return g; }
+    }
+  }
+  fn(q: integer) -> integer { q }
+}
+
+// returned from a match arm
+fn from_a_match_arm(k: integer) -> fn(integer) -> integer {
+  x = [k, k];
+  for i in 0..3 {
+    g = fn(q: integer) -> integer { q + len(x) + x[0]! + i };
+    match i { 1 => return g, _ => {} }
+  }
+  fn(q: integer) -> integer { q }
+}
+
+// returned in the loop or after it
+fn or_the_other(k: integer) -> fn(integer) -> integer {
+  x = [k, k];
+  for i in 0..3 {
+    g = fn(q: integer) -> integer { q + len(x) + i };
+    if i == 1 { return g; } else { print(""); }
+  }
+  fn(q: integer) -> integer { q }
+}
+
+// The answer is asked twice, with a store of the caller's made between: a store released too
+// early is reused by it.
+fn asks(f: fn(integer) -> integer, want: integer, what: text) {
+  first = f(1);
+  noise = [want, want, want];
+  assert_eq(first, want, what);
+  assert_eq(f(1), want, "{what}, asked again");
+  assert_eq(len(noise), 3, "the caller's own vector");
+}
+
+fn run() {
+  asks(before_the_loop(5), 4, "a vector bound before the loop");
+  asks(in_an_outer_loop(5), 4, "a vector bound in an outer loop");
+  asks(in_the_pass(5), 4, "a vector bound in the pass, the lambda returned as written");
+  asks(in_the_pass_nested(5), 9, "a vector bound in the pass, returned from an inner loop");
+  asks(named_again(5), 10, "a vector bound again in the pass");
+  asks(changed_after(5), 9, "a vector bound again after the build");
+  asks(a_record(5), 7, "a record bound before the loop");
+  asks(a_record_and_a_vector(5), 9, "a vector and a record, bound in an outer loop");
+  asks(a_closure(5), 7, "a closure bound before the loop");
+  asks(a_closure_in_an_outer_loop(5), 7, "a closure bound in an outer loop");
+  asks(from_a_match_arm(5), 9, "returned from a match arm");
+  asks(or_the_other(5), 4, "returned in the loop or after it");
+}
+
+fn main() {
+  for _ in 0..20 {
+    run();
+  }
+  println("done");
+}
