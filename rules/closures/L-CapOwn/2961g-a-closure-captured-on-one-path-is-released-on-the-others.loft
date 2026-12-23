@@ -1,0 +1,71 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// loft#2961, `@FR-L-CapOwn` — A CLOSURE CAPTURED BY ONE THAT IS BUILT ON SOME
+// PATHS ONLY IS RELEASED BY THE FUNCTION ON THE OTHERS.
+//
+// On a path that skips the build there is no record that took the captured closure over, so its
+// release stays with the function, as a captured vector's or struct's does.
+//
+// Each answer is worked out by hand: built, (1 + 5) * 10 + 2 = 62; skipped, 100 + (1 + 5) = 106.
+//
+// CHANNEL: the leak check at exit.
+// WITNESS: main reports the stores of the captured closure and of what it captured.
+// ARMED: `direct(5, false)` alone leaves two stores per call on main.
+// HOLDS: no store is left, and every shape answers its hand-computed value on both backends.
+// @catches: LOFT_NO_CAPTURED_FN_CONDITIONAL_RELEASE — a run that skips the build frees it nowhere
+// @falsified-at: 4f8ea80fb8 — interpret exit 1 -> 0, native exit 1 -> 0
+struct O { f: fn(integer) -> integer }
+
+fn mkx(k: integer) -> fn(integer) -> integer { w = [k]; fn(q: integer) -> integer { q + w[0]! } }
+
+fn direct(k: integer, c: boolean) -> fn(integer) -> integer {
+  x = mkx(k);
+  if c { return fn(q: integer) -> integer { x(q) * 10 + 2 }; }
+  z = x(1);
+  fn(q: integer) -> integer { q * 100 + z }
+}
+
+fn built_here(k: integer, c: boolean) -> fn(integer) -> integer {
+  w = [k]; x = fn(q: integer) -> integer { q + w[0]! };
+  if c { return fn(q: integer) -> integer { x(q) * 10 + 2 }; }
+  z = x(1);
+  fn(q: integer) -> integer { q * 100 + z }
+}
+
+fn in_a_struct(k: integer, c: boolean) -> O {
+  x = mkx(k);
+  if c { o = O { f: fn(q: integer) -> integer { x(q) * 10 + 2 } }; return o; }
+  z = x(1);
+  O { f: fn(q: integer) -> integer { q * 100 + z } }
+}
+
+fn built_here_in_a_struct(k: integer, c: boolean) -> O {
+  w = [k]; x = fn(q: integer) -> integer { q + w[0]! };
+  if c { return O { f: fn(q: integer) -> integer { x(q) * 10 + 2 } }; }
+  z = x(1);
+  O { f: fn(q: integer) -> integer { q * 100 + z } }
+}
+
+fn in_a_loop(k: integer, at: integer) -> fn(integer) -> integer {
+  x = mkx(k);
+  for i in 0..3 { g = fn(q: integer) -> integer { x(q) * 10 + i }; if i == at { return g; } }
+  z = x(1);
+  fn(q: integer) -> integer { q * 100 + z }
+}
+
+fn main() {
+  for _ in 0..3 {
+    a = direct(5, true); b = direct(5, false);
+    c = built_here(5, true); d = built_here(5, false);
+    e = in_a_struct(5, true); g = in_a_struct(5, false);
+    l = built_here_in_a_struct(5, true); m = built_here_in_a_struct(5, false);
+    h = in_a_loop(5, 1); i = in_a_loop(5, 9);
+    noise = [7, 8, 9];
+    assert_eq(a(1), 62, "direct, built"); assert_eq(b(1), 106, "direct, skipped");
+    assert_eq(c(1), 62, "built here, built"); assert_eq(d(1), 106, "built here, skipped");
+    assert_eq(e.f(1), 62, "in a struct, built"); assert_eq(g.f(1), 106, "in a struct, skipped");
+    assert_eq(l.f(1), 62, "built here in a struct, built"); assert_eq(m.f(1), 106, "built here in a struct, skipped");
+    assert_eq(h(1), 61, "in a loop, returned"); assert_eq(i(1), 106, "in a loop, never returned");
+    assert_eq(len(noise), 3, "noise");
+  }
+}

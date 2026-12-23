@@ -1,0 +1,187 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// loft#2961, `@FR-L-CapOwn`, `@FR-L-CapOne` — A CLOSURE IN A FIELD OF A STRUCT THAT STAYS IN THE
+// FUNCTION BORROWS WHAT IT CAPTURED; ONE IN A STRUCT THAT LEAVES TAKES IT ALONG.
+//
+// The struct ends at its block, its pass or the function's end, and the function still names the
+// captured vector, record or closure then: the function releases it, once.  Where the struct is
+// the answer, under its own name or another, or a closure that is the answer captured it, the
+// closure owns the capture.  So does one whose capture ends before the struct does: a value made in
+// a block inside the struct's life, or one the function replaces while the struct lives.
+//
+// Each answer is worked out by hand: with `k` 5 every closure answers (1 + 5) * 10 + 2 = 62.
+//
+// CHANNEL: the store check (a store freed twice), then the asserts.
+// WITNESS: main reports `a store was freed twice`; each assert prints the value it got.
+// HOLDS: every shape compiles and answers its hand-computed value on both backends.
+// @catches: LOFT_NO_FRAME_HOST_BORROW — the struct's end and the function both release the capture
+// @falsified-at: 4f8ea80fb8 — interpret exit 1 -> 0, native exit 1 -> 0
+struct O { f: fn(integer) -> integer }
+struct Q { o: O, n: integer }
+struct R { n: integer }
+
+fn call(o: O) -> integer { o.f(1) }
+
+fn no_loop(k: integer) -> integer {
+  v = [k]; x = fn(q: integer) -> integer { q + v[0]! };
+  o = O { f: fn(q: integer) -> integer { x(q) * 10 + 2 } };
+  o.f(1) + x(1)
+}
+
+fn in_a_block(k: integer) -> integer {
+  v = [k]; x = fn(q: integer) -> integer { q + v[0]! }; n = 0;
+  if k == 5 { o = O { f: fn(q: integer) -> integer { x(q) * 10 + 2 } }; n = o.f(1); }
+  n + x(1)
+}
+
+// a vector, a record and a closure, each captured on every pass
+fn each_pass(k: integer) -> integer {
+  v = [k]; r = R { n: k }; x = fn(q: integer) -> integer { q + v[0]! }; s = 0;
+  for _ in 0..3 {
+    a = O { f: fn(q: integer) -> integer { (q + v[0]!) * 10 + 2 } };
+    b = O { f: fn(q: integer) -> integer { (q + r.n) * 10 + 2 } };
+    c = O { f: fn(q: integer) -> integer { x(q) * 10 + 2 } };
+    s += a.f(1) + b.f(1) + c.f(1);
+  }
+  s + v[0]! + r.n
+}
+
+fn left_early(k: integer) -> integer {
+  v = [k]; s = 0;
+  for j in 0..4 {
+    o = O { f: fn(q: integer) -> integer { (q + v[0]!) * 10 + 2 } };
+    if j == 1 { continue; }
+    s += o.f(1);
+    if j == 2 { return s; }
+  }
+  -s
+}
+
+fn captured_new_each_pass(k: integer) -> integer {
+  v = [k]; s = 0;
+  for _ in 0..3 {
+    x = fn(q: integer) -> integer { q + v[0]! };
+    o = O { f: fn(q: integer) -> integer { x(q) * 10 + 2 } };
+    s += o.f(1);
+  }
+  s
+}
+
+fn nested(k: integer) -> integer {
+  v = [k]; x = fn(q: integer) -> integer { q + v[0]! }; s = 0;
+  for _ in 0..3 { q = Q { o: O { f: fn(z: integer) -> integer { x(z) * 10 + 2 } }, n: 1 }; s += q.o.f(1) + q.n; }
+  s
+}
+
+fn captured_by_a_closure(k: integer) -> integer {
+  v = [k]; s = 0;
+  for _ in 0..3 {
+    o = O { f: fn(q: integer) -> integer { (q + v[0]!) * 10 + 2 } };
+    g = fn(q: integer) -> integer { o.f(q) };
+    s += g(1);
+  }
+  s
+}
+
+// one closure borrows the vector, the other owns it
+fn beside_a_closure(k: integer) -> integer {
+  v = [k];
+  o = O { f: fn(q: integer) -> integer { (q + v[0]!) * 10 + 2 } };
+  g = fn(q: integer) -> integer { (v[0]! + q) * 10 + 2 };
+  g(1) + o.f(1) + call(o)
+}
+
+fn kept_in_an_outer_struct(k: integer) -> integer {
+  v = [k]; p = O { f: fn(q: integer) -> integer { q } };
+  for j in 0..3 { o = O { f: fn(q: integer) -> integer { (q + v[0]!) * 10 + 2 } }; if j == 1 { p = o; } }
+  p.f(1)
+}
+
+fn mkx(k: integer) -> fn(integer) -> integer { w = [k]; fn(q: integer) -> integer { q + w[0]! } }
+
+// the first closure is only the struct's from here on
+fn replaced(k: integer) -> integer {
+  x = mkx(k); o = O { f: fn(q: integer) -> integer { x(q) * 10 + 2 } };
+  x = mkx(k + 1);
+  o.f(1) + x(1)
+}
+
+fn made_in_a_block(k: integer) -> integer {
+  o = O { f: fn(q: integer) -> integer { q } };
+  if k == 5 { r = R { n: k }; o.f = fn(q: integer) -> integer { (q + r.n) * 10 + 2 }; }
+  o.f(1)
+}
+
+fn made_each_pass(k: integer) -> integer {
+  o = O { f: fn(q: integer) -> integer { q } };
+  for j in 0..3 { r = R { n: k + j }; o.f = fn(q: integer) -> integer { (q + r.n) * 10 + 2 }; }
+  o.f(1)
+}
+
+fn replaced_each_pass(k: integer) -> integer {
+  v = [k]; o = O { f: fn(q: integer) -> integer { q } };
+  for j in 0..3 { o.f = fn(q: integer) -> integer { (q + v[0]!) * 10 + 2 }; v = [k + j]; }
+  o.f(1) + v[0]!
+}
+
+fn answered(k: integer) -> O {
+  v = [k]; o = O { f: fn(q: integer) -> integer { (q + v[0]!) * 10 + 2 } };
+  o
+}
+
+fn answered_under_another_name(k: integer) -> O {
+  v = [k]; o = O { f: fn(q: integer) -> integer { (q + v[0]!) * 10 + 2 } };
+  p = o;
+  p
+}
+
+fn answered_inside_a_closure(k: integer) -> fn(integer) -> integer {
+  v = [k]; o = O { f: fn(q: integer) -> integer { (q + v[0]!) * 10 + 2 } };
+  fn(q: integer) -> integer { o.f(q) }
+}
+
+// what the captured closure captured is the answer's too
+fn answered_over_a_closure(k: integer) -> O {
+  v = [k]; x = fn(q: integer) -> integer { q + v[0]! };
+  o = O { f: fn(q: integer) -> integer { x(q) * 10 + 2 } };
+  n = call(o); p = o;
+  if n != 62 { return O { f: fn(q: integer) -> integer { q } }; }
+  p
+}
+
+// the struct stays, a closure of the same text is the answer
+fn answers_the_closure_beside(k: integer) -> fn(integer) -> integer {
+  v = [k]; o = O { f: fn(q: integer) -> integer { (q + v[0]!) * 10 + 2 } };
+  g = fn(q: integer) -> integer { (q + v[0]!) * 10 + 2 };
+  if o.f(1) == 62 { return g; }
+  fn(q: integer) -> integer { q }
+}
+
+fn main() {
+  for _ in 0..3 {
+    assert_eq(no_loop(5), 68, "no loop");
+    assert_eq(in_a_block(5), 68, "in a block");
+    assert_eq(each_pass(5), 568, "each pass");
+    assert_eq(left_early(5), 124, "left early");
+    assert_eq(captured_new_each_pass(5), 186, "captured new each pass");
+    assert_eq(nested(5), 189, "nested");
+    assert_eq(captured_by_a_closure(5), 186, "captured by a closure");
+    assert_eq(beside_a_closure(5), 186, "beside a closure");
+    assert_eq(kept_in_an_outer_struct(5), 62, "kept in an outer struct");
+    assert_eq(replaced(5), 69, "replaced");
+    assert_eq(made_in_a_block(5), 62, "made in a block");
+    assert_eq(made_each_pass(5), 82, "made each pass");
+    assert_eq(replaced_each_pass(5), 79, "replaced each pass");
+    e = answered_over_a_closure(5);
+    a = answered(5); b = answered_under_another_name(5);
+    c = answered_inside_a_closure(5); d = answers_the_closure_beside(5);
+    noise = [9, 9, 9];
+    assert_eq(a.f(1) + a.f(1), 124, "answered");
+    assert_eq(b.f(1) + b.f(1), 124, "answered under another name");
+    assert_eq(c(1) + c(1), 124, "answered inside a closure");
+    assert_eq(d(1) + d(1), 124, "the closure beside is the answer");
+    assert_eq(e.f(1) + e.f(1), 124, "answered over a closure");
+    assert_eq(len(noise), 3, "noise");
+  }
+  println("done");
+}

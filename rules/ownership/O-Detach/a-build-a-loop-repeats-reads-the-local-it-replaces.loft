@@ -1,0 +1,106 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-O-Detach`, `@FR-I-Comp` — `v = [added(v), 1]` in a loop reads what `v` held when the
+// statement began, on every pass.  A vector built apart from the local it is assigned to has one
+// buffer per place in the text, so on the second pass that buffer is the store the local was left
+// naming: emptied before the items are read, the read saw an empty vector.
+//
+// Each function repeats one build: a literal whose item hands the local to a call, a literal and a
+// slice as the value of an `if`, a `match` arm and a block, with elements that are numbers, texts,
+// records and vectors.  The controls build the same without a loop, or read another local.
+//
+// CHANNEL: value
+// WITNESS: v = [added(v), 1] twice
+// HOLDS: every read of the local comes before its buffer is emptied
+// @catches: LOFT_NO_LOOP_BUILD_SNAPSHOT — the buffer is emptied ahead of the read
+// @falsified-at: 4f8ea80fb8 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 1 assertion failures -> 0
+struct Entry { n: integer, label: text }
+
+fn added(v: vector<integer>) -> integer {
+  total = 0;
+  for x in v { total += x; }
+  total
+}
+
+fn entries(v: vector<Entry>) -> integer {
+  total = 0;
+  for x in v { total += x.n; }
+  total
+}
+
+fn head(v: vector<text>) -> text { "{len(v)}{v[0]!}" }
+
+fn next(v: vector<Entry>) -> Entry { Entry { n: entries(v), label: "next" } }
+
+fn test_a_literal_hands_the_local_to_a_call() {
+  v = [7, 8];
+  for _i in 0..2 { v = [added(v), 1]; }
+  assert_eq("{v}", "[16,1]", "v = [added(v), 1] twice");
+  w = [7, 8];
+  for _i in 0..2 { w = [w[0]!, added(w)]; }
+  assert_eq("{w}", "[7,22]", "an element and a call");
+  n = 0;
+  u = [7, 8];
+  while n < 2 { u = [added(u), added(u) + 1]; n += 1; }
+  assert_eq("{u}", "[31,32]", "two calls, in a while");
+}
+
+fn test_a_branch_answers_the_build() {
+  wide = [1, 2, 3];
+  a = [7, 8];
+  for _i in 0..2 { a = if len(wide) == 3 { [added(a), 1] } else { wide }; }
+  assert_eq("{a}", "[16,1]", "a literal in an if");
+  b = [7, 8];
+  for _i in 0..2 { b = if len(wide) == 3 { wide[0..len(b)] } else { wide }; }
+  assert_eq("{b}", "[1,2]", "a slice in an if");
+  c = [7, 8];
+  for _i in 0..2 { c = match len(wide) { 3 => [added(c), 1], _ => wide }; }
+  assert_eq("{c}", "[16,1]", "a literal in a match");
+  d = [7, 8];
+  for _i in 0..2 { d = { wide[0..len(d)] }; }
+  assert_eq("{d}", "[1,2]", "a slice in a block");
+  e = [7, 8];
+  for _i in 0..2 { e = if len(wide) == 3 { e[0..1] } else { wide }; }
+  assert_eq("{e}", "[7]", "a slice of the local itself");
+}
+
+fn test_the_elements_are_texts_records_and_vectors() {
+  t = ["a", "b"];
+  for _i in 0..2 { t = [head(t), "z"]; }
+  assert_eq(t[0]!, "22a", "texts");
+  r = [Entry { n: 7, label: "x" }, Entry { n: 8, label: "y" }];
+  for _i in 0..2 { r = [Entry { n: entries(r), label: "sum" }, Entry { n: 1, label: "one" }]; }
+  assert_eq(r[0]!.n, 16, "a record literal whose field reads the local");
+  assert_eq(len(r), 2, "two records");
+  s = [Entry { n: 7, label: "x" }, Entry { n: 8, label: "y" }];
+  for _i in 0..2 { s = [next(s), Entry { n: 1, label: "one" }]; }
+  assert_eq(s[0]!.n, 16, "a record a call answers");
+  g = [[7, 8], [1]];
+  for _i in 0..2 { g = [[added(g[0]!)], [added(g[1]!)]]; }
+  assert_eq("{g}", "[[15],[1]]", "vectors");
+}
+
+fn test_the_controls() {
+  v = [7, 8];
+  v = [added(v), 1];
+  v = [added(v), 1];
+  assert_eq("{v}", "[16,1]", "the same build twice in the text");
+  o = [0];
+  k = [7, 8];
+  for _i in 0..2 {
+    o = [added(k), added(o)];
+    k = o;
+  }
+  assert_eq("{k}", "[15,15]", "two locals taking turns");
+}
+
+fn main() {
+  // Repeated, so that a snapshot left behind adds up.
+  for _n in 0..50 {
+    test_a_literal_hands_the_local_to_a_call();
+    test_a_branch_answers_the_build();
+    test_the_elements_are_texts_records_and_vectors();
+    test_the_controls();
+  }
+}
