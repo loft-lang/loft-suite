@@ -1,0 +1,74 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-O-Borrow` — a borrower must not outlive its source, and a local bound to a view more
+// than once views every source one of its binds named.  `bl = match get(w) { B { block } =>
+// block[0]!, … }` and a rebind of `bl` by a second such `match` in a loop: each `match` copies
+// the callee's borrowed answer into its subject (`@FR-B-Copy`), and `bl` views that copy.  The
+// dep list of `bl` named only the second subject, so the first was released at its `match`
+// block's end while `bl` — read after a loop that ran zero times — still pointed into it.
+//
+// Every value by hand: `depth` answers `rounds * 100 + len(operators) * 10 + len(name)` of the
+// block it stops at; `leaf_v` answers the leaf a walk reaches.
+//
+// Axes this file MOVES:  the callee (a field borrow, a walk through spans), the loop's rounds
+//                        (0, 2), a churn of fresh records before the read, backends.
+// Axes it HOLDS FIXED:   the subject a struct-enum; the view an element of its payload vector.
+//
+// @falsified-at: the cure switched off — `LOFT_NO_REBIND_VIEW_BASE=1` fails the test on the
+// interpreter and natively (the first subject read after its `match` block released it).
+
+struct Blk { name: text, operators: vector<W> }
+struct W { nd: Nd }
+enum Nd { Leaf { v: integer }, Span { pos: integer, inner: Nd }, Bl { block: vector<Blk> } }
+
+fn get(w: W) -> Nd { w.nd }
+fn unspan(n: Nd) -> Nd {
+  at = n;
+  #ends "each round steps one span deeper into a finite tree"
+  while at is Span {
+    match at { Span { inner } => { at = inner; }, _ => {} }
+  }
+  at
+}
+fn churn(k: integer) -> integer {
+  x = W { nd: Nd::Bl { block: [Blk { name: "churn{k}", operators: [] }] } };
+  match get(x) { Bl { block } => len(block[0]!.name), _ => 0 }
+}
+
+fn depth(w: W) -> integer {
+  bl = match get(w) { Bl { block } => block[0]!, _ => { return -1; } };
+  rounds = 1;
+  #ends "bl steps one nesting deeper each round; the data is a finite tree"
+  while len(bl.operators) == 1 {
+    bl = match get(bl.operators[0]!) { Bl { block } => block[0]!, _ => { return -2; } };
+    rounds += 1;
+  }
+  _ = churn(rounds);
+  rounds * 100 + len(bl.operators) * 10 + len(bl.name)
+}
+
+fn leaf_v(w: W) -> integer {
+  bl = match unspan(w.nd) { Bl { block } => block[0]!, _ => { return -1; } };
+  #ends "bl steps one nesting deeper each round; the data is a finite tree"
+  while len(bl.operators) == 1 {
+    bl = match unspan(bl.operators[0]!.nd) { Bl { block } => block[0]!, _ => { return -2; } };
+  }
+  _ = churn(7);
+  match unspan(bl.operators[1]!.nd) { Leaf { v } => v * 10 + len(bl.name), _ => -3 }
+}
+
+fn main() {
+  leafw = W { nd: Nd::Leaf { v: 1 } };
+  inner = W { nd: Nd::Bl { block: [Blk { name: "abc", operators: [leafw, leafw] }] } };
+  mid = W { nd: Nd::Bl { block: [Blk { name: "m", operators: [inner] }] } };
+  top = W { nd: Nd::Bl { block: [Blk { name: "t", operators: [mid] }] } };
+  assert(depth(top) == 323, "two rounds: {depth(top)}");
+  flat = W { nd: Nd::Bl { block: [Blk { name: "xy", operators: [leafw, leafw] }] } };
+  assert(depth(flat) == 122, "no round: {depth(flat)}");
+  nine = W { nd: Nd::Span { pos: 1, inner: Nd::Leaf { v: 9 } } };
+  low = W { nd: Nd::Span { pos: 2, inner: Nd::Bl { block: [Blk { name: "lo", operators: [leafw, nine] }] } } };
+  up = W { nd: Nd::Span { pos: 3, inner: Nd::Bl { block: [Blk { name: "u", operators: [low] }] } } };
+  assert(leaf_v(up) == 92, "walked, one round: {leaf_v(up)}");
+  assert(leaf_v(low) == 92, "walked, no round: {leaf_v(low)}");
+}
