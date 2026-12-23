@@ -1,0 +1,93 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// loft#2961, `@FR-B-Scope`, `@FR-L-CapOwn` — A CLOSURE NAME BOUND IN TWO LOOPS IS TWO LOCALS, AND
+// EACH LETS GO OF WHAT ITS OWN CLOSURES CAPTURED.
+//
+// `g` calls `x`, which holds a vector, a record, a value it changes or another closure.  Each loop
+// binds a `g` of its own, so the frame releases `x` once, whatever loops used the name.
+//
+// Each answer is worked out by hand: `x(0)` is 5, so one loop of three passes adds
+// 50 + 51 + 52 = 153.
+//
+// @falsified-at: 4f8ea80fb8 — interpret exit 1 -> 0, native exit 1 -> 0
+// CHANNEL: the store check (a store freed twice), then the asserts.
+// WITNESS: main reports `a store was freed twice`; each assert names its shape and prints the value it got.
+// HOLDS: every shape compiles and answers its hand-computed value on both backends.
+// @catches: LOFT_NO_LOOP_FN_NAMES — one `g` answers for the closures of both loops, and each releases `x`.
+struct R { n: integer }
+
+fn two(k: integer) -> integer {
+  v = [k]; s = 0;
+  x = fn(q: integer) -> integer { q + v[0]! };
+  for i in 0..3 { g = fn(q: integer) -> integer { x(q) * 10 + i }; s += g(0); }
+  for i in 0..3 { g = fn(q: integer) -> integer { x(q) * 10 + i }; s += g(0); }
+  s
+}
+
+fn three_over_a_record(k: integer) -> integer {
+  r = R { n: k }; s = 0;
+  x = fn(q: integer) -> integer { q + r.n };
+  for i in 0..3 { g = fn(q: integer) -> integer { x(q) * 10 + i }; s += g(0); }
+  for i in 0..3 { g = fn(q: integer) -> integer { x(q) * 10 + i }; if i == 1 { continue; } s += g(0); }
+  for i in 0..3 { g = fn(q: integer) -> integer { x(q) * 10 + i }; if i == 1 { break; } s += g(0); }
+  s
+}
+
+// `x` counts its calls: 6, 7, 8 and then 9, 10, 11
+fn over_a_count(k: integer) -> integer {
+  n = 0; s = 0;
+  x = fn(q: integer) -> integer { n += 1; q + k + n };
+  for i in 0..3 { g = fn(q: integer) -> integer { x(q) * 10 + i }; s += g(0); }
+  for i in 0..3 { g = fn(q: integer) -> integer { x(q) * 10 + i }; s += g(0); }
+  s
+}
+
+fn over_a_closure(k: integer) -> integer {
+  h = fn(q: integer) -> integer { q + k }; s = 0;
+  x = fn(q: integer) -> integer { h(q) };
+  for i in 0..3 { g = fn(q: integer) -> integer { x(q) * 10 + i }; s += g(0); }
+  for i in 0..3 { g = fn(q: integer) -> integer { x(q) * 10 + i }; s += g(0); }
+  s
+}
+
+// both names made anew in each loop, and in loops inside a loop
+fn both_names(k: integer) -> integer {
+  s = 0;
+  for o in 0..2 {
+    v = [k + o];
+    for i in 0..3 { x = fn(q: integer) -> integer { q + v[0]! }; g = fn(q: integer) -> integer { x(q) * 10 + i }; s += g(0); }
+    for i in 0..3 { x = fn(q: integer) -> integer { q + v[0]! }; g = fn(q: integer) -> integer { x(q) * 10 + i }; s += g(0); }
+  }
+  s
+}
+
+// bound again after the loop, by a function that captures nothing
+fn after(k: integer) -> integer {
+  v = [k]; s = 0;
+  x = fn(q: integer) -> integer { q + v[0]! };
+  for i in 0..3 { g = fn(q: integer) -> integer { x(q) * 10 + i }; s += g(0); }
+  g = fn(q: integer) -> integer { q * 2 };
+  s + g(1)
+}
+
+fn left_early(k: integer, at: integer) -> integer {
+  v = [k]; s = 0;
+  x = fn(q: integer) -> integer { q + v[0]! };
+  for i in 0..3 { g = fn(q: integer) -> integer { x(q) * 10 + i }; s += g(0); }
+  for i in 0..3 { g = fn(q: integer) -> integer { x(q) * 10 + i }; s += g(0); if i == at { return s; } }
+  -s
+}
+
+fn main() {
+  for _ in 0..3 {
+    assert_eq(two(5), 306, "two loops");
+    assert_eq(three_over_a_record(5), 305, "three loops over a record");
+    assert_eq(over_a_count(5), 516, "over a count");
+    assert_eq(over_a_closure(5), 306, "over a closure");
+    assert_eq(both_names(5), 672, "both names, loops in a loop");
+    assert_eq(after(5), 155, "bound after the loop");
+    assert_eq(left_early(5, 1), 254, "left in the second loop");
+    assert_eq(left_early(5, 9), -306, "never left");
+  }
+  println("done");
+}
