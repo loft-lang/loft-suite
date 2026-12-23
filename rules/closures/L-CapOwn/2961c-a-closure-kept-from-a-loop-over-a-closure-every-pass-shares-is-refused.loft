@@ -1,0 +1,93 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// loft#2961, `@C211`, `@FR-L-CapOwn` — A CLOSURE MADE IN A LOOP IS NOT KEPT WHERE EVERY PASS SHARES A
+// CLOSURE IT CALLS.
+//
+// `x` holds a vector, a record, another closure or a value it changes, so a pass cannot take a
+// copy of it.  Kept in a variable from outside the loop, or returned after the loop gave `x`
+// another closure, the kept one and the frame would both release `x`'s record.
+//
+// `main` comes first so each expectation belongs to its function.
+//
+// @falsified-at: 4f8ea80fb8 — interpret exit 3 -> 0, interpret expectations FAIL/9 -> 2/9, native exit 3 -> 0, native expectations FAIL/9 -> 2/9
+// CHANNEL: the refusal message.
+// WITNESS: main reports none of the nine refusals.
+// HOLDS: nothing runs (a refusal file).
+// @catches: LOFT_NO_KEPT_CLOSURE_REFUSAL — each program shares `x`'s record between the passes and the frame, and more than one releases it.
+
+fn main() { println("{kept(5)} {returned(5)(1)} {kept_on_the_first_pass(5, 3)}"); }
+
+struct R { n: integer }
+struct H { f: fn(integer) -> integer }
+fn same(p: fn(integer) -> integer) -> fn(integer) -> integer { p }
+fn make(k: integer) -> fn(integer) -> integer { fn(q: integer) -> integer { q + k } }
+
+// @EXPECT_ERROR: `by_name` is from outside the loop, so it cannot keep a closure made in the loop that calls `x_vector`
+// @EXPECT_ERROR: `each` is from outside the loop, so it cannot keep a closure made in the loop that calls `x_record`
+// @EXPECT_ERROR: `by_if` is from outside the loop, so it cannot keep a closure made in the loop that calls `x_count`
+// @EXPECT_ERROR: `by_call` is from outside the loop, so it cannot keep a closure made in the loop that calls `x_closure`
+// @EXPECT_ERROR: `holder` is from outside the loop, so it cannot keep a closure made in the loop that calls `x_field`
+// @EXPECT_ERROR: `outer` is from outside the loop, so it cannot keep a closure made in the loop that calls `x_in_pass`
+// @EXPECT_ERROR: `made` is from outside the loop, so it cannot keep a closure made in the loop that calls `x_answered`
+fn kept(k: integer) -> integer {
+  v = [k]; r = R { n: k }; n = 0; h = fn(q: integer) -> integer { q + k };
+  by_name = fn(q: integer) -> integer { q };
+  x_vector = fn(q: integer) -> integer { q + v[0]! };
+  for i in 0..3 { g = fn(q: integer) -> integer { x_vector(q) + i }; if i == 1 { by_name = g; } }
+
+  each = fn(q: integer) -> integer { q };
+  x_record = fn(q: integer) -> integer { q + r.n };
+  for i in 0..3 { each = fn(q: integer) -> integer { x_record(q) + i }; }
+
+  by_if = fn(q: integer) -> integer { q };
+  x_count = fn(q: integer) -> integer { n += 1; q + n };
+  for i in 0..3 { g = fn(q: integer) -> integer { x_count(q) + i }; by_if = if i < 2 { g } else { by_if }; }
+
+  by_call = fn(q: integer) -> integer { q };
+  x_closure = fn(q: integer) -> integer { h(q) };
+  for i in 0..3 { g = fn(q: integer) -> integer { x_closure(q) + i }; if i == 1 { by_call = same(g); } }
+
+  holder = H { f: fn(q: integer) -> integer { q } };
+  x_field = fn(q: integer) -> integer { q + v[0]! };
+  for i in 0..3 { holder.f = fn(q: integer) -> integer { x_field(q) + i }; }
+
+  outer = fn(q: integer) -> integer { q };
+  for i in 0..3 {
+    x_in_pass = fn(q: integer) -> integer { q + v[0]! };
+    outer = fn(q: integer) -> integer { x_in_pass(q) + i };
+  }
+
+  made = fn(q: integer) -> integer { q };
+  x_answered = make(k);
+  for i in 0..3 { made = fn(q: integer) -> integer { x_answered(q) + i }; }
+
+  by_name(1) + each(1) + by_if(1) + by_call(1) + holder.f(1) + outer(1) + made(1)
+}
+
+// @EXPECT_ERROR: a closure that calls `x_replaced` cannot be returned from this loop
+fn returned(k: integer) -> fn(integer) -> integer {
+  v = [k]; w = [k + 1];
+  x_replaced = fn(q: integer) -> integer { q + v[0]! };
+  for i in 0..3 {
+    if i == 1 { x_replaced = fn(q: integer) -> integer { q + w[0]! }; }
+    g = fn(q: integer) -> integer { x_replaced(q) + i };
+    if i == 2 { return g; }
+  }
+  fn(q: integer) -> integer { q }
+}
+
+// Kept on the first pass alone: which pass keeps it is a fact of the run, so this is refused too.
+// @EXPECT_ERROR: `outer` is from outside the loop, so it cannot keep a closure made in the loop that calls `s1`
+struct Tag { label: text }
+fn kept_on_the_first_pass(n: integer, turns: integer) -> integer {
+  outer = fn(x: integer) -> integer { x };
+  s1 = fn(x: integer) -> integer { x };
+  for i in 0..turns {
+    t = Tag { label: "i={n + i}" };
+    s1 = fn(x: integer) -> integer { len(t.label) + x + i };
+    if i == 0 {
+      outer = fn(x: integer) -> integer { s1(x) };
+    }
+  }
+  outer(1) + s1(2)
+}

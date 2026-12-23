@@ -1,0 +1,96 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// loft#2961, `@FR-L-CapOwn` — WHERE ONE OWNER IS LEFT, A CLOSURE MADE IN A LOOP MAY CALL ANY
+// CLOSURE: the bound of the refusal in `2961c-*`.
+//
+// Called in its own pass, returned from a loop that leaves the captured closure as it was, over a
+// closure the caller passed in, or built outside a loop.
+//
+// Each answer is worked out by hand: `x(q) * 10 + i`, with `x(q)` = q + 5.
+//
+// @falsified-at: 4f8ea80fb8 — interpret exit 1 -> 0, native exit 1 -> 0
+// CHANNEL: the store check (a store freed twice), then the asserts.
+// WITNESS: main reports `a store was freed twice`; each assert names its shape and prints the value it got.
+// HOLDS: every shape compiles and answers its hand-computed value on both backends.
+struct R { n: integer }
+
+// called in its own pass: x(0) counts 1, 2, 3 on top of 5 -> 60 + 0, 70 + 1, 80 + 2
+fn in_its_pass(k: integer) -> integer {
+  n = 0; s = 0;
+  x = fn(q: integer) -> integer { n += 1; q + k + n };
+  for i in 0..3 { g = fn(q: integer) -> integer { x(q) * 10 + i }; s += g(0); }
+  s
+}
+
+// `x` replaced in the loop, `g` called in its pass: 50, 61, 62
+fn replaced_in_its_pass(k: integer) -> integer {
+  v = [k]; w = [k + 1]; s = 0;
+  x = fn(q: integer) -> integer { q + v[0]! };
+  for i in 0..3 {
+    if i == 1 { x = fn(q: integer) -> integer { q + w[0]! }; }
+    g = fn(q: integer) -> integer { x(q) * 10 + i };
+    s += g(0);
+  }
+  s
+}
+
+fn returned(k: integer, at: integer) -> fn(integer) -> integer {
+  r = R { n: k };
+  x = fn(q: integer) -> integer { q + r.n };
+  for i in 0..3 { g = fn(q: integer) -> integer { x(q) * 10 + i }; if i == at { return g; } }
+  fn(q: integer) -> integer { q }
+}
+
+// replaced in a loop beside the one that returns: `x(q)` = q + 6
+fn replaced_beside(k: integer) -> fn(integer) -> integer {
+  v = [k]; w = [k + 1];
+  x = fn(q: integer) -> integer { q + v[0]! };
+  for i in 0..3 { if i == 1 { x = fn(q: integer) -> integer { q + w[0]! }; } }
+  for i in 0..3 { g = fn(q: integer) -> integer { x(q) * 10 + i }; if i == 1 { return g; } }
+  fn(q: integer) -> integer { q }
+}
+
+fn returned_from_two(k: integer) -> fn(integer) -> integer {
+  for o in 0..3 {
+    v = [k + o];
+    x = fn(q: integer) -> integer { q + v[0]! };
+    for i in 0..3 { g = fn(q: integer) -> integer { x(q) * 10 + i }; if o == 1 && i == 2 { return g; } }
+  }
+  fn(q: integer) -> integer { q }
+}
+
+fn passed_in(p: fn(integer) -> integer, other: fn(integer) -> integer) -> fn(integer) -> integer {
+  found = fn(q: integer) -> integer { q };
+  x = p;
+  for i in 0..3 {
+    if i == 1 { x = other; }
+    g = fn(q: integer) -> integer { x(q) * 10 + i };
+    if i % 2 == 0 { found = g; }
+  }
+  found
+}
+
+fn no_loop(k: integer) -> fn(integer) -> integer {
+  v = [k]; i = 7;
+  x = fn(q: integer) -> integer { q + v[0]! };
+  g = fn(q: integer) -> integer { x(q) * 10 + i };
+  found = g;
+  found
+}
+
+fn main() {
+  for _ in 0..3 {
+    assert_eq(in_its_pass(5), 213, "called in its pass");
+    assert_eq(replaced_in_its_pass(5), 173, "replaced, called in its pass");
+    f = returned(5, 0); assert_eq(f(1), 60, "returned on pass 0");
+    f = returned(5, 2); assert_eq(f(1), 62, "returned on pass 2"); assert_eq(f(2), 72, "called again");
+    f = returned(5, 9); assert_eq(f(1), 1, "never returned");
+    f = returned_from_two(5); assert_eq(f(1), 72, "returned from two loops");
+    f = replaced_beside(5); assert_eq(f(1), 71, "replaced in another loop");
+    v = [5]; w = [6];
+    f = passed_in(fn(q: integer) -> integer { q + v[0]! }, fn(q: integer) -> integer { q + w[0]! });
+    assert_eq(f(1), 72, "a closure passed in"); assert_eq(len(v) + len(w), 2, "the caller's own");
+    f = no_loop(5); assert_eq(f(1), 67, "no loop");
+  }
+  println("done");
+}
