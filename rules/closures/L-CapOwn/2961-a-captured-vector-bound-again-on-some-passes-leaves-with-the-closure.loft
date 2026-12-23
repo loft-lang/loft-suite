@@ -1,0 +1,103 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// loft#2961, `@FR-L-CapOwn` — A CAPTURED VECTOR BOUND AGAIN ON SOME PASSES LEAVES WITH THE CLOSURE.
+//
+// The local names the first literal on one path and the later one on another, so which store the
+// record captured differs from pass to pass.  A `return` that answers the closure releases neither
+// that store nor the one a dropped pass's record already gave up, wherever the bind stands: ahead
+// of the build, after it, or on a pass the loop never reaches.
+//
+// Every shape runs 20 times over with `k` = 5 and is called twice with `q` = 1; each answer is
+// `1 + 2 + x[0] + i`, with `x[0]` and `i` those of the pass that answered.
+//
+// @catches: LOFT_NO_ONE_CAPTURED_BACKING — the exit frees the backing the answer's record captured.
+// @catches: LOFT_NO_LOOP_RETURN_KEEPS_CAPTURES — a `return` inside a loop frees what the closure it answers captured.
+// @falsified-at: 4f8ea80fb8 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 1 assertion failures -> 0
+// CHANNEL: the run (an assert reading a released capture, or a store released twice, both backends).
+// WITNESS: each assert names its section and prints the value it got.
+// HOLDS: every section answers its hand-computed value, each store released once.
+
+// bound again ahead of the build, on pass 1
+fn ahead(k: integer, stop: integer) -> fn(integer) -> integer {
+  x = [k, k];
+  for i in 0..3 {
+    if i == 1 { x = [(k + i), (k + i)]; }
+    g = fn(q: integer) -> integer { q + len(x) + x[0]! + i };
+    if i == stop { return g; }
+  }
+  fn(q: integer) -> integer { q }
+}
+
+// bound again ahead of the build, on a pass the loop never reaches
+fn never(k: integer) -> fn(integer) -> integer {
+  x = [k, k];
+  for i in 0..3 {
+    if i == 9 { x = [(k + i), (k + i)]; }
+    g = fn(q: integer) -> integer { q + len(x) + x[0]! + i };
+    if i == 1 { return g; }
+  }
+  fn(q: integer) -> integer { q }
+}
+
+// bound again after the build, on every pass: the closure keeps the elements it captured
+fn after(k: integer, stop: integer) -> fn(integer) -> integer {
+  x = [k, k];
+  for i in 0..3 {
+    g = fn(q: integer) -> integer { q + len(x) + x[0]! + i };
+    x = [(k + 10 + i), (k + 10 + i)];
+    if i == stop { return g; }
+  }
+  fn(q: integer) -> integer { q }
+}
+
+// built and answered in a block of its own
+fn in_a_block(k: integer) -> fn(integer) -> integer {
+  x = [k, k];
+  for i in 0..3 {
+    if i == 1 { x = [(k + i), (k + i)]; }
+    if i < 5 {
+      g = fn(q: integer) -> integer { q + len(x) + x[0]! + i };
+      if i == 1 { return g; }
+    }
+  }
+  fn(q: integer) -> integer { q }
+}
+
+// handed to an outer local, which leaves the loop by `break`
+fn broken_out(k: integer) -> fn(integer) -> integer {
+  found = fn(q: integer) -> integer { q };
+  x = [k, k];
+  for i in 0..3 {
+    if i == 1 { x = [(k + i), (k + i)]; }
+    g = fn(q: integer) -> integer { q + len(x) + x[0]! + i };
+    if i == 1 { found = g; break; }
+  }
+  found
+}
+
+// the answer called twice, with stores minted between that a freed capture would be handed to
+fn twice(f: fn(integer) -> integer) -> integer {
+  noise = [70, 71, 72, 73];
+  a = f(1);
+  b = f(1);
+  assert_eq(len(noise), 4, "the noise is untouched");
+  assert_eq(a, b, "both calls answer alike");
+  a
+}
+
+fn main() {
+  for _ in 0..20 {
+    assert_eq(twice(ahead(5, 0)), 8, "bound ahead, answered on pass 0");
+    assert_eq(twice(ahead(5, 1)), 10, "bound ahead, answered on pass 1");
+    assert_eq(twice(ahead(5, 2)), 11, "bound ahead, answered on pass 2");
+    assert_eq(twice(ahead(5, 7)), 1, "bound ahead, no pass answers");
+    assert_eq(twice(never(5)), 9, "a bind no pass reaches");
+    assert_eq(twice(after(5, 0)), 8, "bound after, answered on pass 0");
+    assert_eq(twice(after(5, 1)), 19, "bound after, answered on pass 1");
+    assert_eq(twice(after(5, 2)), 21, "bound after, answered on pass 2");
+    assert_eq(twice(after(5, 7)), 1, "bound after, no pass answers");
+    assert_eq(twice(in_a_block(5)), 10, "built in a block");
+    assert_eq(twice(broken_out(5)), 10, "handed out by a break");
+  }
+  println("done");
+}
