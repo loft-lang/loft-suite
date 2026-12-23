@@ -1,0 +1,99 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-O-Move` § V-g — A BORROWED ANSWER READ THROUGH A `reference<T>` FIELD IS WITNESSED BY ITS
+// OWN STORE.  A read-only local bound from a call that may answer a borrow of its argument keeps
+// the view, and its end frees the answer only where it is not the argument's record: by identity
+// against the argument's store.  A `reference<T>` field's record lives in a store of its own, so
+// `x = pickb(g.b, i)` cannot be witnessed by `g`: the bind keeps its copy, and the borrowed record
+// stays whole for the caller.  Each case alternates a borrowed and a made answer, or borrows only;
+// the controls hand the record itself and a value field, where `g`'s store is the record's.
+//
+// The answers by hand: `pickb` answers `b.defs[0]` (5 codes) for an even `d`, else a made record
+// (3 codes).  Four passes alternating from even read 5 + 3 + 5 + 3 = 16; four even ones 20; after
+// every case the caller's record still holds its 5 codes.
+//
+// @falsified-at 8315554e6e: the bound cases free `g.b`'s record at the local's end — a store freed
+// twice in the loop, and the single binds read the caller's codes back as garbage.
+// @ARMED: LOFT_LEAK_CHECK=1
+// @catches: LOFT_NO_VIEW_WITNESS_STORE — the switch lets the bind keep its view where the borrowed argument is read through a `reference<T>` field, and the free by identity against the parameter then releases the caller's record, which is what this program checks.
+// CHANNEL: the assertions.
+
+struct D { code: vector<integer> }
+struct B { defs: vector<D> }
+struct G { b: reference<B> }
+struct V { b: B }
+
+fn mk() -> B { B { defs: [D { code: [1, 2, 3, 4, 5] }] } }
+fn pickb(b: const B, d: integer) -> D { if d % 2 == 0 { b.defs[0]! } else { D { code: [7, 7, 7] } } }
+
+fn through_ref(g: const G, n: integer) -> integer {
+  t = 0;
+  for i in 0..n { x = pickb(g.b, i); t += len(x.code); }
+  t
+}
+fn through_ref_borrow_only(g: const G, n: integer) -> integer {
+  t = 0;
+  for i in 0..n { x = pickb(g.b, i * 2); t += len(x.code); }
+  t
+}
+fn through_ref_once(g: const G, d: integer) -> integer { x = pickb(g.b, d); len(x.code) }
+fn through_ref_plain(g: G, n: integer) -> integer {
+  t = 0;
+  for i in 0..n { x = pickb(g.b, i); t += len(x.code); }
+  t
+}
+fn direct(b: const B, n: integer) -> integer {
+  t = 0;
+  for i in 0..n { x = pickb(b, i); t += len(x.code); }
+  t
+}
+fn value_field(g: const V, n: integer) -> integer {
+  t = 0;
+  for i in 0..n { x = pickb(g.b, i); t += len(x.code); }
+  t
+}
+
+#test
+fn test_a_loop_alternating_borrowed_and_made_answers() {
+  g = G { b: mk() };
+  assert_eq(through_ref(g, 4), 16, "5 + 3 + 5 + 3");
+  assert_eq(len(g.b.defs[0]!.code), 5, "the record stays whole");
+}
+
+#test
+fn test_a_loop_of_borrowed_answers_only() {
+  g = G { b: mk() };
+  assert_eq(through_ref_borrow_only(g, 4), 20, "four borrowed answers of 5");
+  assert_eq(len(g.b.defs[0]!.code), 5, "the record stays whole");
+}
+
+#test
+fn test_single_binds_made_then_borrowed() {
+  g = G { b: mk() };
+  assert_eq(through_ref_once(g, 1), 3, "a made answer");
+  assert_eq(through_ref_once(g, 0), 5, "a borrowed answer");
+  assert_eq(through_ref_once(g, 3), 3, "a made answer again");
+  assert_eq(len(g.b.defs[0]!.code), 5, "the record stays whole");
+}
+
+#test
+fn test_a_plain_parameter_holding_the_reference() {
+  g = G { b: mk() };
+  assert_eq(through_ref_plain(g, 4), 16, "5 + 3 + 5 + 3");
+  assert_eq(len(g.b.defs[0]!.code), 5, "the record stays whole");
+}
+
+#test
+fn test_the_record_itself_control() {
+  b = mk();
+  assert_eq(direct(b, 4), 16, "5 + 3 + 5 + 3");
+  assert_eq(len(b.defs[0]!.code), 5, "the record stays whole");
+}
+
+#test
+fn test_a_value_field_control() {
+  g = V { b: mk() };
+  assert_eq(value_field(g, 4), 16, "5 + 3 + 5 + 3");
+  assert_eq(len(g.b.defs[0]!.code), 5, "the record stays whole");
+}
