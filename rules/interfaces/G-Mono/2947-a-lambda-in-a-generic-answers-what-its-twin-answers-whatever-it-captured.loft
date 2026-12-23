@@ -1,0 +1,119 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// `@FR-G-Mono` — A LAMBDA IN A GENERIC ANSWERS WHAT ITS TWIN ANSWERS, WHATEVER IT CAPTURED.
+// A lambda written inside a generic function is a template; each instance of the function has
+// an instance of the lambda, which answers as the lambda its concrete twin would have written.
+// A call through the lambda's value answers a collection the caller owns, so a captured
+// collection is copied at the exit and stays the capture's: the caller can call again and read
+// the same value, and nothing is freed twice.
+//
+// The forms: a captured `vector<text>`, `vector<integer>` and `vector<T>`, a captured `hash`, an
+// `if` whose arms answer the capture and a fresh build, an early `return` of the capture, a
+// `-> vector<text>?` answering the capture or null, a forwarded call, a local bound from the
+// capture, the lambda's own parameter, a fresh build in a `reduce`, and an interface default
+// method's lambda.  Each called several times through the value, with the capture read after.
+//
+// @catches: LOFT_NO_LAMBDA_INSTANCE_COPY — the switch hands the caller the instance's own answer, a capture's store the caller then frees, which is what this program checks.
+// @falsified-at: c8527ba0e5 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 2 -> 0
+// CHANNEL: the assertions — the length each call answers and the capture's length after; on
+//   the C backend also the exit, where the control refuses the program.
+// ARMED: no instrument.
+// WITNESS: on the control's interpreter the first form hands the caller the captured store,
+//   which it frees: the next call reads an empty capture, and `texts` answers 20 where 62
+//   belongs; the first assertion stops the run.  The control's C backend refuses the program:
+//   the `vector<T>` capture's closure field is typed as its element (`elems: an integer
+//   expected, a Ref found`).
+// HOLDS: leak, panic and refusals are equal on both trees and both backends (none, none, 0):
+//   only the exit and the assertions move.
+
+struct E { k: text, v: integer }
+
+interface W {
+  fn w(self: const Self, x: integer) -> integer
+  fn fold(self: const Self, xs: vector<integer>) -> vector<text> {
+    xs.reduce([], fn(acc: vector<text>, e: integer) -> vector<text> { acc + ["{self.w(e)}"] })
+  }
+}
+fn w(self: integer, x: integer) -> integer { self * x }
+
+fn texts<T>(_s: T, base: vector<text>) -> integer {
+  f = fn(k: integer) -> vector<text> { base };
+  n = 0;
+  for k in 0..3 { n += len(f(k)); }
+  n * 10 + len(base)
+}
+fn ints<T>(_s: T, base: vector<integer>) -> integer {
+  f = fn(k: integer) -> vector<integer> { base };
+  n = 0;
+  for k in 0..3 { n += len(f(k)); }
+  n * 10 + len(base)
+}
+fn elems<T>(_s: T, base: vector<T>) -> integer {
+  f = fn(k: integer) -> vector<T> { base };
+  n = 0;
+  for k in 0..3 { n += len(f(k)); }
+  n * 10 + len(base)
+}
+fn keyed<T>(_s: T, base: hash<E[k]>) -> integer {
+  f = fn(k: integer) -> hash<E[k]> { base };
+  n = 0;
+  for k in 0..3 { n += len(f(k)); }
+  n * 10 + len(base)
+}
+fn arms<T: W>(s: const T, base: vector<text>) -> integer {
+  f = fn(k: integer) -> vector<text> { if k > s.w(1) { base } else { base + ["{k}"] } };
+  n = 0;
+  for k in 0..6 { n += len(f(k)); }
+  n * 10 + len(base)
+}
+fn early<T>(_s: T, base: vector<text>) -> integer {
+  f = fn(k: integer) -> vector<text> { if k > 1 { return base; } base + ["{k}"] };
+  n = 0;
+  for k in 0..4 { n += len(f(k)); }
+  n * 10 + len(base)
+}
+fn nullable<T>(_s: T, base: vector<text>) -> integer {
+  f = fn(k: integer) -> vector<text>? { if k > 1 { null } else { base } };
+  n = 0;
+  for k in 0..4 { n += len(f(k) ?? ["x", "y", "z"]); }
+  n * 10 + len(base)
+}
+fn mk(k: integer) -> vector<text> { ["{k}", "q"] }
+fn forwards<T>(_s: T, base: vector<text>) -> integer {
+  f = fn(k: integer) -> vector<text> { if k > 1 { mk(k) } else { base } };
+  n = 0;
+  for k in 0..4 { n += len(f(k)); }
+  n * 10 + len(base)
+}
+fn bound<T>(_s: T, base: vector<text>) -> integer {
+  f = fn(k: integer) -> vector<text> { x = base; x };
+  n = 0;
+  for k in 0..3 { n += len(f(k)); }
+  n * 10 + len(base)
+}
+fn param<T>(_s: T, base: vector<text>) -> integer {
+  f = fn(v: vector<text>) -> vector<text> { v };
+  n = 0;
+  for _k in 0..3 { n += len(f(base)); }
+  n * 10 + len(base)
+}
+
+fn main() {
+  assert(texts(1, ["a", "b"]) == 62, "texts {texts(1, [\"a\", \"b\"])}");
+  assert(ints(1, [4, 5]) == 62, "ints {ints(1, [4, 5])}");
+  assert(elems(1, [4, 5]) == 62, "elems {elems(1, [4, 5])}");
+  h: hash<E[k]> = [E { k: "a", v: 1 }, E { k: "b", v: 2 }];
+  assert(keyed(1, h) == 62, "keyed {keyed(1, h)}");
+  assert(len(h) == 2, "keyed capture {len(h)}");
+  // k = 0..3 answer the capture and one more (3 each), k = 4, 5 the capture (2 each).
+  assert(arms(3, ["a", "b"]) == 162, "arms {arms(3, [\"a\", \"b\"])}");
+  // k = 0, 1 answer 3, k = 2, 3 the capture's 2.
+  assert(early(1, ["a", "b"]) == 102, "early {early(1, [\"a\", \"b\"])}");
+  // k = 0, 1 the capture's 2, k = 2, 3 null and the default's 3.
+  assert(nullable(1, ["a", "b"]) == 102, "nullable {nullable(1, [\"a\", \"b\"])}");
+  // k = 0, 1 the capture's 3, k = 2, 3 the call's 2.
+  assert(forwards(1, ["a", "b", "c"]) == 103, "forwards {forwards(1, [\"a\", \"b\", \"c\"])}");
+  assert(bound(1, ["a", "b"]) == 62, "bound {bound(1, [\"a\", \"b\"])}");
+  assert(param(1, ["a", "b"]) == 62, "param {param(1, [\"a\", \"b\"])}");
+  assert("{3.fold([1, 2, 3])}" == "[\"3\",\"6\",\"9\"]", "fold {3.fold([1, 2, 3])}");
+}

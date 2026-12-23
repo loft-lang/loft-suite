@@ -1,0 +1,43 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A `pub` function answering a record is split (`@FR-R-Escape`): its API stays as written and
+// every call loft makes, its own tail self-call included, reaches the internal copy.  The copy
+// is then the function that loops, so a tail self-call there is a jump (`@FR-R-TailSelf`) and
+// runs to any depth; the API reaches the copy once.
+//
+// Cells, each 20 000 frames deep:
+// - a plain record answered at the bottom, with an accumulator;
+// - a nullable record, answered at the bottom and null for a start below zero;
+// - a nullable record through a `match` arm over a recursive enum.
+//
+// @falsified-at: 9c788f4003 — interpret exit 101 -> 0, interpret panicked -> clean; native INERT (expected for a
+//   backend-divergence guard — only one side can move)
+// @falsified-by: tests/falsified/a-pub-function-answering-a-record-loops-in-its-internal-copy.patch — interpret exit 101 -> 0, interpret panicked -> clean; native INERT (expected for a
+//   backend-divergence guard — only one side can move)
+//   CHANNEL: the exit — on the control the pass meets the API with no self-call left and stops
+//   with an internal compiler error before any cell runs.
+//   WITNESS: `down(20000, 3).v` answers 20003 here.
+//   ARMED: nothing.
+//   HOLDS: leak and panic are clean on both backends here; the C backend never stopped.
+
+struct P { v: integer }
+enum T { Leaf { n: integer }, Wrap { inner: T } }
+
+pub fn down(n: integer, acc: integer) -> P { if n == 0 { P { v: acc } } else { down(n - 1, acc + 1) } }
+pub fn maybe(n: integer) -> P? { if n < 0 { null } else if n == 0 { P { v: 5 } } else { maybe(n - 1) } }
+pub fn unwrap(t: T) -> P? { match t { Wrap { inner } => unwrap(inner), Leaf { n } => if n < 0 { null } else { P { v: n } } } }
+
+fn wrapped(depth: integer, n: integer) -> T {
+  t = Leaf { n: n };
+  for _ in 0..depth { t = Wrap { inner: t }; }
+  t
+}
+
+fn main() {
+  assert(down(20000, 3).v == 20003, "a record answered 20 000 calls down: {down(20000, 3).v}");
+  assert(maybe(20000)!.v == 5, "a nullable record answered 20 000 calls down");
+  assert((maybe(-1) ?? P { v: -3 }).v == -3, "null for a start below zero");
+  assert(unwrap(wrapped(20000, 9))!.v == 9, "through a match arm, 20 000 wraps down");
+  assert((unwrap(wrapped(3, -1)) ?? P { v: -4 }).v == -4, "null through the match arm");
+}

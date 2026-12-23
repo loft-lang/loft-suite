@@ -1,0 +1,80 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// `@FR-O-Buffer` — AN EARLY EXIT ANSWERING A CALL'S OWN STORE IS COPIED INTO THE BUFFER.
+// A function whose signature names its return buffer answers that buffer on every exit.  A call
+// that answers a store of its own — a bodiless native such as `parse`, a call through a function
+// value — never writes the buffer, so an early `return <call>` binds the answer to a local the
+// scope frees and copies it in, as `r = <call>; return r;` does.  The caller reads the buffer,
+// and every store is freed once.
+//
+// The exits: a dense vector, a nullable one ending in `null` and one ending in `return null;`,
+// a vector of integers, and a call through a function value.  Each read inline and bound.
+//
+// @catches: LOFT_NO_MID_FORWARD_DELIVERY — the switch returns the call's own store from the early exit, which the caller never frees: the leak this program checks.
+// @falsified-at: af63b201ff — interpret exit 1 -> 0, native exit 1 -> 0
+// @falsified-by: tests/falsified/an-early-exit-answering-a-calls-own-store-is-copied-into-the-buffer.patch — interpret leaked kt=104 vector<It>×7, kt=7 vector<integer>×2 -> clean, native leaked kt=104 vector<It>×7, kt=7 vector<integer>×2 -> clean
+// CHANNEL: the leak on both backends under the receipt (the exit leg off); the exit on the
+//   pushed head, where the null exits answered the buffer the signature did not name.
+// ARMED: the M11 hand-up sentinel reads the call through a function value: with the exit leg
+//   off its early `return g(6)` is released by the run-time hand-up (2 in `main`), with it on
+//   by the copy.
+// WITNESS: under the receipt `dense(true)` hands back the parse's own store while the caller
+//   reads the buffer, and nobody frees the parse's.
+// HOLDS: answers, panic and refusals are equal on both trees (every assertion holds, none, 0):
+//   only the leak moves.
+
+struct It { v: integer }
+
+fn total(v: vector<It>) -> integer {
+  t = 0;
+  for x in v { t += x.v; }
+  t
+}
+
+fn dense(c: boolean) -> vector<It> {
+  if c { return vector<It>.parse(`[{{"v":1}},{{"v":2}}]`); }
+  [It { v: 5 }]
+}
+fn absent(c: boolean) -> vector<It>? {
+  if c { return vector<It>.parse(`[{{"v":10}},{{"v":20}},{{"v":30}}]`); }
+  null
+}
+fn absent_ret(c: boolean) -> vector<It>? {
+  if c { return vector<It>.parse(`[{{"v":4}}]`); }
+  return null;
+}
+fn ints(c: boolean) -> vector<integer> {
+  if c { return vector<integer>.parse(`[7, 8, 9, 10]`); }
+  [1]
+}
+fn pair(n: integer) -> vector<integer> { [n, n + 1] }
+fn through(c: boolean, g: fn(integer) -> vector<integer>) -> vector<integer> {
+  if c { return g(6); }
+  [0]
+}
+
+fn main() {
+  assert(len(dense(true)) == 2 && total(dense(true)) == 3, "dense inline {total(dense(true))}");
+  d = dense(true);
+  assert(len(d) == 2 && total(d) == 3, "dense bound {total(d)}");
+  assert(total(dense(false)) == 5, "dense tail");
+
+  assert(total(absent(true) ?? []) == 60, "absent inline");
+  a = absent(true);
+  assert(len(a ?? []) == 3 && total(a ?? []) == 60, "absent bound");
+  assert(absent(false) == null, "absent null");
+
+  assert(total(absent_ret(true) ?? []) == 4, "return-null inline");
+  r = absent_ret(true);
+  assert(len(r ?? []) == 1, "return-null bound");
+  assert(absent_ret(false) == null, "return-null null");
+
+  assert("{ints(true)}" == "[7,8,9,10]", "ints inline {ints(true)}");
+  i = ints(true);
+  assert(len(i) == 4 && i[3] == 10, "ints bound");
+
+  assert("{through(true, pair)}" == "[6,7]", "through inline {through(true, pair)}");
+  t = through(true, pair);
+  assert(len(t) == 2 && t[1] == 7, "through bound");
+  assert("{through(false, pair)}" == "[0]", "through tail");
+}

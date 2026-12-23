@@ -1,0 +1,98 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-P-Cap-View`, `@FR-P-Cap` — A CAPTURE OF A WHOLE TUPLE IS A VIEW OF ITS PLACE.  `p`, `p: _`
+// and `p: (…)` at a tuple arm's root bind the matched tuple, and a capture of the whole subject
+// "names the subject's own place": a write through it reaches the subject, as it does through
+// `whole: _` over a struct.  The place is the record the subject is held in — a `&(…)`
+// parameter's, a loop variable's over a `vector<(…)>`, a local's that a `&` links — or a struct
+// field's record inline in its host, or a vector element (its index read once).  A subject with
+// no other name (a call's answer) is viewed in the match's own copy.  Reads through the capture
+// see a write to the subject made in the arm.
+//
+// Axes: the subject's place (a `&` parameter, a linked local, a loop variable, a struct field, a
+// struct field in a loop, a vector element, a call's answer), the member kinds (integer, text),
+// the spelling (`p`, `p: _`, `p: (…)` with member bindings, with `|` alternatives, with a guard),
+// and reading against writing.  A tuple variable held on the stack is the cell
+// `a-capture-of-a-tuple-variable-is-a-second-name-for-it.loft`.
+//
+// @falsified-at: e8a6ec2a9f — interpret exit 3 -> 0, native exit 3 -> 0
+// @falsified-by: tests/falsified/a-capture-of-a-whole-tuple-is-a-view-of-its-place.patch — interpret exit 3 -> 0, native exit 3 -> 0
+//   CHANNEL: a refusal at the first capture (*"'p' is not a variant …"*), on BOTH backends.
+//   ARMED: nothing.
+//   HOLDS: nothing runs.
+
+struct H { pr: (integer, text) }
+struct N { pr: (integer, integer) }
+
+fn bump(t: &(integer, text)) {
+  match t { p => { p.0 += 10; p.1 = "{p.1}!"; } }
+}
+
+fn mk() -> (integer, integer) { (1, 2) }
+
+fn next(n: &integer) -> integer { n += 1; n }
+
+fn test_a_ref_parameter() {
+  t = (1, "a");
+  bump(t);
+  assert_eq(t.0, 11, "the write reaches the caller's integer");
+  assert_eq(t.1, "a!", "and its text");
+}
+
+fn test_a_linked_local() {
+  t = (1, 2);
+  r = &t;
+  match r { p: _ => { p.0 = 9; } }
+  assert_eq(t.0, 9, "the capture views the record the link names");
+  u = (3, 4);
+  q = &u;
+  q.1 = 40;
+  match u { p: (3, b) => { p.0 = b + 1; } _ => {} }
+  assert_eq(u.0, 41, "a linked local is matched as a tuple, and its capture views it");
+}
+
+fn test_a_loop_variable() {
+  v = [(1, 2), (3, 4)];
+  for t in v { match t { p => { p.1 = p.0 * 100; } } }
+  assert_eq("{v[0].1} {v[1].1}", "100 300", "every element is written");
+}
+
+fn test_a_struct_field() {
+  h = H { pr: (3, "a") };
+  match h.pr { p: (3, _) => { p.1 = "zz"; } _ => {} }
+  assert_eq(h.pr.1, "zz", "the field's text is written");
+  hs = [N { pr: (1, 2) }, N { pr: (3, 4) }];
+  for n in hs { match n.pr { p => { p.1 = p.0 * 10; } } }
+  assert_eq("{hs[0].pr.1} {hs[1].pr.1}", "10 30", "a field of each loop element");
+}
+
+fn test_a_vector_element() {
+  v = [(1, 2), (3, 4), (5, 6)];
+  n = 0;
+  match v[next(n)] { p => { p.0 = 9; } }
+  assert_eq(n, 1, "the index is read once");
+  assert_eq(v[1].0, 9, "the element is written");
+}
+
+fn test_a_call_answer() {
+  got = 0;
+  match mk() { p => { p.0 = 9; got = p.0 + p.1; } }
+  assert_eq(got, 11, "the capture views the match's own copy");
+}
+
+fn test_reads() {
+  v = [(1, "x"), (2, "yy"), (3, "z")];
+  s = "";
+  for t in v {
+    match t {
+      p: (1, _) | (3, _) => s += "{p.0}{p.1};",
+      p if len(p.1) > 1 => s += "long {p.1};",
+      _ => s += "?;"
+    }
+  }
+  assert_eq(s, "1x;long yy;3z;", "alternatives and a guard read the capture");
+  total = 0;
+  for i in 0..300 { match v[i % 3] { p: (a, _) => total += a * 10 + p.0 } }
+  assert_eq(total, 6600, "a read in a loop: 11 * (1 + 2 + 3) * 100");
+}
