@@ -1,0 +1,99 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// loft#2929, `@FR-L-CapOne` — THE RECORD THAT LEAVES OWNS A CLOSURE A BRANCH MAY HAVE CHOSEN.
+//
+// Of the records that may hold `fwd`'s closure, through `a = if c { fwd } else { … }` or by its
+// own name, the one that leaves the frame owns it and the ones that stay borrow.  One lambda that
+// holds the closure both ways owns it through the capture that names it, on every run.
+//
+// Each section runs with `c` true and false, 20 times over, `k` = 5.  By hand: `fwd(1)` = 6,
+// `inner(1)` = 2, `o(1)` = 1 + 10 = 11; `g` doubles what `a` answers, `g2` is `fwd(1) * 3` = 18.
+//
+// @catches: LOFT_NO_BRANCH_SHARED_BORROW — each record owns the closure and both cascades release it.
+// @falsified-at: eb6c43efab — interpret exit 1 -> 0, native exit 2 -> 0
+// CHANNEL: the run (a store released twice, both backends).
+// WITNESS: each assert names its section and prints the value it got.
+// HOLDS: every section answers its hand-computed value, each store released once.
+
+fn choice_leaves(c: boolean, k: integer) -> fn(integer) -> integer {
+  inner = fn(q: integer) -> integer { q + 1 };
+  fwd = fn(q: integer) -> integer { q + k };
+  a = if c { fwd } else { inner };
+  g = fn(q: integer) -> integer { a(q) * 2 };
+  g2 = fn(q: integer) -> integer { fwd(q) * 3 };
+  assert_eq(g2(1), 18, "the record that stays");
+  g
+}
+
+fn root_leaves(c: boolean, k: integer) -> fn(integer) -> integer {
+  inner = fn(q: integer) -> integer { q + 1 };
+  fwd = fn(q: integer) -> integer { q + k };
+  a = if c { fwd } else { inner };
+  g = fn(q: integer) -> integer { a(q) * 2 };
+  g2 = fn(q: integer) -> integer { fwd(q) * 3 };
+  assert_eq(g(1), if c { 12 } else { 4 }, "the record that stays");
+  g2
+}
+
+fn choice_of_two_records_leaves(c: boolean, k: integer) -> fn(integer) -> integer {
+  fwd = fn(q: integer) -> integer { q + k };
+  o = fn(q: integer) -> integer { q + k * 2 };
+  a = if c { fwd } else { o };
+  g = fn(q: integer) -> integer { a(q) * 2 };
+  g2 = fn(q: integer) -> integer { fwd(q) * 3 };
+  assert_eq(g2(1), 18, "the record that stays");
+  g
+}
+
+fn one_lambda_chooses_inside(c: boolean, k: integer, d: boolean) -> fn(integer) -> integer {
+  inner = fn(q: integer) -> integer { q + 1 };
+  fwd = fn(q: integer) -> integer { q + k };
+  a = if c { fwd } else { inner };
+  fn(q: integer) -> integer { if d { a(q) * 2 } else { fwd(q) * 3 } }
+}
+
+struct Host { f: fn(integer) -> integer }
+
+fn fill_field(h: Host, c: boolean, k: integer) {
+  inner = fn(q: integer) -> integer { q + 1 };
+  fwd = fn(q: integer) -> integer { q + k };
+  a = if c { fwd } else { inner };
+  h.f = fn(q: integer) -> integer { a(q) * 2 };
+  g2 = fn(q: integer) -> integer { fwd(q) * 3 };
+  assert_eq(g2(1), 18, "the record that stays");
+}
+
+fn fill_link(h: &fn(integer) -> integer, c: boolean, k: integer) {
+  inner = fn(q: integer) -> integer { q + 1 };
+  fwd = fn(q: integer) -> integer { q + k };
+  a = if c { fwd } else { inner };
+  h = fn(q: integer) -> integer { a(q) * 2 };
+  g2 = fn(q: integer) -> integer { fwd(q) * 3 };
+  assert_eq(g2(1), 18, "the record that stays");
+}
+
+fn run(c: boolean) {
+  own = choice_leaves(c, 5);
+  assert_eq(own(1), if c { 12 } else { 4 }, "the choice leaves");
+  root = root_leaves(c, 5);
+  assert_eq(root(1), 18, "the root leaves");
+  both = choice_of_two_records_leaves(c, 5);
+  assert_eq(both(1), if c { 12 } else { 22 }, "a choice of two records leaves");
+  first = one_lambda_chooses_inside(c, 5, true);
+  assert_eq(first(1), if c { 12 } else { 4 }, "one lambda, the choice");
+  second = one_lambda_chooses_inside(c, 5, false);
+  assert_eq(second(1), 18, "one lambda, the root");
+  h = Host { f: fn(q: integer) -> integer { q } };
+  fill_field(h, c, 5);
+  assert_eq(h.f(1), if c { 12 } else { 4 }, "out through a field");
+  l = fn(q: integer) -> integer { q };
+  fill_link(l, c, 5);
+  assert_eq(l(1), if c { 12 } else { 4 }, "out through a link");
+}
+
+fn main() {
+  for _i in 0..20 {
+    run(true);
+    run(false);
+  }
+}

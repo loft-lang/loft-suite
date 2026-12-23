@@ -1,0 +1,171 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// loft#2960, `@FR-L-CapOwn` — A CLOSURE THAT ENDS WITH ITS PASS RELEASES ONLY WHAT THE PASS OWNS.
+//
+// A loop builds a closure in every pass and most passes drop it.  What it captured from outside the
+// pass belongs to the frame, or to the closure a later pass keeps, so the dropped record lets go of
+// it before its own release.
+//
+// Every shape runs 20 times over with `k` = 5; each answer is worked out from its own body.
+//
+// @catches: LOFT_NO_PASS_END_CAPTURE_LET_GO — a dropped pass releases a store the frame still holds.
+//
+// @catches: LOFT_NO_PASS_END_CAPTURE_LET_GO — a record that ends with its pass releases a capture the frame still holds.
+// @falsified-at: 4f8ea80fb8 — interpret exit 1 -> 0, native exit 1 -> 0
+// CHANNEL: the run (a store released twice, or an assert reading a released capture, both backends).
+// WITNESS: each assert names its section and prints the value it got.
+// HOLDS: every section answers its hand-computed value, each store released once.
+
+struct R { n: integer }
+
+// a vector, no pass kept
+fn never_kept(k: integer) -> fn(integer) -> integer {
+  x = [k, k];
+  for i in 0..3 {
+    g = fn(q: integer) -> integer { q + len(x) + i };
+    if i == 9 { return g; }
+  }
+  fn(q: integer) -> integer { q }
+}
+
+// a vector of an outer loop, no pass kept
+fn never_kept_outer(k: integer) -> fn(integer) -> integer {
+  for o in 0..2 {
+    x = [k, k];
+    for i in 0..3 {
+      g = fn(q: integer) -> integer { q + len(x) + i };
+      if i == 9 { return g; }
+    }
+  }
+  fn(q: integer) -> integer { q }
+}
+
+// a record, no pass kept
+fn never_kept_record(k: integer) -> fn(integer) -> integer {
+  x = R { n: k };
+  for i in 0..3 {
+    g = fn(q: integer) -> integer { q + x.n + i };
+    if i == 9 { return g; }
+  }
+  fn(q: integer) -> integer { q }
+}
+
+// a vector and a record, no pass kept
+fn never_kept_both(k: integer) -> fn(integer) -> integer {
+  for o in 0..2 {
+    x = [k, k]; y = R { n: k };
+    for i in 0..3 {
+      g = fn(q: integer) -> integer { q + len(x) + y.n + i };
+      if i == 9 { return g; }
+    }
+  }
+  fn(q: integer) -> integer { q }
+}
+
+// a closure, no pass kept
+fn never_kept_closure(k: integer) -> fn(integer) -> integer {
+  x = fn(q: integer) -> integer { q + k };
+  for i in 0..3 {
+    g = fn(q: integer) -> integer { q + x(0) + i };
+    if i == 9 { return g; }
+  }
+  fn(q: integer) -> integer { q }
+}
+
+// a closure of the pass itself, no pass kept
+fn never_kept_closure_of_the_pass(k: integer) -> fn(integer) -> integer {
+  for i in 0..3 {
+    x = fn(q: integer) -> integer { q + k };
+    g = fn(q: integer) -> integer { q + x(0) + i };
+    if i == 9 { return g; }
+  }
+  fn(q: integer) -> integer { q }
+}
+
+// one pass kept, then a break
+fn kept_once(k: integer) -> fn(integer) -> integer {
+  found = fn(q: integer) -> integer { q };
+  x = [k, k];
+  for i in 0..3 {
+    g = fn(q: integer) -> integer { q + len(x) + i };
+    if i == 1 { found = g; break; }
+  }
+  found
+}
+
+// one pass kept in each outer pass
+fn kept_once_outer(k: integer) -> fn(integer) -> integer {
+  found = fn(q: integer) -> integer { q };
+  for o in 0..2 {
+    x = [k, k];
+    for i in 0..3 {
+      g = fn(q: integer) -> integer { q + len(x) + i };
+      if i == 1 { found = g; break; }
+    }
+  }
+  found
+}
+
+// every other pass kept
+fn kept_every_other(k: integer) -> fn(integer) -> integer {
+  found = fn(q: integer) -> integer { q };
+  x = [k, k];
+  for i in 0..3 {
+    g = fn(q: integer) -> integer { q + len(x) + x[0]! + i };
+    if i % 2 == 0 { found = g; }
+  }
+  found
+}
+
+// a closure captured, one pass kept
+fn kept_closure(k: integer) -> fn(integer) -> integer {
+  found = fn(q: integer) -> integer { q };
+  x = fn(q: integer) -> integer { q + k };
+  for i in 0..3 {
+    g = fn(q: integer) -> integer { q + x(0) + i };
+    if i == 1 { found = g; break; }
+  }
+  found
+}
+
+// a vector bound again in some passes, no pass kept
+fn bound_again_sometimes(k: integer) -> fn(integer) -> integer {
+  x = [k, k];
+  for i in 0..3 {
+    if i == 1 { x = [(k + i), (k + i)]; }
+    g = fn(q: integer) -> integer { q + len(x) + x[0]! + i };
+    if i == 9 { return g; }
+  }
+  fn(q: integer) -> integer { q }
+}
+
+// The answer is asked twice, with a store of the caller's made between: a store released too
+// early is reused by it.
+fn asks(f: fn(integer) -> integer, want: integer, what: text) {
+  first = f(1);
+  noise = [want, want, want];
+  assert_eq(first, want, what);
+  assert_eq(f(1), want, "{what}, asked again");
+  assert_eq(len(noise), 3, "the caller's own vector");
+}
+
+fn run() {
+  asks(never_kept(5), 1, "a vector, no pass kept");
+  asks(never_kept_outer(5), 1, "a vector of an outer loop, no pass kept");
+  asks(never_kept_record(5), 1, "a record, no pass kept");
+  asks(never_kept_both(5), 1, "a vector and a record, no pass kept");
+  asks(never_kept_closure(5), 1, "a closure, no pass kept");
+  asks(never_kept_closure_of_the_pass(5), 1, "a closure of the pass itself, no pass kept");
+  asks(kept_once(5), 4, "one pass kept, then a break");
+  asks(kept_once_outer(5), 4, "one pass kept in each outer pass");
+  asks(kept_every_other(5), 10, "every other pass kept");
+  asks(kept_closure(5), 7, "a closure captured, one pass kept");
+  asks(bound_again_sometimes(5), 1, "a vector bound again in some passes, no pass kept");
+}
+
+fn main() {
+  for _ in 0..20 {
+    run();
+  }
+  println("done");
+}
