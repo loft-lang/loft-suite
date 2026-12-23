@@ -1,0 +1,95 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// `@FR-O-Opaque` — A `PAR` WORKER ANSWERING WHAT IT WAS HANDED ANSWERS A STORE THE QUEUE OWNS.
+// A `par` queue calls its worker by name, and frees each record answer once the loop has read
+// it.  A worker answering a store from its arguments — the element itself, a context argument,
+// the element or a fresh record by value, a vector field, an enum element, the element or
+// `null` — is called through its value body, which copies the answer into a store of its own,
+// so the queue frees only stores that are its, and the elements keep their values.  A dropped
+// result (`n_parallel_discard`) is released the same way.
+//
+// Each loop runs 3 and then 30 times; each counts the live stores around it, and the values are
+// computed by hand.
+//
+// @falsified-at: f8cbbb08fc with LOFT_NO_VALUE_BODY=1 — c exit 0 -> 1 (live stores 3 after 3, 30 after 30: the mixed
+// worker's fresh answers, kept as borrowed)
+// CHANNEL: the values, the elements' values after the loops, and the live-store counts.
+// @ARMED: LOFT_STRICT_STORES=1
+// HOLDS: every count equal at 3 and 30, every value, on both backends.
+
+struct Cell { v: integer, t: text }
+struct Cfg { k: integer, name: text }
+struct Holder { xs: vector<integer>, tag: text }
+enum Shape { Dot { x: integer }, Bar { a: integer, b: text } }
+
+fn live() -> integer {
+  t = "{store_memory()}";
+  at = t.find("stores: ") ?? 0;
+  rest = t[at + 8..t.size()];
+  rest[0..rest.find(" ") ?? 0] as integer ?? -1
+}
+
+fn same(c: Cell) -> Cell { c }
+fn pick(c: Cell, g: Cfg) -> Cfg { g }
+fn mixed(c: Cell) -> Cell { if c.v % 2 == 0 { c } else { Cell { v: c.v + 100, t: "n" } } }
+fn field(h: Holder) -> vector<integer> { h.xs }
+fn keep(s: Shape) -> Shape { s }
+fn maybe(c: Cell) -> Cell? { if c.v > 1 { c } else { null } }
+
+fn weight(s: Shape) -> integer {
+  match s {
+    Dot { x } => x,
+    Bar { a, b } => a + len(b),
+  }
+}
+
+fn cells(src: vector<Cell>, g: Cfg, n: integer) -> integer {
+  s = 0;
+  for _ in 0..n {
+    for a in src par(b = same(a), 2) { s += b.v; }
+    for a in src par(b = pick(a, g), 2) { s += b.k; }
+    for a in src par(b = mixed(a), 2) { s += b.v; }
+    for a in src par(b = maybe(a), 2) { s += if b == null { 1000 } else { b!.v }; }
+    for a in src par(b = same(a), 2) { s += 1; }
+  }
+  s
+}
+
+fn others(hs: vector<Holder>, ss: vector<Shape>, n: integer) -> integer {
+  s = 0;
+  for _ in 0..n {
+    for a in hs par(b = field(a), 2) { s += len(b) + b[0]!; }
+    for a in ss par(b = keep(a), 2) { s += weight(b); }
+  }
+  s
+}
+
+fn test_the_queue_frees_only_its_own_stores() {
+  src = [Cell { v: 1, t: "a" }, Cell { v: 2, t: "b" }, Cell { v: 3, t: "c" }];
+  g = Cfg { k: 7, name: "cfg" };
+  b3 = live();
+  x = cells(src, g, 3);
+  d3 = live() - b3;
+  b30 = live();
+  y = cells(src, g, 30);
+  d30 = live() - b30;
+  // A round: 6 + 21 + 206 + 1005 + 3.
+  assert(x == 3 * 1241 && y == 30 * 1241, "the values: {x} {y}");
+  assert(d3 == d30, "live stores {d3} after 3, {d30} after 30");
+  assert("{src[0]!.t}{src[1]!.t}{src[2]!.t}" == "abc" && src[1]!.v == 2 && g.name == "cfg", "the arguments after the loops");
+}
+
+fn test_vector_and_enum_answers() {
+  hs = [Holder { xs: [1, 2], tag: "p" }, Holder { xs: [5], tag: "qq" }];
+  ss = [Shape::Dot { x: 4 }, Shape::Bar { a: 5, b: "xyz" }];
+  b3 = live();
+  x = others(hs, ss, 3);
+  d3 = live() - b3;
+  b30 = live();
+  y = others(hs, ss, 30);
+  d30 = live() - b30;
+  // A round: (3 + 6) + (4 + 8).
+  assert(x == 3 * 21 && y == 30 * 21, "the values: {x} {y}");
+  assert(d3 == d30, "live stores {d3} after 3, {d30} after 30");
+  assert(len(hs[0]!.xs) == 2 && weight(ss[1]!) == 8, "the elements after the loops");
+}

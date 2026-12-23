@@ -1,0 +1,110 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// `@FR-O-Opaque` — A CALL THROUGH A FUNCTION VALUE NOTHING NAMES ANSWERS A STORE ITS CALLER OWNS.
+// A generic forwarder (`apply(a, f) { f(a) }`) handed a function value the compiler cannot name —
+// a slot two lambdas were assigned to, or a fn-typed parameter — still answers a record its
+// caller owns: every function made a value answers one, by a copy of each exit that hands back a
+// parameter, an element of one, or a return buffer bound to such an element.  So the forwarder's
+// caller frees each answer where it binds it, and a loop holds nothing per call.
+//
+// The forms: two lambdas answering their captures in one slot; two lambdas answering an element
+// of their vector parameter in one slot; a lambda answering a slice pattern's element (`[a, ..]`)
+// in one slot with another; the capture and element lambdas through a fn-typed parameter.  Each
+// counts the live stores inside its loop at 3 and at 30 calls; each value is computed by hand,
+// and the vector an element was read from is checked after every call.
+//
+// @falsified-at: 04557ba82b — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 2 assertion failures -> 0
+// @falsified-by: tests/falsified/a-call-through-a-function-value-nothing-names-answers-a-store-its-caller-owns.patch — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 2 assertion failures -> 0
+// @catches: LOFT_NO_ELEMENT_VALUE_BODY — the element lambdas answer their parameter's element, which the caller of the value frees: a use after free on both backends.
+// @catches: LOFT_NO_BOUND_BUFFER_COPY — the slice-pattern lambda answers the element bound in its buffer, which the caller of the value frees: a use after free on both backends.
+//   `LOFT_NO_UNRESOLVED_VALUE_CALL_FRESH=1` holds one store per call in the shared slot (captures
+//   8 -> 35 at 3 and 30 calls) on both backends, until the frame returns.
+// CHANNEL: the live-store counts, the values, and the source vectors read after each call.
+// @ARMED: LOFT_STRICT_STORES=1
+// HOLDS: every count equal at 3 and 30, every value, on both backends.
+
+struct P { n: integer }
+
+fn live() -> integer {
+  t = "{store_memory()}";
+  at = t.find("stores: ") ?? 0;
+  rest = t[at + 8..t.size()];
+  rest[0..rest.find(" ") ?? 0] as integer ?? -1
+}
+
+fn apply<A, B>(a: A, f: fn(A) -> B) -> B { f(a) }
+
+fn shared_captures(n: integer) -> integer {
+  cap = P { n: 7 };
+  other = P { n: 8 };
+  f = fn(v: P) -> P { cap };
+  if len("ab") == 2 { f = fn(v: P) -> P { other }; }
+  t = 0;
+  for i in 0..n { t += apply(P { n: i }, f).n; }
+  // the second lambda is the one bound: 8 per call
+  assert(t == 8 * n && cap.n == 7 && other.n == 8, "shared captures: {t}");
+  live()
+}
+
+fn shared_elements(n: integer) -> integer {
+  f = fn(v: vector<P>) -> P { v[0] };
+  if len("ab") == 2 { f = fn(v: vector<P>) -> P { v[1] }; }
+  t = 0;
+  for i in 0..n {
+    v = [P { n: i }, P { n: 100 + i }];
+    t += apply(v, f).n;
+    assert(v[1].n == 100 + i && v[0].n == i, "the source after call {i}");
+  }
+  // v[1] is read: 100 + i, summed over 0..n
+  assert(t == 100 * n + n * (n - 1) / 2, "shared elements: {t}");
+  live()
+}
+
+fn shared_pattern(n: integer) -> integer {
+  f = fn(v: vector<P>) -> P { P { n: -1 } };
+  if len("ab") == 2 { f = fn(v: vector<P>) -> P { match v { [a, ..] => a, _ => P { n: -2 } } }; }
+  t = 0;
+  for i in 0..n {
+    v = [P { n: 3 * i }, P { n: 1 }];
+    t += apply(v, f).n;
+    assert(v[0].n == 3 * i, "the matched source after call {i}");
+  }
+  // v[0] is matched: 3 * i, summed over 0..n
+  assert(t == 3 * (n * (n - 1) / 2), "shared pattern: {t}");
+  live()
+}
+
+fn through_capture(g: fn(P) -> P, n: integer) -> integer {
+  t = 0;
+  for i in 0..n { t += apply(P { n: i }, g).n; }
+  t
+}
+
+fn through_element(g: fn(vector<P>) -> P, n: integer) -> integer {
+  t = 0;
+  for i in 0..n {
+    v = [P { n: 5 }, P { n: i }];
+    t += apply(v, g).n;
+    assert(v[0].n == 5 && v[1].n == i, "the parameter's source after call {i}");
+  }
+  t
+}
+
+fn parameter_forms(n: integer) -> integer {
+  cap = P { n: 4 };
+  t = through_capture(fn(v: P) -> P { cap }, n) + through_element(fn(v: vector<P>) -> P { v[0] }, n);
+  assert(t == 4 * n + 5 * n && cap.n == 4, "through a parameter: {t}");
+  live()
+}
+
+#test
+fn test_a_shared_slot_holds_nothing_per_call() {
+  assert(shared_captures(3) == shared_captures(30), "captures: {shared_captures(3)} {shared_captures(30)}");
+  assert(shared_elements(3) == shared_elements(30), "elements: {shared_elements(3)} {shared_elements(30)}");
+  assert(shared_pattern(3) == shared_pattern(30), "pattern: {shared_pattern(3)} {shared_pattern(30)}");
+}
+
+#test
+fn test_a_parameter_holds_nothing_per_call() {
+  assert(parameter_forms(3) == parameter_forms(30), "parameter: {parameter_forms(3)} {parameter_forms(30)}");
+}
