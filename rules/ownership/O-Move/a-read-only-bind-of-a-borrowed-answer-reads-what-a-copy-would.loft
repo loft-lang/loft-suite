@@ -1,0 +1,74 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-O-Move` § V-g — A READ-ONLY BIND OF A BORROWED ANSWER READS WHAT A COPY WOULD.  The
+// caller's copy of a call that answers a borrow of its argument is elided only where no
+// program can tell: the local and its child views are only read, and the frame writes no
+// record it was handed.  Each case writes somewhere a view would see and a copy would not —
+// the argument by a field write, through a local borrowing it, by a callee, through a second
+// parameter naming the same record (a `const` base included), through a parameter that is a
+// child of it — and must read the copy's value; the read-only cases, a struct and a
+// struct-enum walked to a leaf, are where the view is taken.
+
+struct Item { v: integer, inner: Cell }
+struct Cell { w: integer }
+struct Pair { left: Item, right: Item }
+enum Node { Leaf { v: integer }, Pair { l: Node, r: Node } }
+
+fn pick(b: Pair) -> Item { b.left }
+fn pick_c(b: const Pair) -> Item { b.left }
+fn pick_item(i: Item) -> Cell { i.inner }
+fn bump(b: Pair) { b.left.v = 99; }
+fn bump_cell(c: Cell) { c.w = 77; }
+fn read_cell(c: Cell) -> integer { c.w }
+fn same_cell(c: Cell) -> Cell { c }
+fn mk() -> Pair { Pair { left: Item { v: 1, inner: Cell { w: 2 } }, right: Item { v: 3, inner: Cell { w: 4 } } } }
+fn unleaf(n: Node) -> Node {
+  at = n;
+  #ends "each round steps one Pair down a finite tree"
+  while at is Pair {
+    match at {
+      Pair { l } => { at = l; },
+      _ => {}
+    }
+  }
+  at
+}
+fn setleaf(n: Node) { if n is Pair { n.l = Node::Leaf { v: 42 }; } }
+fn leaf(n: Node) -> integer { match n { Leaf { v } => v, _ => 0 } }
+
+fn field_write(b: Pair) -> integer { x = pick(b); b.left.v = 99; x.v }
+fn borrow_write(b: Pair) -> integer { x = pick(b); m = &b.left; m.v = 99; x.v * 1000 + b.left.v }
+fn callee_write(b: Pair) -> integer { x = pick(b); bump(b); x.v }
+fn child_to_writer(b: Pair) -> integer { x = pick(b); c = x.inner; bump_cell(c); x.inner.w * 10000 + c.w * 100 + b.left.inner.w }
+fn child_to_reader(b: Pair) -> integer { x = pick(b); c = x.inner; read_cell(c) * 10 + x.v }
+fn child_answered(b: Pair) -> integer { x = pick(b); c = x.inner; y = same_cell(c); y.w = 55; x.inner.w * 100 + b.left.inner.w }
+fn second_param(a: Pair, w: Pair) -> integer { x = pick(a); w.left.v = 99; x.v }
+fn second_param_const(a: const Pair, w: Pair) -> integer { x = pick_c(a); w.left.v = 99; x.v }
+fn child_param(a: Item, w: Cell) -> integer { x = pick_item(a); w.w = 99; x.w }
+fn walked_then_written(n: Node) -> integer { u = unleaf(n); setleaf(n); leaf(u) }
+fn walked(n: Node) -> integer { u = unleaf(n); leaf(u) }
+fn kept(b: Pair) -> Item { x = pick(b); x }
+
+fn main() {
+  assert(field_write(mk()) == 1, "a field write of the argument");
+  assert(borrow_write(mk()) == 1099, "a write through a link to the argument: {borrow_write(mk())}");
+  assert(callee_write(mk()) == 1, "a callee writing the argument");
+  assert(child_to_writer(mk()) == 27702, "a child bind copies, then written: {child_to_writer(mk())}");
+  assert(child_to_reader(mk()) == 21, "a child view handed to a reader: {child_to_reader(mk())}");
+  assert(child_answered(mk()) == 202, "a child view handed back and written: {child_answered(mk())}");
+  p = mk();
+  assert(second_param(p, p) == 1, "a second parameter naming the record, written");
+  q = mk();
+  assert(second_param_const(q, q) == 1, "the same, a const base");
+  r = mk();
+  assert(child_param(r.left, r.left.inner) == 2, "a parameter that is a child of the base, written");
+  t = Node::Pair { l: Node::Leaf { v: 5 }, r: Node::Leaf { v: 6 } };
+  assert(walked_then_written(t) == 5, "a walked struct-enum, its source written after the bind");
+  t2 = Node::Pair { l: Node::Pair { l: Node::Leaf { v: 8 }, r: Node::Leaf { v: 1 } }, r: Node::Leaf { v: 6 } };
+  assert(walked(t2) == 8, "a walked struct-enum, only read");
+  s = mk();
+  i = kept(s);
+  s.left.v = 31;
+  assert(i.v == 1, "the local returned, the source written after: {i.v}");
+}
