@@ -1,0 +1,84 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-G-Next`, `@FR-R-GenFrame` — a local a call operand reads beside an operand that yields
+// (`x = x + { yield i; 5 }`) has, after the resume, the value it had when the generator
+// suspended: the frame keeps it across the yield.  The C backend computes the yielding operand
+// before the call reads the others, so `x` is read after the resume; a frame that keeps only
+// the locals read after the yield in source order reads `x` as null.
+//
+// Expected values are derived by hand: `x` starts at the given value and each round adds the
+// block's answer, so the traces are the running sums.
+//
+// Axes this file MOVES:  the call (an operator, a fn-ref call, a call nested in an operand),
+//                        where `x` is read next (in the round, after the loop).
+// Axes it HOLDS FIXED:   integer locals; a `for` over a closed range; the consumer is a `for`.
+//
+// @falsified-at: 3739de64e8 — native answers `null` for `x` after the resume
+//   (`g0 xnull g1 xnull`, and `null` read after the loop); the interpreter INERT (a
+//   backend-divergence guard: only the C side can move).  Measured with a dev build of that tree.
+//   CHANNEL: the asserts, native.
+//   HOLDS: exit, leak and panic are clean on both backends.
+
+struct Tr { s: text }
+
+fn add2(a: integer, b: integer) -> integer { a + b }
+
+fn compound(t: Tr) -> iterator<integer> {
+  x = 0;
+  for i in 0..2 { x += { yield i; 5 }; t.s += "x{x} "; }
+}
+
+fn plain(t: Tr) -> iterator<integer> {
+  x = 0;
+  for i in 0..2 { x = x + { yield i; 5 }; t.s += "x{x} "; }
+}
+
+fn ref_call(t: Tr) -> iterator<integer> {
+  f = add2;
+  x = 1;
+  for i in 0..2 { x = f(x, { yield i; 10 }); t.s += "r{x} "; }
+}
+
+fn nested(t: Tr) -> iterator<integer> {
+  x = 2;
+  for i in 0..2 { x = add2(x * 3, add2(1, { yield i; 4 })); t.s += "n{x} "; }
+}
+
+fn end_read() -> iterator<integer> {
+  x = 7;
+  for i in 0..3 { x += { yield i; 100 }; }
+  yield x;
+}
+
+fn run(g: iterator<integer>, t: Tr) {
+  #ends "every generator here is finite"
+  for v in g { t.s += "g{v} "; }
+}
+
+#test
+fn test_an_operator_operand() {
+  a = Tr { s: "" };
+  run(compound(a), a);
+  assert(a.s == "g0 x5 g1 x10 ", "compound: {a.s}");
+  b = Tr { s: "" };
+  run(plain(b), b);
+  assert(b.s == "g0 x5 g1 x10 ", "plain: {b.s}");
+}
+
+#test
+fn test_a_call_operand() {
+  a = Tr { s: "" };
+  run(ref_call(a), a);
+  assert(a.s == "g0 r11 g1 r21 ", "fn-ref call: {a.s}");
+  b = Tr { s: "" };
+  run(nested(b), b);
+  assert(b.s == "g0 n11 g1 n38 ", "nested call, 2*3+5 then 11*3+5: {b.s}");
+}
+
+#test
+fn test_read_after_the_loop() {
+  c = Tr { s: "" };
+  run(end_read(), c);
+  assert(c.s == "g0 g1 g2 g307 ", "7 + 3 * 100: {c.s}");
+}
