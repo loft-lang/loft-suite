@@ -1,0 +1,62 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// The rule this cell guards: `@FR-G-Mono` (`@FR-G-Own`).
+//
+// A GENERIC GENERATOR APPENDS TO A FIELD OF ITS ARGUMENT AND YIELDS WHAT LIES THERE.  The item is
+// appended with the bound type's own write, and yielding an element the argument keeps hands the
+// consumer a copy.  The interpreter read the appended item as null (loft#2969), and a yielded
+// record or vector element was the argument's own store, released twice.
+//
+// Axes it MOVES: the item (an integer, a text, a record, a vector); whether the element was
+// there before the walk or appended by it; the consumer writing to what it was given.
+// Axes it HOLDS FIXED: one record argument with one vector field.
+// Values hand-computed: the walk gives every item once and the field ends holding all of them.
+// @falsified-at: 4f8ea80fb8 — interpret exit 1 -> 0, 1 assertion failure -> 0; native exit 1 -> 0, 2 assertion failures -> 0
+// CHANNEL: the asserts, then the store check.
+// WITNESS: the interpreter reads outside a store or answers null; the compiled program is killed in the test that writes to a given item.
+// HOLDS: every item is given once and the field holds them all, on both backends.
+
+struct P { a: integer }
+struct Tee<T> { buf: vector<T>, src: iterator<T> }
+
+fn up(a: integer, b: integer) -> iterator<integer> { for i in a..b { yield i; } }
+fn words() -> iterator<text> { yield "a"; yield "bb"; }
+fn recs() -> iterator<P> { yield P { a: 1 }; yield P { a: 2 }; }
+fn lists() -> iterator<vector<integer>> { yield [1]; yield [2, 3]; }
+
+fn side<T>(t: Tee<T>) -> iterator<T> {
+  i = 0;
+  #ends "src ends"
+  while true { if i >= len(t.buf) { x = t.src#next ?? break; t.buf += [x]; } yield t.buf[i]!; i += 1; }
+}
+
+#test
+fn test_the_items_are_given_and_kept() {
+  t = Tee { buf: [], src: up(1, 5) };
+  s = "";
+  #ends "side ends"
+  for x in side(t) { s += "{x}"; }
+  assert_eq(s, "1234", "integers");
+  assert_eq(len(t.buf), 4, "all kept");
+  w = Tee { buf: ["z"], src: words() };
+  s = "";
+  #ends "side ends"
+  for x in side(w) { s += "{x},"; }
+  assert_eq(s, "z,a,bb,", "the one already there, then the texts");
+}
+
+#test
+fn test_a_given_item_is_a_copy() {
+  r = Tee { buf: [], src: recs() };
+  n = 0;
+  #ends "side ends"
+  for x in side(r) { n = n * 10 + x.a; x.a = 9; }
+  assert_eq(n, 12, "records");
+  assert_eq(r.buf[0]?.a ?? 0, 1, "the kept record is unchanged");
+  v = Tee { buf: [], src: lists() };
+  n = 0;
+  #ends "side ends"
+  for x in side(v) { n = n * 10 + len(x); x += [0]; }
+  assert_eq(n, 12, "vectors");
+  assert_eq(len(v.buf[1] ?? []), 2, "the kept vector is unchanged");
+}

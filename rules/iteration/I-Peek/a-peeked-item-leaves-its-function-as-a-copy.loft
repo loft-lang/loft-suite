@@ -1,0 +1,92 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// The rule this cell guards: `@FR-I-Peek` (`@FR-F-Ret`).
+//
+// A PEEKED ITEM IS THE CURSOR'S.  `peek(c)` shows the item the next step will hand over, so a
+// function that returns it returns a copy, and a local bound to it releases nothing: the step
+// that follows still finds the item whole.  The item was released by both, on both backends.
+// Past the last item a look answers null, in one arm of a branch as anywhere: the other arm's
+// literal does not make the answer present.
+//
+// Axes it MOVES: the item (a record, a vector); how it leaves (the tail, a local at the tail, a
+// `??`, a local only read, an arm beside a literal or beside another look); the function
+// (concrete, generic); a generator with an item left, and one past its last.
+// Axes it HOLDS FIXED: a generator parameter; the caller takes the same item afterwards.
+// Values hand-computed: the first item twice, once from the look and once from the step; null
+// past the last.
+// ARMED: LOFT_LEAK_CHECK=1 LOFT_POISON=1
+// @falsified-at: 4f8ea80fb8 — interpret exit 1 -> 0, 1 assertion failure -> 0; native exit 1 -> 0
+// CHANNEL: the store check, then the asserts.
+// WITNESS: the interpreter names a store freed twice; the C backend refuses the program ("a value block with no value").
+// HOLDS: the item is read twice and released once, and null follows the last, on both backends.
+
+struct P { a: integer }
+fn recs() -> iterator<P> { yield P { a: 11 }; yield P { a: 12 }; }
+fn lists() -> iterator<vector<integer>> { yield [21]; yield [22, 23]; }
+
+fn rec_tail(g: iterator<P>) -> P? { peek(g) }
+fn rec_local(g: iterator<P>) -> P? { x = peek(g); x }
+fn vec_tail(g: iterator<vector<integer>>) -> vector<integer>? { peek(g) }
+fn beside_literal(g: iterator<P>, b: boolean) -> P? { if b { peek(g) } else { P { a: 7 } } }
+fn local_beside_literal(g: iterator<P>, b: boolean) -> P? { x = peek(g); if b { x } else { P { a: 7 } } }
+fn beside_look(g: iterator<P>, h: iterator<P>, b: boolean) -> P? { if b { peek(g) } else { peek(h) } }
+fn any_tail<T>(g: iterator<T>) -> T? { peek(g) }
+fn any_local<T>(g: iterator<T>) -> T? { x = peek(g); x }
+
+#test
+fn test_a_returned_look_is_a_copy() {
+  g = recs();
+  k = rec_tail(g);
+  assert_eq(k?.a ?? 0, 11, "the look");
+  assert_eq((g#next)?.a ?? 0, 11, "the step");
+  m = rec_local(g);
+  assert_eq(m?.a ?? 0, 12, "a look through a local");
+  assert_eq((g#next)?.a ?? 0, 12, "its step");
+  assert(rec_tail(g) == null, "nothing after the last");
+  h = lists();
+  v = vec_tail(h) ?? [];
+  assert_eq(v[0] ?? 0, 21, "a vector look");
+  w = h#next ?? [];
+  assert_eq(w[0] ?? 0, 21, "its step");
+}
+
+#test
+fn test_a_generic_returned_look_is_a_copy() {
+  g = recs();
+  k = any_tail(g);
+  assert_eq(k?.a ?? 0, 11, "the look");
+  m = any_local(g);
+  assert_eq(m?.a ?? 0, 11, "the same item again");
+  assert_eq((g#next)?.a ?? 0, 11, "the step");
+  h = lists();
+  v = any_local(h);
+  assert_eq((v ?? [])[0] ?? 0, 21, "a vector look");
+  w = h#next ?? [];
+  assert_eq(w[0] ?? 0, 21, "its step");
+}
+
+#test
+fn test_a_look_that_is_only_read_releases_nothing() {
+  g = recs();
+  x = peek(g) ?? P { a: 0 };
+  assert_eq(x.a, 11, "read");
+  y = peek(g);
+  assert_eq(y?.a ?? 0, 11, "read again");
+  assert_eq((g#next)?.a ?? 0, 11, "the step");
+}
+
+#test
+fn test_a_look_past_the_end_is_null_in_an_arm() {
+  g = recs();
+  assert_eq(beside_literal(g, true)?.a ?? 0, 11, "the look");
+  assert_eq(beside_literal(g, false)?.a ?? 0, 7, "the literal");
+  assert_eq(local_beside_literal(g, true)?.a ?? 0, 11, "through a local");
+  h = recs();
+  _ = h#next;
+  _ = h#next;
+  assert(beside_literal(h, true) == null, "past the end");
+  assert(local_beside_literal(h, true) == null, "past the end, through a local");
+  assert_eq(beside_literal(h, false)?.a ?? 0, 7, "the literal still");
+  assert(beside_look(h, g, true) == null, "past the end beside a look");
+  assert_eq(beside_look(h, g, false)?.a ?? 0, 11, "the other look");
+}

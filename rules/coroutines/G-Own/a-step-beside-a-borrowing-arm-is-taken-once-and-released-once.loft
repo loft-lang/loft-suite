@@ -1,0 +1,67 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// The rule this cell guards: `@FR-G-Own` (`@FR-G-Next`, `@FR-I-Peek`).
+//
+// A STEP IN ONE ARM BESIDE A BORROWED RECORD IN THE OTHER IS TAKEN ONCE AND RELEASED ONCE.  The
+// step hands over a record of its own; the other arm shows one that something else keeps (the
+// item a generator looks at, a list's element).  Where such a branch was a function's answer it
+// was evaluated twice, so the function skipped an item; where it was bound, matched or given a
+// default, the item the step took was never released.
+//
+// Axes it MOVES: the join (`if` at the tail, under a `return`, in a `match`, bound to a local,
+// the subject of a `??`); the borrowed arm (a look at the same generator, an element of a local
+// list, a parameter's element); a third arm that is null.
+// Axes it HOLDS FIXED: a generator of records; three calls: step, borrow, step.
+// Values hand-computed: item 1, the borrowed record, item 2 (a look shows item 2 as well).
+// ARMED: LOFT_LEAK_CHECK=1 LOFT_POISON=1
+// @falsified-at: 4f8ea80fb8 — interpret exit 1 -> 0, 2 assertion failures -> 0; native exit 1 -> 0
+// CHANNEL: the asserts, then the leak check.
+// WITNESS: each assert names its join and prints the three items it got; the control skips an item or keeps one.
+// HOLDS: every join gives item, borrowed record, item, and no store is left on either backend.
+
+struct P { n: integer, t: text }
+fn items() -> iterator<P> { for i in 1..6 { yield P { n: i, t: "i{i}" }; } }
+
+fn tail(g: iterator<P>, b: boolean) -> P? { if b { g#next } else { peek(g) } }
+fn returned(g: iterator<P>, b: boolean) -> P? { return if b { g#next } else { peek(g) }; }
+fn matched(g: iterator<P>, b: boolean) -> P? { match b { true => g#next, _ => peek(g) } }
+fn bound(g: iterator<P>, b: boolean) -> P? { x = if b { g#next } else { peek(g) }; x }
+fn defaulted(g: iterator<P>, b: boolean) -> P { (if b { g#next } else { peek(g) }) ?? P { n: 0, t: "none" } }
+fn third(g: iterator<P>, k: integer) -> P? { if k == 0 { g#next } else if k == 1 { null } else { peek(g) } }
+fn kept(g: iterator<P>, b: boolean) -> P? { l = [P { n: 9, t: "kept" }]; if b { g#next } else { l[0] } }
+fn keptbound(g: iterator<P>, b: boolean) -> P? { l = [P { n: 9, t: "kept" }]; x = if b { g#next } else { l[0] }; x }
+fn lent(g: iterator<P>, b: boolean, l: vector<P>) -> P? { if b { g#next } else { l[0] } }
+
+fn show(p: P?) -> text { if p == null { "null" } else { "{p!.n}{p!.t}" } }
+
+#test
+fn test_beside_a_look() {
+  a = items();
+  assert_eq(show(tail(a, true)) + show(tail(a, false)) + show(tail(a, true)), "1i12i22i2", "at the tail");
+  b = items();
+  assert_eq(show(returned(b, true)) + show(returned(b, false)) + show(returned(b, true)), "1i12i22i2", "returned");
+  c = items();
+  assert_eq(show(matched(c, true)) + show(matched(c, false)) + show(matched(c, true)), "1i12i22i2", "matched");
+  d = items();
+  assert_eq(show(bound(d, true)) + show(bound(d, false)) + show(bound(d, true)), "1i12i22i2", "bound");
+  e = items();
+  assert_eq(show(defaulted(e, true)) + show(defaulted(e, false)) + show(defaulted(e, true)), "1i12i22i2", "with a default");
+}
+
+#test
+fn test_with_a_null_arm() {
+  g = items();
+  assert_eq(show(third(g, 0)) + show(third(g, 1)) + show(third(g, 2)), "1i1null2i2", "three arms");
+}
+
+#test
+fn test_beside_an_element() {
+  l = [P { n: 8, t: "lent" }];
+  a = items();
+  assert_eq(show(kept(a, true)) + show(kept(a, false)) + show(kept(a, true)), "1i19kept2i2", "a local list");
+  b = items();
+  assert_eq(show(keptbound(b, true)) + show(keptbound(b, false)) + show(keptbound(b, true)), "1i19kept2i2", "a local list, bound");
+  c = items();
+  assert_eq(show(lent(c, true, l)) + show(lent(c, false, l)) + show(lent(c, true, l)), "1i18lent2i2", "a parameter's list");
+  assert_eq(show(l[0]), "8lent", "the list is unchanged");
+}
