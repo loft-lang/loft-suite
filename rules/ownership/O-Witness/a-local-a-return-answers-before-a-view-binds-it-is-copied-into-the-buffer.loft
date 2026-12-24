@@ -1,0 +1,82 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// The rule this cell guards: `@FR-O-Witness`, with `@FR-O-Buffer`.
+// @catches: LOFT_NO_MIXED_MID_RETURN_UNRENAME — the switch keeps the local renamed onto the return buffer at the `return`: the view bind after it points the buffer at the viewed store, which is then freed through both names.
+// @falsified-at: 54be50fcee — interpret exit 1 -> 0, native exit 1 -> 0
+// CHANNEL: the exit status (the store checks halt a run that frees a store twice or leaks one).
+// WITNESS: `a store was freed twice` in `element`, on both backends (loft#2965).
+// ARMED: no instrument: the double free halts every run, the leak is LOFT_LEAK_CHECK=1 on every suite run.
+// HOLDS: every assertion passes on both backends and no store is left at exit.
+//
+// A LOCAL A RETURN ANSWERS BEFORE A VIEW BINDS IT IS COPIED INTO THE BUFFER.  `if k { return x; }
+// x = v[i]!` binds `x` from a store another local owns, so its binds mix ownership: it is
+// witnessed, and every copy into it lands in a fresh store.  The return buffer is written in
+// place, so such a local is never renamed onto it, and each return copies it in.  Renamed at the
+// `return` before the view was parsed, the local pointed the buffer at the viewed store, and the
+// run that skipped the early return freed that store twice, on both backends.
+//
+// Axes this file MOVES:  what the view reads (a vector element, a struct field, a field two deep,
+//                        a tuple member, a hash entry's field); straight-line or in a loop; a
+//                        view on one arm and a mint on the other; a second return after the view;
+//                        an owning bind after the view; which return answers.
+// Axes it HOLDS FIXED:   the type returned (a record with a nested record and a vector); the
+//                        viewed store is a local of the function, not a parameter.
+
+struct At { a: integer }
+struct R { v: integer, at: At, xs: vector<integer> }
+struct S { r: R, q: R }
+struct T { s: S }
+struct E { k: text, r: R }
+
+fn mk(n: integer) -> R { R { v: n, at: At { a: n + 1 }, xs: [n, n + 2] } }
+fn show(a: R) -> text { "{a.v}/{a.at.a}/{a.xs}" }
+
+fn element(k: integer) -> R { v: vector<R> = [mk(1), mk(2)]; x = mk(3); if k == 0 { return x; } x = v[1]!; x }
+fn in_loop(k: integer) -> R { v: vector<R> = [mk(1), mk(2)]; x = mk(3); for i in 0..3 { if i == k { return x; } x = v[i % 2]!; } x }
+fn field(k: integer) -> R { s = S { r: mk(5), q: mk(6) }; x = mk(3); if k == 0 { return x; } x = s.r; x }
+fn deep(k: integer) -> R { t = T { s: S { r: mk(5), q: mk(6) } }; x = mk(3); if k == 0 { return x; } x = t.s.q; x }
+fn member(k: integer) -> R { t = (mk(8), 1); x = mk(3); if k == 0 { return x; } x = t.0; x }
+fn entry(k: integer) -> R { h: hash<E[k]> = [E { k: "a", r: mk(7) }]; x = mk(3); if k == 0 { return x; } x = h["a"]!.r; x }
+fn one_arm(k: integer) -> R {
+  v: vector<R> = [mk(1), mk(2)];
+  x = mk(3);
+  if k == 0 { return x; }
+  if k == 1 { x = v[0]!; } else { x = mk(4); }
+  x
+}
+fn two_returns(k: integer) -> R {
+  v: vector<R> = [mk(1), mk(2)];
+  x = mk(3);
+  if k == 0 { return x; }
+  x = v[1]!;
+  if k == 1 { return x; }
+  x = mk(9);
+  x
+}
+
+fn main() {
+  got = show(element(1));
+  assert(got == "2/3/[2,4]", "an element: {got}");
+  got = show(element(0));
+  assert(got == "3/4/[3,5]", "the early return: {got}");
+  got = show(in_loop(2));
+  assert(got == "2/3/[2,4]", "in a loop, returned in the third round: {got}");
+  got = show(in_loop(5));
+  assert(got == "1/2/[1,3]", "in a loop, no early return: {got}");
+  got = show(field(1));
+  assert(got == "5/6/[5,7]", "a field: {got}");
+  got = show(deep(1));
+  assert(got == "6/7/[6,8]", "a field two deep: {got}");
+  got = show(member(1));
+  assert(got == "8/9/[8,10]", "a tuple member: {got}");
+  got = show(entry(1));
+  assert(got == "7/8/[7,9]", "a hash entry's field: {got}");
+  got = show(one_arm(1));
+  assert(got == "1/2/[1,3]", "the view arm: {got}");
+  got = show(one_arm(2));
+  assert(got == "4/5/[4,6]", "the mint arm: {got}");
+  got = show(two_returns(1));
+  assert(got == "2/3/[2,4]", "the second return, after the view: {got}");
+  got = show(two_returns(2));
+  assert(got == "9/10/[9,11]", "an owning bind after the view: {got}");
+}

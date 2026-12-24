@@ -1,0 +1,62 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @catches: LOFT_NO_VIEW_MEMBER_UNCLAIMED
+//
+// `@FR-O-Borrow` — a tuple member that a CALL answers as a view of its argument is a borrow:
+// the tuple does not own it and does not free it.  `id(x)` and the cursor walk `unspan(x)` take
+// a hidden return buffer and answer `x` (or a record inside it) without writing the buffer.  The
+// scope pass read the buffer as the member's claimant (`member_mint`), released the member at
+// scope end and so freed the caller's store — a second free of `x` when the caller released it.
+// Outside a tuple (`hr = unspan(x)`) the same call was a borrow all along.
+//
+// Every value by hand: `val` reads an `NdVar`'s `n`, -2 for anything else; each `f*` adds the
+// integer member.
+//
+// Axes this file MOVES:  the callee (an identity return, a cursor walk down a span), the
+//                        argument (the root record, a record inside a span, a vector element),
+//                        the tuple's form (destructured literal, bound whole, an `if` arm), once
+//                        or three times, backends.
+// Axes it HOLDS FIXED:   the member a struct-enum; the other member an integer.
+//
+// @falsified-at: 40fec79455 — interpret 1 failed -> 0, native 1 failed -> 0
+// CHANNEL: the run's double-free report ("a store was freed twice"), on both backends.
+//   ARMED: nothing.
+//   HOLDS: every assertion passes and the leak check is clean on both trees; only the
+//   second free moves.
+
+enum Node { NdNull, NdVar { n: integer }, NdInt { n: integer }, NdSpan { inner: Node } }
+
+fn unspan(n: Node) -> Node {
+  at = n;
+  #ends "each round steps one span down a finite tree"
+  while at is NdSpan {
+    match at { NdSpan { inner } => { at = inner; }, _ => {} }
+  }
+  at
+}
+fn id(n: Node) -> Node { n }
+fn val(h: Node) -> integer { match h { NdVar { n } => n, _ => -2 } }
+
+fn destructured(x: Node) -> integer { (hr, hp) = (unspan(x), 1); val(hr) + hp }
+fn whole(x: Node) -> integer { t = (id(x), 10); val(t.0) + t.1 }
+fn arm(x: Node, c: boolean) -> integer {
+  (hr, hp) = if c { (unspan(x), 1) } else { (NdNull, -1) };
+  val(hr) + hp
+}
+fn element(v: vector<Node>) -> integer { (hr, hp) = (unspan(v[0]!), 100); val(hr) + hp }
+
+#test
+fn test_a_borrowed_member_is_not_freed_by_the_tuple() {
+  root = NdVar { n: 3 };
+  span = NdSpan { inner: NdVar { n: 4 } };
+  v = [NdSpan { inner: NdVar { n: 5 } }];
+  s = 0;
+  for _ in 0..3 {
+    s += destructured(root) + destructured(span) + whole(root) + arm(span, true) + arm(root, false);
+  }
+  // per round: (3+1) + (4+1) + (3+10) + (4+1) + (-2-1) = 4 + 5 + 13 + 5 - 3 = 24
+  assert(s == 72, "rounds {s}");
+  assert(element(v) == 105, "element {element(v)}");
+  assert(whole(span) == 8, "a span is not unwrapped by id: {whole(span)}");
+  assert(val(root) == 3 && val(unspan(span)) == 4 && val(unspan(v[0]!)) == 5, "sources intact");
+}

@@ -1,0 +1,112 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// The rule this cell guards: `@FR-L-CapOwn`.
+// @catches: LOFT_NO_HOSTED_CAPTURE_RELEASE+LOFT_NO_FRAME_HOST_BORROW — two cures that each remove it: the frame-host borrow leaves the captured store to the frame on its own
+// CHANNEL: the leak check every suite run arms (a store left behind fails the cell; a store
+//   freed twice is a run-time error), and the asserts, on both backends.
+// ARMED: the leak check (`LOFT_LEAK_CHECK=1`, `LOFT_NATIVE_LEAK_CHECK=1`) every suite run sets.
+// HOLDS: every assertion passes on both backends, nothing leaks, nothing is freed twice.
+//
+// A RECORD IN A FIELD OF WHAT IT CAPTURED IS RELEASED BY THE FRAME.  A capturing lambda written
+// into a fn field builds its closure record in the field's struct.  Where it captures that
+// struct (`h.f = fn(n) { n + h.x }`), or a struct whose own release waits on a record like it
+// (two structs, each with a closure over the other), its cascade would run only when its host
+// is released, and that waits on the capture: the record never releases it.  `(L-CapOwn)` keeps
+// the release with the frame, since such a record does not leave it: the record lets go of the
+// capture, and the frame frees each store once.  Before, every such struct stayed allocated.
+//
+// Axes it MOVES: the cycle's length (the struct itself, two, three); the field's depth (`h.f`,
+// `o.h.f`); a second capture beside the host; the build (straight, in an `if`, in a loop); the
+// exit (the end, an early `return`); a call of the field inside the lambda.
+// Axes it HOLDS FIXED: plain local structs of one function; lambdas of one integer argument.
+// Values hand-computed: 5 + 7 = 12; (5 + 1) + 100 * (5 + 7) = 1206; 1 + 10, 2 + 100, 3 + 1;
+// 5 + 7 = 12; 12 and 5 (no build); 5 + 6 + 7 = 18; 5 + 7 + 30 = 42; 1 + 7 = 8 and 100 + 7 = 107;
+// 5! = 120.
+
+struct H { f: fn(integer) -> integer, x: integer }
+struct O { h: H }
+
+fn itself() -> integer {
+  h = H { f: fn(n: integer) -> integer { n }, x: 7 };
+  h.f = fn(n: integer) -> integer { n + h.x };
+  h.f(5)
+}
+
+fn mutual() -> integer {
+  h = H { f: fn(n: integer) -> integer { n }, x: 7 };
+  k = H { f: fn(n: integer) -> integer { n }, x: 1 };
+  h.f = fn(n: integer) -> integer { n + k.x };
+  k.f = fn(n: integer) -> integer { n + h.x };
+  h.f(5) + 100 * k.f(5)
+}
+
+fn three() -> text {
+  h = H { f: fn(n: integer) -> integer { n }, x: 1 };
+  k = H { f: fn(n: integer) -> integer { n }, x: 10 };
+  j = H { f: fn(n: integer) -> integer { n }, x: 100 };
+  h.f = fn(n: integer) -> integer { n + k.x };
+  k.f = fn(n: integer) -> integer { n + j.x };
+  j.f = fn(n: integer) -> integer { n + h.x };
+  "{h.f(1)} {k.f(2)} {j.f(3)}"
+}
+
+fn nested() -> integer {
+  o = O { h: H { f: fn(n: integer) -> integer { n }, x: 7 } };
+  o.h.f = fn(n: integer) -> integer { n + o.h.x };
+  o.h.f(5)
+}
+
+fn maybe(c: boolean) -> integer {
+  h = H { f: fn(n: integer) -> integer { n }, x: 7 };
+  if c {
+    h.f = fn(n: integer) -> integer { n + h.x };
+  }
+  h.f(5)
+}
+
+fn looped() -> integer {
+  t = 0;
+  for i in 5..8 {
+    h = H { f: fn(n: integer) -> integer { n }, x: i };
+    h.f = fn(n: integer) -> integer { n * 0 + h.x };
+    t += h.f(1);
+  }
+  t
+}
+
+fn two() -> integer {
+  h = H { f: fn(n: integer) -> integer { n }, x: 7 };
+  k = H { f: fn(n: integer) -> integer { n }, x: 30 };
+  h.f = fn(n: integer) -> integer { n + h.x + k.x };
+  h.f(5)
+}
+
+fn early(c: integer) -> integer {
+  h = H { f: fn(n: integer) -> integer { n }, x: 7 };
+  h.f = fn(n: integer) -> integer { n + h.x };
+  if c > 0 {
+    return h.f(c);
+  }
+  h.f(100)
+}
+
+fn recursive() -> integer {
+  h = H { f: fn(n: integer) -> integer { 0 }, x: 0 };
+  h.f = fn(n: integer) -> integer { if n <= 1 { 1 } else { n * h.f(n - 1) } };
+  h.f(5)
+}
+
+#test
+fn test_a_record_in_a_field_of_what_it_captured_is_released_by_the_frame() {
+  assert(itself() == 12, "a closure over its own holder");
+  assert(mutual() == 1206, "two holders, each with a closure over the other");
+  assert(three() == "11 102 4", "three holders in a ring");
+  assert(nested() == 12, "a nested field over the outer holder");
+  assert(maybe(true) == 12, "the build ran");
+  assert(maybe(false) == 5, "the build did not run");
+  assert(looped() == 18, "one holder each pass");
+  assert(two() == 42, "the holder and another struct captured");
+  assert(early(1) == 8, "an early return");
+  assert(early(0) == 107, "the end");
+  assert(recursive() == 120, "the field called inside its own lambda");
+}
