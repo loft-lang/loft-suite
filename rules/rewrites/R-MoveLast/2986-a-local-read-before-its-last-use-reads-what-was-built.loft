@@ -1,0 +1,55 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `(R-MoveLast)`: a local read between its build and the store that moves it reads what it was built
+// as (loft#2986).
+//
+// The move builds the local straight into its destination.  Only a read that was a call's own
+// argument kept it from doing so: a `for` and a comprehension BIND the vector they walk, and so do
+// `w = v` and an arm of an `if`, and each of those then named a local nothing had built.
+//
+// CHANNEL: the assertions, on both backends.  Every value is hand-computed.
+// @catches: a move that asks only a call's arguments for a read — walk: `0 [1,2]`.
+// HOLDS: walks, comprehensions, slices, binds, arms, calls, a match, a closure, a tuple;
+// into a literal's field, a field set whole, a field appended to, and a record into an element.
+// @falsified-at: 54be50fcee — interpret exit 1 -> 0, interpret 13 assertion failures -> 0, native exit 1 -> 0, native 13 assertion failures -> 0
+//   CHANNEL: the asserts, the same thirteen on both backends.  ARMED: no instrument.
+//   HOLDS: twelve of the tests pass on both trees (a slice, a `match`, a
+//   lambda, a length, a record field read ahead of the move); the other reads are what moves.
+
+struct R { a: integer, b: integer }
+struct H { v: vector<integer>, r: R }
+struct F { split: vector<integer> }
+struct W { r: R }
+struct G { t: text, vs: vector<R> }
+fn check(what: text, got: text, want: text) { assert(got == want, "{what}: {got}"); }
+fn total(v: vector<integer>) -> integer { t = 0; for x in v { t += x; } t }
+fn test_walk() { v = [1, 2]; n = 0; for k in v { n += k; } f = F { split: v }; check("walk", "{n} {f.split}", "3 [1,2]"); }
+fn test_index_walk() { v = [1, 2]; n = 0; for k in v { n = n * 10 + k + k#index; } f = F { split: v }; check("index_walk", "{n} {f.split}", "13 [1,2]"); }
+fn test_compr() { v = [1, 2]; q = [for k in v { k * 2 }]; f = F { split: v }; check("compr", "{q} {f.split}", "[2,4] [1,2]"); }
+fn test_compr_if() { v = [0, 2]; if len([for k in v if k != 0 { k }]) == 0 { check("compr_if", "nothing kept", "one kept"); return; } f = F { split: v }; check("compr_if", "{f.split}", "[0,2]"); }
+fn test_slice() { v = [1, 2, 3]; n = 0; for k in v[1..3] { n = n * 10 + k; } f = F { split: v }; check("slice", "{n} {f.split}", "23 [1,2,3]"); }
+fn test_rev_walk() { v = [1, 2, 3]; n = 0; for k in rev(v) { n = n * 10 + k; } f = F { split: v }; check("rev_walk", "{n} {f.split}", "321 [1,2,3]"); }
+fn test_grown() { v: vector<integer> = []; for i in 1..4 { v += [i]; } n = 0; for k in v { n = n * 10 + k; } f = F { split: v }; check("grown", "{n} {f.split}", "123 [1,2,3]"); }
+fn test_records() { v = [R { a: 1, b: 2 }, R { a: 3, b: 4 }]; n = 0; for k in v { n = n * 10 + k.a; } g = G { t: "x", vs: v }; check("records", "{n} {len(g.vs)} {g.vs[1]!.b}", "13 2 4"); }
+fn test_copied() { v = [1, 2]; w = v; f = F { split: v }; f.split += [9]; check("copied", "{w} {f.split}", "[1,2] [1,2,9]"); }
+fn chosen(c: boolean) { v = [1, 2]; w = if c { v } else { [7] }; f = F { split: v }; check("chosen", "{w} {f.split}", "[1,2] [1,2]"); }
+fn test_called() { v = [1, 2]; n = total(v); f = F { split: v }; check("called", "{n} {f.split}", "3 [1,2]"); }
+fn test_matched() { v = [1, 2]; n = match v { [a, b] => a * 10 + b, _ => 0 }; f = F { split: v }; check("matched", "{n} {f.split}", "12 [1,2]"); }
+fn test_lambda() { v = [1, 2]; g = fn() -> integer { total(v) }; n = g(); f = F { split: v }; check("lambda", "{n} {f.split}", "3 [1,2]"); }
+fn test_field_set() { f = F { split: [5] }; v = [1, 2]; n = 0; for k in v { n += k; } f.split = v; check("field_set", "{n} {f.split}", "3 [1,2]"); }
+fn test_tuple_of() { v = [1, 2]; t = (v, 3); f = F { split: v }; check("tuple_of", "{t.0} {f.split}", "[1,2] [1,2]"); }
+fn test_rec_read() { r = R { a: 1, b: 2 }; n = r.a; w = W { r: r }; check("rec_read", "{n} {w.r.b}", "1 2"); }
+fn test_rec_copy() { r = R { a: 1, b: 2 }; s = r; w = W { r: r }; check("rec_copy", "{s.a} {w.r.b}", "1 2"); }
+fn test_rec_elem() { vs = [R { a: 0, b: 0 }]; r = R { a: 1, b: 2 }; s = r; vs[0] = r; check("rec_elem", "{s.b} {vs[0]!.b}", "2 2"); }
+fn rec_chosen(c: boolean) { vs = [R { a: 0, b: 0 }]; r = R { a: 1, b: 2 }; s = if c { r } else { R { a: 8, b: 8 } }; vs[0] = r; check("rec_chosen", "{s.b} {vs[0]!.b}", "2 2"); }
+fn two(n: integer, r: R) -> integer { n + r.b }
+fn one_of(r: R) -> integer { r.b }
+fn test_rec_second_arg() { vs = [R { a: 0, b: 0 }]; r = R { a: 1, b: 2 }; n = two(3, r); vs[0] = r; check("rec_second_arg", "{n} {vs[0]!.b}", "5 2"); }
+fn test_rec_first_arg() { vs = [R { a: 0, b: 0 }]; r = R { a: 1, b: 2 }; n = one_of(r); vs[0] = r; check("rec_first_arg", "{n} {vs[0]!.b}", "2 2"); }
+fn test_rec_field() { h = W { r: R { a: 0, b: 0 } }; r = R { a: 1, b: 2 }; s = r; h.r = r; check("rec_field", "{s.b} {h.r.b}", "2 2"); }
+fn test_field_set_len() { f = F { split: [5] }; v = [1, 2]; n = len(v); f.split = v; check("field_set_len", "{n} {f.split}", "2 [1,2]"); }
+fn test_after_walk() { v = [1, 2]; f = F { split: v }; n = 0; for k in f.split { n += k; } check("after_walk", "{n}", "3"); }
+fn test_loop_walk() { for i in 0..2 { v = [i, 2]; n = 0; for k in v { n += k; } f = F { split: v }; check("loop_walk", "{n} {f.split}", if i == 0 { "2 [0,2]" } else { "3 [1,2]" }); } }
+fn test_chosen() { chosen(true); }
+fn test_rec_chosen() { rec_chosen(true); }
