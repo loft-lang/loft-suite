@@ -1,0 +1,81 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-O-Buffer`: a call's buffer is one store per call site, cleared for each call.  A local
+// rebound to a checked answer (`sa = f()!`) holds that store whenever the callee answered in it,
+// so the rebind's release of what the local held spares it — as it does for an unchecked
+// `sa = f()`.  The callee here answers in the buffer on one path and in a store of its own on
+// another, and the last answer is read after the loop.
+//
+// @falsified-at: 4f8ea80fb8 — interpret exit 1 -> 0; native INERT (the C writer releases the old store after the call, by store identity).
+//   CHANNEL: the exit, from the view read after the loop.  ARMED: no instrument.
+//   HOLDS: `block` and `swap` pass on both trees, and so does the whole file on the C backend.
+
+enum N {
+  Nul,
+  Lng { n: integer },
+  If { c: N, t: N },
+}
+struct Arm {
+  cond: N?,
+}
+fn mk(c: N, t: N) -> N {
+  If { c: c, t: t }
+}
+fn inner(k: integer) -> Arm? {
+  if k == 9 { return null; }
+  for i in 0..3 {
+    if i == k {
+      c = mk(Lng { n: k }, Nul); return Arm { cond: mk(c, Nul) };
+    }
+  }
+  Arm {
+    cond: Lng { n: 70 + k },
+  }
+}
+
+fn show(n: N) -> text {
+  match n {
+    Nul => "nul", Lng { n: v } => "{v}", If { c, t } => "if({show(c)},{show(t)})"
+  }
+}
+
+// A view of the last answer, read after the loop.
+fn kept(a: integer, z: integer) -> text {
+  cond: N? = null;
+  for i in a..z {
+    sa = inner(i)!; cond = sa.cond;
+  }
+  if cond == null { "-" } else { show(cond!) }
+}
+
+fn test_a_view_of_a_checked_answer_outlives_the_loop() {
+  got = "{kept(0, 2)} {kept(1, 5)} {kept(3, 7)} {kept(0, 0)}";
+  assert(got == "if(if(1,nul),nul) 74 76 -", "kept: {got}");
+}
+
+// The checked answer handed on by a block of the program's own.
+fn block(a: integer, z: integer) -> text {
+  sa = Arm { cond: null };
+  for i in a..z {
+    sa = { t = inner(i); t! };
+  }
+  if sa.cond == null { "-" } else { show(sa.cond!) }
+}
+
+fn test_a_block_that_hands_on_the_checked_answer() {
+  got = "{block(0, 2)} {block(1, 5)} {block(3, 7)}";
+  assert(got == "if(if(1,nul),nul) 74 76", "block: {got}");
+}
+
+fn swap(a: integer) -> text {
+  sa = inner(a)!;
+  sa = inner(a + 1)!;
+  sa = inner(a + 2)!;
+  show(sa.cond!)
+}
+
+fn test_three_rebinds_in_a_row() {
+  got = "{swap(0)} {swap(2)} {swap(4)}";
+  assert(got == "if(if(2,nul),nul) 74 76", "swap: {got}");
+}
