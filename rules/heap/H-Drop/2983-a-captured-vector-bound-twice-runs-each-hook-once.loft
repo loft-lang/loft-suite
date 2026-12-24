@@ -1,0 +1,152 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `(H-Drop)`, `(L-CapOwn)`: a vector a closure captures runs each element's hook once, however it was
+// bound before the capture (loft#2983).  The closure's record takes over ONE store.  A local bound
+// twice, or by a branch, was filled by several, so the displaced elements ran no hook and the
+// store the record took ran its elements' again.
+//
+// By `(L-CapHeap)` a rebind BEHIND the closure leaves the shared store alone, so it ends with the closure.
+//
+// CHANNEL: the trace the hooks and the reads leave, compared whole, on both backends.
+// @catches: LOFT_NO_CAPTURE_BINDS — rebound: `n1,c1,d2`: the first element's hook never runs.
+// @falsified-at: 54be50fcee — interpret exit 1 -> 0, interpret 15 assertion failures -> 0, native exit 1 -> 0, native 15 assertion failures -> 0
+//   CHANNEL: the asserts, on the trace.  ARMED: no instrument.
+//   WITNESS: `rebound: n1,c1,d2`: `d1` is missing; `two_literals_moved: n1,d1,n1,d2,d2`: `d2` twice.
+//   HOLDS: both trees compile the file, and every `n`, `c` and `r` in a trace, the value read, is equal.
+// HOLDS: call, literal and function-value binds, two arms, a conditional rebind, a loop, a rebind behind
+// the closure, a second capture, a closure that writes, one that leaves its function, a view,
+// a loop left between the bind and the move or the capture.
+
+struct Res { id: integer }
+
+fn trace_path() -> text { return "loft_2983_trace.tmp"; }
+
+fn note(s: text) {
+  f = file(trace_path());
+  had = if f.exists() { f.content() } else { "" };
+  f.write(if had == "" { s } else { had + "," + s });
+}
+
+operator drop(self: Res) { note("d{self.id}"); }
+
+fn traced(what: text, want: text) {
+  got = file(trace_path()).content();
+  delete(trace_path());
+  assert(got == want, "{what}: {got}");
+}
+
+fn f(id: integer) -> vector<Res> { d = [Res { id: id }]; d }
+
+fn test_rebound() {
+  delete(trace_path());
+  for i in 1..2 { q = f(i); q = f(i + 1); note("n{len(q)}"); c = fn() -> integer { len(q) }; note("c{c()}"); }
+  traced("rebound", "d1,n1,c1,d2");
+}
+
+fn test_literals() {
+  for i in 1..2 { q = [Res { id: i }]; q = [Res { id: i + 1 }]; note("n{len(q)}"); c = fn() -> integer { len(q) }; note("c{c()}"); }
+  traced("literals", "d1,n1,c1,d2");
+}
+
+fn test_function_value() {
+  a = f;
+  for i in 1..2 { q = a(i); q = a(i + 1); note("n{len(q)}"); c = fn() -> integer { len(q) }; note("c{c()}"); }
+  traced("function_value", "d1,n1,c1,d2");
+}
+
+fn test_branch() {
+  for i in 1..3 { q = if i == 1 { f(i) } else { [Res { id: i }] }; c = fn() -> integer { len(q) }; note("c{c()}"); }
+  traced("branch", "c1,d1,c1,d2");
+}
+
+fn test_rebound_on_one_path() {
+  for i in 1..3 { q = f(i); if i == 2 { q = f(i + 5); } c = fn() -> integer { len(q) }; note("c{c()}"); }
+  traced("rebound_on_one_path", "c1,d1,d2,c1,d7");
+}
+
+fn test_bound_in_a_loop() {
+  for once_only in 1..2 {
+    q = f(0);
+    for i in 1..3 { q = f(i); }
+    c = fn() -> integer { len(q) };
+    note("c{c()}{once_only}");
+  }
+  traced("bound_in_a_loop", "d0,d1,c11,d2");
+}
+
+fn test_rebound_behind() {
+  for once_only in 1..2 { q = f(1); q = f(2); c = fn() -> integer { len(q) }; q = f(3); note("c{c()}{once_only}"); }
+  traced("rebound_behind", "d1,c11,d2,d3");
+}
+
+fn test_twice_behind() {
+  for once_only in 1..2 { q = f(1); c = fn() -> integer { len(q) }; q = f(3); q = f(4); note("c{c()}{once_only}"); }
+  traced("twice_behind", "d3,c11,d1,d4");
+}
+
+fn test_writes() {
+  for once_only in 1..2 { q = f(1); q = f(2); c = fn() { q += [Res { id: 9 }]; }; c(); note("n{len(q)}{once_only}"); }
+  traced("writes", "d1,n21,d2,d9");
+}
+
+fn made(n: integer) -> fn() -> integer { q = f(n); q = f(n + 1); fn() -> integer { len(q) } }
+
+fn test_leaves_its_function() {
+  for i in 1..2 { c = made(i); note("c{c()}"); }
+  traced("leaves_its_function", "d1,c1,d2");
+}
+
+fn left(n: integer) -> integer {
+  q = f(n);
+  q = f(n + 1);
+  if n == 1 { return 7; }
+  c = fn() -> integer { len(q) };
+  c()
+}
+
+fn test_left_ahead_of_the_closure() {
+  note("r{left(1)}");
+  note("r{left(2)}");
+  traced("left_ahead_of_the_closure", "d1,d2,r7,d2,d3,r1");
+}
+
+fn test_viewed() {
+  for once_only in 1..2 { q = f(1); q = f(2); x = q[0]; c = fn() -> integer { len(q) }; note("c{c()}{x!.id}{once_only}"); }
+  traced("viewed", "d1,c121,d2");
+}
+
+fn moved(k: integer) {
+  p = if k == 1 { [Res { id: 1 }] } else { [Res { id: 2 }] };
+  q = p;
+  note("n{len(q)}");
+}
+
+fn test_two_literals_moved() {
+  moved(1);
+  moved(2);
+  traced("two_literals_moved", "n1,d1,n1,d2");
+}
+
+// A pass of a loop that leaves between the bind and the move releases what the bind made: the
+// move of an earlier pass says nothing of it.
+fn test_left_before_the_move() {
+  for i in 1..4 {
+    p = f(i);
+    if i == 2 { continue; }
+    q = p;
+    note("n{len(q)}");
+  }
+  traced("left_before_the_move", "n1,d1,d2,n1,d3");
+}
+
+fn test_left_before_the_capture() {
+  for i in 1..4 {
+    q = f(i);
+    if i == 2 { continue; }
+    q = f(i + 10);
+    c = fn() -> integer { len(q) };
+    note("c{c()}");
+  }
+  traced("left_before_the_capture", "d1,c1,d11,d2,d3,c1,d13");
+}
