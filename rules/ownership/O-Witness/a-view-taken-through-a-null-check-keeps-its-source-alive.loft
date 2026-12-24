@@ -1,0 +1,185 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @catches: LOFT_NO_WITNESS_BLOCK_VIEW_BASE — the switch roots a view only where its bind reads a variable directly, so a source read through `!` is released at its own block's end while the view still reads it.
+//
+// `@FR-O-Witness`, `@FR-O-Borrow`: a local that owns on one path and views on another keeps every
+// source it views alive, however the bind reaches that source — through the null check of `sa!.f`,
+// through a second `!` inside the chain, through an element, or through a branch that picks the
+// source.  Each source here is a call's answer held in an inner block, in a store of its own, and
+// each view is read after that block has ended.
+//
+// @falsified-at: 4f8ea80fb8 — interpret exit 1 -> 0, interpret 3 assertion failures -> 0, native exit 1 -> 0, native 6 assertion failures -> 0
+
+struct P {
+  n: integer,
+}
+struct B {
+  p: P?,
+  m: integer,
+}
+struct C {
+  b: B?,
+  vs: vector<B>,
+}
+enum N {
+  Nul,
+  Lng { n: integer },
+  If { c: N, t: N },
+}
+struct Arm {
+  cond: N?,
+}
+
+fn mb(k: integer) -> B? {
+  if k == 9 { return null; }
+  for i in 0..3 {
+    if i == k {
+      q = P { n: k }; return B { p: q, m: k };
+    }
+  }
+  B { p: null, m: 0 }
+}
+
+fn mc(k: integer) -> C? {
+  if k == 9 { return null; }
+  for i in 0..3 {
+    if i == k {
+      q = P { n: k }; b = B { p: q, m: k }; return C {
+        b: b, vs: [b, B {
+          p: P { n: 50 + k }, m: 1
+        }]
+      };
+    }
+  }
+  C { b: null, vs: [] }
+}
+
+fn mk(c: N, t: N) -> N {
+  If { c: c, t: t }
+}
+
+fn marm(k: integer) -> Arm? {
+  if k == 9 { return null; }
+  for i in 0..3 {
+    if i == k {
+      c = mk(Lng { n: k }, Nul); return Arm { cond: mk(c, Nul) };
+    }
+  }
+  Arm { cond: null }
+}
+
+fn show(n: N) -> text {
+  match n {
+    Nul => "nul", Lng { n: v } => "{v}", If { c, t } => "if({show(c)},{show(t)})"
+  }
+}
+
+fn field(k: integer) -> integer {
+  cond: P? = null;
+  if k >= 0 {
+    sa = mb(k); cond = sa!.p;
+  }
+  gc = P { n: 9 };
+  cond = if cond == null { gc } else {
+    P { n: cond!.n + 100 }
+  };
+  cond!.n
+}
+
+fn test_a_field_read_through_a_null_check() {
+  assert(
+    "{field(1)} {field(-1)} {field(6)}" == "101 9 9",
+    "field: {field(1)} {field(-1)} {field(6)}"
+  );
+}
+
+fn child_record(k: integer) -> text {
+  cond: N? = null;
+  if k >= 0 {
+    sa = marm(k); cond = sa!.cond;
+  }
+  gc = Lng { n: 9 };
+  cond = if cond == null { gc } else { mk(cond!, gc) };
+  show(cond!)
+}
+
+fn test_a_recursive_field_read_through_a_null_check() {
+  got = "{child_record(1)} {child_record(-1)} {child_record(6)}";
+  assert(got == "if(if(if(1,nul),nul),9) 9 9", "child record: {got}");
+}
+
+fn chain(k: integer) -> integer {
+  cond: P? = null;
+  if k >= 0 {
+    sa = mc(k); if sa!.b != null { cond = sa!.b!.p; }
+  }
+  gc = P { n: 9 };
+  cond = if cond == null { gc } else {
+    P { n: cond!.n + 100 }
+  };
+  cond!.n
+}
+
+fn test_a_null_check_inside_the_chain() {
+  assert(
+    "{chain(1)} {chain(-1)} {chain(6)}" == "101 9 9",
+    "chain: {chain(1)} {chain(-1)} {chain(6)}"
+  );
+}
+
+fn element(k: integer) -> integer {
+  cond: P? = null;
+  if k >= 0 {
+    sa = mc(k); cond = sa!.vs[1]!.p;
+  }
+  gc = P { n: 9 };
+  cond = if cond == null { gc } else {
+    P { n: cond!.n + 100 }
+  };
+  cond!.n
+}
+
+fn test_an_element_of_a_checked_source() {
+  assert("{element(1)} {element(-1)}" == "151 9", "element: {element(1)} {element(-1)}");
+}
+
+fn picked(k: integer) -> integer {
+  cond: P? = null;
+  if k >= 0 {
+    x = mb(k); y = mb(1); cond = (if k == 2 { x! } else { y! }).p;
+  }
+  gc = P { n: 9 };
+  cond = if cond == null { gc } else {
+    P { n: cond!.n + 100 }
+  };
+  cond!.n
+}
+
+fn test_a_branch_that_picks_the_source() {
+  assert(
+    "{picked(2)} {picked(0)} {picked(-1)}" == "102 101 9",
+    "picked: {picked(2)} {picked(0)} {picked(-1)}"
+  );
+}
+
+fn in_a_loop() -> text {
+  r = "";
+  for i in 0..4 {
+    cond: P? = null;
+    if i < 2 {
+      sa = mb(i); cond = sa!.p;
+    } else if i == 2 {
+      sb = mc(i); cond = sb!.b!.p;
+    }
+    gc = P { n: 9 };
+    cond = if cond == null { gc } else {
+      P { n: cond!.n + 100 }
+    };
+    r += "{cond!.n} ";
+  }
+  r
+}
+
+fn test_two_sources_in_a_loop() {
+  assert(in_a_loop() == "100 101 102 9 ", "loop: {in_a_loop()}");
+}

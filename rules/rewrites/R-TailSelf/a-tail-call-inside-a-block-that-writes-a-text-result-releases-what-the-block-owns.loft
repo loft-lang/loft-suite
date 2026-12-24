@@ -1,0 +1,88 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A TAIL CALL INSIDE A BLOCK THAT WRITES A TEXT RESULT RELEASES WHAT THE BLOCK OWNS
+// (`@FR-R-TailSelf`).  A function that answers a text writes it into a buffer its caller hands
+// it, on every arm.  A self-call in one of those arms is a jump, and the jump leaves the block
+// the arm stands in: a record, a vector or a text that block owns is released before it, as the
+// path that writes the result releases it.
+//
+// @catches: LOFT_TAIL_JUMP_SKIPS_BLOCK — the switch leaves the block's own releases off the jump, and every pass leaks what the block owned
+//
+// Axes it MOVES: what the block owns (a record, a vector, two records in nested blocks, a match
+// binding's text), where the call stands (the first arm, the second arm, a nested `if`).
+// HELD: one integer that counts down; the result is a text.  Values hand-computed.
+//
+// Cross-backend; `main` runs every cell so the leak gate reads the file.
+//
+// @falsified-at: 4f8ea80fb8 — interpret leaked kt=103 R×200, kt=20 main_vector<integer>×50 -> clean, native leaked kt=103 R×200, kt=20 main_vector<integer>×50 -> clean
+
+struct R { t: text, n: integer }
+
+enum N {
+  Un { op: text, nx: integer },
+  Leaf
+}
+
+fn record(k: integer) -> text {
+  if k > 0 {
+    r = R { t: "r{k}", n: k };
+    if r.n > 0 { record(k - 1) } else { "low" }
+  } else {
+    "end"
+  }
+}
+
+fn second_arm(k: integer) -> text {
+  if k == 0 {
+    "done"
+  } else {
+    r = R { t: "s{k}", n: k };
+    if r.n < 0 { r.t } else { second_arm(k - 1) }
+  }
+}
+
+fn list(k: integer) -> text {
+  if k > 0 {
+    v = [k, k + 1];
+    if len(v) == 2 { list(k - 1) } else { "short" }
+  } else {
+    "empty"
+  }
+}
+
+fn nested(k: integer) -> text {
+  if k > 0 {
+    a = R { t: "a{k}", n: k };
+    if a.n > 0 {
+      b = R { t: "b{k}", n: a.n + 1 };
+      if b.n > a.n { nested(k - 1) } else { b.t }
+    } else {
+      a.t
+    }
+  } else {
+    "out"
+  }
+}
+
+fn binds(ns: vector<N>, i: integer, k: integer) -> text {
+  match ns[i] ?? Leaf {
+    Un { op, nx } => if k == 0 { "got {op}" } else { binds(ns, nx, k - 1) },
+    _ => "none"
+  }
+}
+
+fn main() {
+  a = record(50);
+  assert(a == "end", "a block that owns a record: {a}, want end");
+  b = second_arm(50);
+  assert(b == "done", "the call in the second arm: {b}, want done");
+  c = list(50);
+  assert(c == "empty", "a block that owns a vector: {c}, want empty");
+  d = nested(50);
+  assert(d == "out", "two blocks that each own a record: {d}, want out");
+  ns: vector<N> = [Un { op: "&", nx: 0 }];
+  e = binds(ns, 0, 50);
+  assert(e == "got &", "a match arm that binds a text: {e}, want got &");
+  assert(ns[0] is Un, "the vector the walk read is unchanged");
+}
