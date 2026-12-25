@@ -1,0 +1,68 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// loft#3005, `@FR-H-FreeTwice` / `@FR-L-CapOwn` — TWO LITERALS IN ONE FUNCTION, EACH CAPTURED BY A CLOSURE,
+// ARE EACH RELEASED ONCE.
+//
+// The record a closure adopted is released with the closure, and the buffer its literal was built
+// in only where it holds another store.  A function with two such literals places two guarded
+// releases, each of which the compiler puts at its place once.
+//
+// The cases vary how many there are, whether the elements have a drop hook, and which of the
+// record's vectors the closure writes.
+//
+// CHANNEL: the compiler finishing (`LOFT_TIMEOUT`), then assertion failures, both backends.
+// @falsified-at: f5688e67f3 — interpret never ends (stopped at 15 s) -> 0, native never ends (stopped at 15 s) -> 0
+
+struct Log { ids: vector<integer> }
+struct Res { id: integer, log: reference<Log> }
+operator drop(self: Res) { self.log.ids += [self.id]; }
+struct Hold { rs: vector<Res>, ints: vector<integer> }
+struct Plain { rs: vector<text>, ints: vector<integer> }
+
+fn add(b: Hold, l: Log, f: fn() -> integer) { n = f(); b.rs += [Res { id: n, log: l }]; }
+fn note(b: Plain, f: fn() -> integer) { n = f(); b.rs += ["t{n}"]; }
+
+fn two(l: Log) -> integer {
+  a = Hold { rs: [Res { id: 1, log: l }], ints: [] };
+  add(a, l, fn() -> integer { a.ints += [1]; 2 });
+  c = Hold { rs: [Res { id: 11, log: l }], ints: [] };
+  add(c, l, fn() -> integer { c.ints += [1, 1]; 12 });
+  len(a.rs) * 1000 + len(a.ints) * 100 + len(c.rs) * 10 + len(c.ints)
+}
+
+fn three(l: Log) -> integer {
+  a = Hold { rs: [Res { id: 1, log: l }], ints: [] };
+  add(a, l, fn() -> integer { a.ints += [1]; 2 });
+  c = Hold { rs: [], ints: [] };
+  add(c, l, fn() -> integer { c.rs += [Res { id: 11, log: l }]; 12 });
+  d = Hold { rs: [Res { id: 21, log: l }], ints: [7] };
+  add(d, l, fn() -> integer { len(d.ints) + 21 });
+  len(a.rs) * 100 + len(c.rs) * 10 + len(d.rs)
+}
+
+#test
+fn test_two_captured_literals_release_each_element_once() {
+  l = Log { ids: [] };
+  got = two(l);
+  assert(got == 2122, "two {got}");
+  l.ids.sort();
+  assert("{l.ids}" == "[1,2,11,12]", "released {l.ids}");
+}
+
+#test
+fn test_three_captured_literals_release_each_element_once() {
+  l = Log { ids: [] };
+  got = three(l);
+  assert(got == 222, "three {got}");
+  l.ids.sort();
+  assert("{l.ids}" == "[1,2,11,12,21,22]", "released {l.ids}");
+}
+
+#test
+fn test_two_captured_literals_without_a_drop_hook() {
+  a = Plain { rs: ["a"], ints: [] };
+  note(a, fn() -> integer { a.ints += [1]; 2 });
+  c = Plain { rs: ["c"], ints: [] };
+  note(c, fn() -> integer { c.ints += [1, 1]; 3 });
+  assert("{a.rs} {a.ints} {c.rs} {c.ints}" == "[\"a\",\"t2\"] [1] [\"c\",\"t3\"] [1,1]", "plain {a.rs} {a.ints} {c.rs} {c.ints}");
+}
