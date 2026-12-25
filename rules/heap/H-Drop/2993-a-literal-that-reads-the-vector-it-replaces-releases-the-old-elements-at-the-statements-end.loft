@@ -1,0 +1,108 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// loft#2993, `@FR-H-Drop` with `@FR-I-Comp` — a vector literal that READS the vector it replaces releases
+// the old elements at the statement's end, as a literal that does not read it does
+// (`1582-a-vector-rebind-releases-what-it-displaces-after-the-new-value.loft`).  The build reads a
+// snapshot of the old elements, and the snapshot takes their release over; it was released at the
+// scope's end, after every later read.
+//
+// Every expected sequence is worked out by hand: `M<id>` a make, `D<id>` a release, `R<n>` a read.
+// `test_unread` is a control that was right before: its literal reads nothing.
+//
+// @falsified-at: f5688e67f3 — interpret exit 1 -> 0, interpret 17 assertion failures -> 0, native exit 1 -> 0, native 17 assertion failures -> 0
+// CHANNEL: the assertion count and the exit code, identically on both backends; the release COUNT is
+//   right on both trees, and only the order in the trace moves.
+// ARMED: no instrument — each make, release and read is written to this guard's own trace file.
+//   `LOFT_NO_SNAPSHOT_RELEASE=1` brings the old order back.
+// WITNESS: on the control `q = [vmk(len(q) + 1)]` traces `M1,M2,R1,D1,D2`: 1 released after the read.
+// HOLDS: leak and panic are unmoved on both trees, and `test_unread` passes on both.
+
+fn trace_path() -> text { return "loft_self_reading_rebind_trace.tmp"; }
+
+fn note(s: text) {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  if cur != "" { cur += ","; }
+  cur += s;
+  bytes: vector<u8> = [];
+  for c in cur { bytes += [c as u8 ?? 0]; }
+  if !write_bytes(trace_path(), bytes) { println("trace write failed"); }
+}
+
+fn drain() -> text {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  empty: vector<u8> = [];
+  if !write_bytes(trace_path(), empty) { println("trace clear failed"); }
+  return cur;
+}
+
+struct Vh { id: integer }
+operator drop(self: Vh) { note("D{self.id}"); }
+fn vmk(id: integer) -> Vh { note("M{id}"); Vh { id: id } }
+fn count(v: const vector<Vh>) -> integer { len(v) }
+
+fn unread() { q = [vmk(1)]; q = [vmk(2)]; note("R{len(q)}"); }
+fn length() { q = [vmk(1)]; q = [vmk(len(q) + 1)]; note("R{len(q)}"); }
+fn literal() { q = [Vh { id: 1 }]; q = [Vh { id: len(q) + 1 }]; note("R{len(q)}"); }
+fn member() { q = [Vh { id: 1 }]; q = [Vh { id: q[0]!.id + 1 }]; note("R{len(q)}"); }
+fn argument() { q = [Vh { id: 1 }]; q = [Vh { id: count(q) + 1 }]; note("R{len(q)}"); }
+fn several() { q = [Vh { id: 1 }, Vh { id: 2 }]; q = [Vh { id: len(q) + 1 }, vmk(4)]; note("R{len(q)}"); }
+fn thrice() { q = [Vh { id: 1 }]; q = [Vh { id: len(q) + 1 }]; q = [Vh { id: len(q) + 2 }]; note("R{len(q)}"); }
+fn in_a_loop() { q = [Vh { id: 1 }]; for i in 0..3 { q = [Vh { id: len(q) + 1 + i }]; note("R{i}"); } }
+fn of_a_pass() { for i in 0..2 { q = [Vh { id: 1 }]; q = [Vh { id: len(q) + 1 }]; note("R{i}"); } }
+fn skips() { q = [Vh { id: 1 }]; for i in 0..3 { if i == 1 { continue; } q = [Vh { id: len(q) + 1 + i }]; note("R{i}"); } }
+fn in_an_arm(c: boolean) { q = [Vh { id: 1 }]; if c { q = [Vh { id: len(q) + 1 }]; note("A"); } note("R{len(q)}"); }
+fn comprehension() { q = [Vh { id: 1 }]; q = [for i in 0..2 { Vh { id: len(q) + 1 + i } }]; note("R{len(q)}"); }
+fn walks_itself() { q = [Vh { id: 1 }]; q = [for e in q { Vh { id: e.id + 1 } }]; note("R{len(q)}"); }
+fn nullable() { q: vector<Vh>? = [Vh { id: 1 }]; q = [Vh { id: len(q ?? []) + 1 }]; note("R{len(q ?? [])}"); }
+fn from_a_call() { q = made(1); q = [Vh { id: len(q) + 1 }]; q = made(len(q) + 2); note("R{len(q)}"); }
+fn made(id: integer) -> vector<Vh> { [Vh { id: id }] }
+fn emptied() { q = [Vh { id: 1 }]; q = [Vh { id: len(q) + 1 }]; q = []; note("R{len(q)}"); }
+fn two_vectors() { q = [Vh { id: 1 }]; p = [Vh { id: 5 }]; q = [Vh { id: len(q) + len(p) }]; p = [Vh { id: len(q) + len(p) + 4 }]; note("R{len(p)}"); }
+fn rebound_inside() {
+  q = [Vh { id: 1 }];
+  q = [Vh { id: len(q) + 1 }, Vh { id: { q = [Vh { id: 7 }]; len(q) + 4 } }, Vh { id: q[0]!.id + 5 }];
+  note("R{len(q)}");
+}
+fn returned() -> vector<Vh> { q = [Vh { id: 1 }]; q = [Vh { id: len(q) + 1 }]; note("R{len(q)}"); q }
+fn leaves_early(c: boolean) { q = [Vh { id: 1 }]; q = [Vh { id: len(q) + 1 }]; if c { note("E"); return; } note("R{len(q)}"); }
+
+fn traced(got: text, want: text) { assert(got == want, "want {want}, got {got}"); }
+
+fn test_unread() { drain(); unread(); traced(drain(), "M1,M2,D1,R1,D2"); }
+fn test_length() { drain(); length(); traced(drain(), "M1,M2,D1,R1,D2"); }
+fn test_literal() { drain(); literal(); traced(drain(), "D1,R1,D2"); }
+fn test_member() { drain(); member(); traced(drain(), "D1,R1,D2"); }
+fn test_argument() { drain(); argument(); traced(drain(), "D1,R1,D2"); }
+fn test_several() { drain(); several(); traced(drain(), "M4,D1,D2,R2,D3,D4"); }
+fn test_thrice() { drain(); thrice(); traced(drain(), "D1,D2,R1,D3"); }
+fn test_in_a_loop() { drain(); in_a_loop(); traced(drain(), "D1,R0,D2,R1,D3,R2,D4"); }
+fn test_of_a_pass() { drain(); of_a_pass(); traced(drain(), "D1,R0,D2,D1,R1,D2"); }
+fn test_skips() { drain(); skips(); traced(drain(), "D1,R0,D2,R2,D4"); }
+fn test_in_an_arm() {
+  drain();
+  in_an_arm(true);
+  traced(drain(), "D1,A,R1,D2");
+  in_an_arm(false);
+  traced(drain(), "R1,D1");
+}
+fn test_comprehension() { drain(); comprehension(); traced(drain(), "D1,R2,D2,D3"); }
+fn test_walks_itself() { drain(); walks_itself(); traced(drain(), "D1,R1,D2"); }
+fn test_nullable() { drain(); nullable(); traced(drain(), "D1,R1,D2"); }
+fn test_from_a_call() { drain(); from_a_call(); traced(drain(), "D1,D2,R1,D3"); }
+fn test_emptied() { drain(); emptied(); traced(drain(), "D1,D2,R0"); }
+fn test_two_vectors() { drain(); two_vectors(); traced(drain(), "D1,D5,R1,D6,D2"); }
+fn test_rebound_inside() { drain(); rebound_inside(); traced(drain(), "D1,D7,R3,D2,D5,D12"); }
+fn test_returned() {
+  drain();
+  { r = returned(); note("C{len(r)}"); }
+  traced(drain(), "D1,R1,C1,D2");
+}
+fn test_leaves_early() {
+  drain();
+  leaves_early(true);
+  traced(drain(), "D1,E,D2");
+  leaves_early(false);
+  traced(drain(), "D1,R1,D2");
+}

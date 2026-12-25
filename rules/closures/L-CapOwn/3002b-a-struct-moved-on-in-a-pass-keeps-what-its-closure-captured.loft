@@ -1,0 +1,99 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @catches: LOFT_NO_PASS_SETTLE — the struct moved on reads the capture of a later pass, or it is never released.
+//
+// loft#3002, `@FR-L-CapOwn` — A STRUCT MOVED ON BETWEEN THE BUILDS OF A LOOP PASS KEEPS WHAT ITS
+// CLOSURE CAPTURED IN THAT PASS.
+//
+// `h = H { f: … }; h = H { f: … }; if c { g = h; h = … }`: the closure goes to `g` with the struct,
+// and the passes after it give `h` new ones.  `g` reads the `x` of the pass that moved it.
+//
+// Axes this file MOVES: one build under a condition or both plain; what `h` is given after the move
+// (a closure that captures nothing, one over the same `x`); where the move is (in a pass, after the
+// loop); how the struct is first made (a literal, a call).
+// Axes it HOLDS FIXED: the closures only read `x`, a vector, and there is one move.
+//
+// In every function pass `i` makes `x = [i, 30 + i]`: a closure over `x[1]` answers `30 + i`, one
+// over `x[0]` answers `i`.  The answer is `g * 100 + h`.
+//
+// @falsified-at: f5688e67f3 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 1 assertion failures -> 0
+// CHANNEL: the asserts; with the switch above, the store check too.
+// WITNESS: `plain(4)` answers 303 on both.  `conditional` and `from_a_call` answer 3333 on main and
+//   read a released store with the switch, where `again` and `after_the_loop` leave vectors behind.
+// HOLDS: `plain(1)` and `plain(2)`, with no pass after the move; `again` and `after_the_loop` on main.
+struct H { f: fn(integer) -> integer }
+
+fn seven() -> H { H { f: fn(q: integer) -> integer { q + 7 } } }
+
+fn plain(n: integer) -> integer {
+  g = H { f: fn(q: integer) -> integer { q + 7 } };
+  h = H { f: fn(q: integer) -> integer { q + 7 } };
+  for i in 0..n {
+    x = [i, 30 + i];
+    h = H { f: fn(q: integer) -> integer { q + x[1]! } };
+    h = H { f: fn(q: integer) -> integer { q + x[0]! } };
+    if i == 1 { g = h; h = H { f: fn(q: integer) -> integer { q + 9 } }; }
+  }
+  g.f(0) * 100 + h.f(0)
+}
+
+fn conditional(n: integer) -> integer {
+  g = H { f: fn(q: integer) -> integer { q + 7 } };
+  h = H { f: fn(q: integer) -> integer { q + 7 } };
+  for i in 0..n {
+    x = [i, 30 + i];
+    h = H { f: fn(q: integer) -> integer { q + x[1]! } };
+    if i == 2 { h = H { f: fn(q: integer) -> integer { q + x[0]! } }; }
+    if i == 1 { g = h; h = H { f: fn(q: integer) -> integer { q + 9 } }; }
+  }
+  g.f(0) * 100 + h.f(0)
+}
+
+fn from_a_call(n: integer) -> integer {
+  g = seven();
+  h = seven();
+  for i in 0..n {
+    x = [i, 30 + i];
+    h = H { f: fn(q: integer) -> integer { q + x[1]! } };
+    if i == 2 { h = H { f: fn(q: integer) -> integer { q + x[0]! } }; }
+    if i == 1 { g = h; h = H { f: fn(q: integer) -> integer { q + 9 } }; }
+  }
+  g.f(0) * 100 + h.f(0)
+}
+
+fn again(n: integer) -> integer {
+  g = H { f: fn(q: integer) -> integer { q + 7 } };
+  h = H { f: fn(q: integer) -> integer { q + 7 } };
+  for i in 0..n {
+    x = [i, 30 + i];
+    h = H { f: fn(q: integer) -> integer { q + x[1]! } };
+    if i == 1 { g = h; h = H { f: fn(q: integer) -> integer { q + x[0]! } }; }
+  }
+  g.f(0) * 100 + h.f(0)
+}
+
+fn after_the_loop(n: integer) -> integer {
+  g = H { f: fn(q: integer) -> integer { q + 7 } };
+  h = H { f: fn(q: integer) -> integer { q + 7 } };
+  for i in 0..n {
+    x = [i, 30 + i];
+    h = H { f: fn(q: integer) -> integer { q + x[1]! } };
+    if i == 2 { h = H { f: fn(q: integer) -> integer { q + x[0]! } }; }
+  }
+  g = h;
+  g.f(0)
+}
+
+fn main() {
+  assert(conditional(4) == 3133, "conditional(4): {conditional(4)}");
+  // Pass 1 moves `x[0]` on; pass 3 is the last to build `h`.
+  assert(plain(4) == 103, "plain(4): {plain(4)}");
+  assert(plain(2) == 109, "plain(2): {plain(2)}");
+  assert(plain(1) == 700, "plain(1): {plain(1)}");
+  assert(conditional(3) == 3102, "conditional(3): {conditional(3)}");
+  assert(from_a_call(4) == 3133, "from_a_call(4): {from_a_call(4)}");
+  assert(again(2) == 3101, "again(2): {again(2)}");
+  assert(again(4) == 3133, "again(4): {again(4)}");
+  assert(after_the_loop(3) == 2, "after_the_loop(3): {after_the_loop(3)}");
+  assert(after_the_loop(4) == 33, "after_the_loop(4): {after_the_loop(4)}");
+}

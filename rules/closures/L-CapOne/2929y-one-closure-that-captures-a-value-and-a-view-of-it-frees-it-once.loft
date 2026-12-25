@@ -1,0 +1,120 @@
+// @FR-L-CapOne — `q = o.i; fn() { q.a + o.k }`: one closure record names one store in two slots.
+// One of the slots owns it, the one that holds the whole value, so its release runs the value's
+// hooks and frees it once.
+//
+// Axes it VARIES: how the second capture reaches the first (a field, an element, a loop variable, a
+//   link, a view of a view, a second name for a closure); how many there are; what is captured
+//   first; how the closure leaves (returned, out of an arm, from a loop, through a copy); hooks.
+// Axes it HOLDS FIXED: the value is a local of the function that builds the closure, it is itself
+//   captured wherever it has hooks, the view names one value on every run, and the answer of a call
+//   that may hand the closure back has a name.
+// Values are worked out by hand.
+//
+// @catches: LOFT_NO_ONE_CAPTURE_SLOT — every slot releases the store it names, a second free.
+// @falsified-at: f5688e67f3 — interpret exit 1 -> 0, native exit 1 -> 0
+//   CHANNEL: the double-free check, on both backends; the hooks' trace.
+//   WITNESS: the closure's record releases its captured store once for each slot that names it.
+//   ARMED: LOFT_LEAK_CHECK=1 LOFT_NATIVE_LEAK_CHECK=1 LOFT_POISON=1.
+//   HOLDS: every assertion passes on both backends, nothing leaks, nothing is freed twice.
+struct P { a: integer }
+struct O { i: P, l: vector<P>, k: integer }
+struct T { o: O }
+fn no(k: integer) -> O { O { i: P { a: k }, l: [P { a: k + 1 }, P { a: k + 2 }], k: k * 10 } }
+
+fn field(k: integer) -> fn() -> integer { o = no(k); q = o.i; fn() -> integer { q.a + o.k } }
+fn field_last(k: integer) -> fn() -> integer { o = no(k); q = o.i; fn() -> integer { o.k + q.a } }
+fn element(k: integer) -> fn() -> integer { o = no(k); q = o.l[1]!; fn() -> integer { q.a + o.k } }
+fn linked(k: integer) -> fn() -> integer { o = no(k); q = &o.i; fn() -> integer { q.a += 1; o.i.a * 100 + q.a } }
+fn deep(k: integer) -> fn() -> integer { t = T { o: no(k) }; o = t.o; q = o.i; fn() -> integer { q.a + o.k } }
+fn views_only(k: integer) -> fn() -> integer { o = no(k); q = o.i; r = o.l[0]!; fn() -> integer { q.a * 10 + r.a } }
+fn of_vector(k: integer) -> fn() -> integer { v = [P { a: 1 }, P { a: k }]; q = v[1]!; fn() -> integer { q.a * 10 + v[0]!.a } }
+fn three(k: integer) -> fn() -> integer { o = no(k); q = o.i; r = o.l[0]!; fn() -> integer { q.a * 100 + r.a * 1000 + o.k } }
+
+fn test_how_the_view_reaches_the_value() {
+  assert_eq(field(4)(), 44, "a field");
+  assert_eq(field_last(4)(), 44, "the value first");
+  assert_eq(element(4)(), 46, "an element");
+  assert_eq(linked(4)(), 505, "a link, written through");
+  assert_eq(deep(4)(), 44, "a view of a view");
+  assert_eq(views_only(4)(), 45, "two views, the value itself not captured");
+  assert_eq(of_vector(4)(), 41, "an element and its vector");
+  assert_eq(three(4)(), 5440, "three slots");
+}
+
+fn from_loop(k: integer) -> fn() -> integer {
+  o = no(k);
+  for e in o.l { return fn() -> integer { e.a + o.k }; }
+  field(1)
+}
+fn from_vector_loop(k: integer) -> fn() -> integer {
+  v = [P { a: k }, P { a: 7 }];
+  for e in v { if e.a == 7 { return fn() -> integer { e.a * 10 + v[0]!.a }; } }
+  field(1)
+}
+fn last_pass(n: integer) -> fn() -> integer {
+  f = field(9);
+  for i in 0..n { o = no(i); q = o.i; f = fn() -> integer { q.a + o.k }; }
+  f
+}
+
+fn test_a_loop_names_the_value() {
+  assert_eq(from_loop(4)(), 45, "the loop variable over a field");
+  assert_eq(from_vector_loop(4)(), 74, "the loop variable over a vector");
+  assert_eq(last_pass(0)() * 100 + last_pass(3)(), 9922, "built on each pass, the last one kept");
+}
+
+fn arm(c: boolean) -> fn() -> integer {
+  o = no(4);
+  q = o.i;
+  g = fn() -> integer { q.a + o.k };
+  h = fn() -> integer { o.k - q.a };
+  if c { g } else { h }
+}
+fn twice(k: integer) -> fn() -> integer { a = field(k); b = a; fn() -> integer { a() * 100 + b() } }
+fn either(c: boolean, f: fn() -> integer) -> fn() -> integer { if c { return f; } field(9) }
+
+fn test_how_the_closure_leaves() {
+  assert_eq(arm(true)() * 100 + arm(false)(), 4436, "one of two, by an arm");
+  assert_eq(twice(4)(), 4444, "a closure captured under two names");
+  f = field(4);
+  x = either(true, f);
+  y = either(false, f);
+  assert_eq(x() * 100 + y(), 4499, "handed to a call that may answer it");
+  o = no(4);
+  q = o.i;
+  g = fn() -> integer { q.a + o.k };
+  assert_eq(g() * 100 + q.a + o.k, 4444, "kept in the frame that owns the value");
+}
+
+// The hooks run, in the order they ran.
+fn trace() -> text { "loft_2929y_trace.tmp" }
+fn note(n: integer) {
+  s = "{file(trace()).content() ?? ""}{n}";
+  bytes: vector<u8> = [];
+  for c in s { bytes += [c as u8 ?? 0]; }
+  assert(write_bytes(trace(), bytes), "the trace is written");
+}
+fn drain() -> text {
+  s = file(trace()).content() ?? "";
+  none: vector<u8> = [];
+  assert(write_bytes(trace(), none), "the trace is emptied");
+  s
+}
+
+struct H { a: integer }
+operator drop(self: H) { note(self.a); }
+struct Pair { i: H, k: integer }
+fn hooked_field(k: integer) -> fn() -> integer { o = Pair { i: H { a: k }, k: 5 }; q = &o.i; fn() -> integer { q.a * 10 + o.k } }
+fn hooked_element(k: integer) -> fn() -> integer { v = [H { a: 6 }, H { a: k }]; q = &v[1]!; fn() -> integer { q.a * 10 + v[0]!.a } }
+fn use_field(k: integer) -> integer { f = hooked_field(k); f() + f() }
+fn use_element(k: integer) -> integer { f = hooked_element(k); f() }
+
+fn test_the_hooks_of_the_value_run_once() {
+  none: vector<u8> = [];
+  assert(write_bytes(trace(), none), "nothing has run yet");
+  assert_eq(use_field(4), 90, "a value whose field has a hook");
+  assert_eq(drain(), "4", "that hook, once");
+  assert_eq(use_element(7), 76, "a vector whose elements have one");
+  assert_eq(drain(), "67", "each element's, once");
+  if !delete(trace()) { println("the trace stays"); }
+}

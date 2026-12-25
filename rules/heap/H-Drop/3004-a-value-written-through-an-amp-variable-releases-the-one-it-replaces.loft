@@ -1,0 +1,189 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// loft#3004, `@FR-H-Drop` with `@FR-B-Ref-Write` — a whole value written through a `&` variable releases
+// the value it replaces, once, after the new value is computed and before the next statement; the new
+// value belongs to the place the `&` names, so the writer does not release it.  The elements of a
+// comprehension move with its copy (`@FR-H-Move`), into such a place or out of a lambda.
+//
+// Every expected sequence is worked out by hand: `D<id>` a release, `r` the writer's next statement,
+// `n` a read after the call.  The two `releases_nothing` tests are controls that were right before.
+//
+// @falsified-at: f5688e67f3 — interpret exit 1 -> 0, interpret 28 assertion failures -> 0, native exit 1 -> 0, native 28 assertion failures -> 0
+// CHANNEL: the assertion count and the exit code, identically on both backends.
+// ARMED: no instrument — each release is written to this guard's own trace file.
+//   `LOFT_NO_LINK_DISPLACE=1` brings the old answers back.
+// WITNESS: on the control `a_literal` traces `r,D2,n2,D2`: 1 never released, 2 released twice.
+// HOLDS: leak and panic are unmoved on both trees, and the two controls pass on both.
+// @catches: LOFT_NO_LINK_DISPLACE
+
+fn trace_path() -> text { return "loft_amp_write_trace.tmp"; }
+
+fn note(s: text) {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  if cur != "" { cur += ","; }
+  cur += s;
+  bytes: vector<u8> = [];
+  for c in cur { bytes += [c as u8 ?? 0]; }
+  if !write_bytes(trace_path(), bytes) { println("trace write failed"); }
+}
+
+fn drain() -> text {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  empty: vector<u8> = [];
+  if !write_bytes(trace_path(), empty) { println("trace clear failed"); }
+  return cur;
+}
+
+struct Res { id: integer }
+operator drop(self: Res) { note("D{self.id}"); }
+struct Box { r: Res }
+struct Hold { rs: vector<Res>, k: integer }
+enum Ev { A { r: Res }, B { n: integer } }
+fn mkr(n: integer) -> Res { Res { id: n } }
+fn mk(n: integer) -> vector<Res> { [Res { id: n }] }
+
+fn lit(q: &Res) { q = Res { id: 2 }; note("r"); }
+fn a_literal() { v = Res { id: 1 }; lit(v); note("n{v.id}"); }
+#test
+fn test_a_literal() { _ = drain(); a_literal(); assert_eq(drain(), "D1,r,n2,D2", "a_literal"); }
+
+fn own(q: &Res) { q = Res { id: q.id + 1 }; note("r"); }
+fn a_literal_reading_the_old() { v = Res { id: 1 }; own(v); note("n{v.id}"); }
+#test
+fn test_a_literal_reading_the_old() { _ = drain(); a_literal_reading_the_old(); assert_eq(drain(), "D1,r,n2,D2", "a_literal_reading_the_old"); }
+
+fn call(q: &Res) { q = mkr(2); note("r"); }
+fn a_call() { v = Res { id: 1 }; call(v); note("n{v.id}"); }
+#test
+fn test_a_call() { _ = drain(); a_call(); assert_eq(drain(), "D1,r,n2,D2", "a_call"); }
+
+fn arm(q: &Res, c: boolean) { q = if c { mkr(2) } else { Res { id: 3 } }; note("r"); }
+fn a_choice() { v = Res { id: 1 }; arm(v, true); arm(v, false); note("n{v.id}"); }
+#test
+fn test_a_choice() { _ = drain(); a_choice(); assert_eq(drain(), "D1,r,D2,r,n3,D3", "a_choice"); }
+
+fn turns(q: &Res) { for i in 0..2 { q = Res { id: 2 + i }; } note("r"); }
+fn a_loop() { v = Res { id: 1 }; turns(v); note("n{v.id}"); }
+#test
+fn test_a_loop() { _ = drain(); a_loop(); assert_eq(drain(), "D1,D2,r,n3,D3", "a_loop"); }
+
+fn local(q: &Res) { w = Res { id: 2 }; q = w; note("r"); }
+fn a_local_moved_in() { v = Res { id: 1 }; local(v); note("n{v.id}"); }
+#test
+fn test_a_local_moved_in() { _ = drain(); a_local_moved_in(); assert_eq(drain(), "D1,r,n2,D2", "a_local_moved_in"); }
+
+fn maybe(q: &Res, c: boolean) { w = Res { id: 2 }; if c { q = w; } note("r"); }
+fn a_local_moved_in_on_one_path() { v = Res { id: 1 }; maybe(v, true); note("n{v.id}"); maybe(v, false); note("n{v.id}"); }
+#test
+fn test_a_local_moved_in_on_one_path() { _ = drain(); a_local_moved_in_on_one_path(); assert_eq(drain(), "D1,r,n2,r,D2,n2,D2", "a_local_moved_in_on_one_path"); }
+
+fn early(q: &Res, c: boolean) { if c { q = Res { id: 2 }; note("e"); return; } q = mkr(3); note("r"); }
+fn an_early_return() { v = Res { id: 1 }; early(v, true); early(v, false); note("n{v.id}"); }
+#test
+fn test_an_early_return() { _ = drain(); an_early_return(); assert_eq(drain(), "D1,e,D2,r,n3,D3", "an_early_return"); }
+
+fn both(a: &Res, b: &Res) { a = Res { id: b.id + 10 }; b = Res { id: 20 }; note("r"); }
+fn two_parameters() { v = Res { id: 1 }; w = Res { id: 2 }; both(v, w); note("n{v.id}"); }
+#test
+fn test_two_parameters() { _ = drain(); two_parameters(); assert_eq(drain(), "D1,D2,r,n12,D20,D12", "two_parameters"); }
+
+fn a_field_source() { v = Box { r: Res { id: 1 } }; lit(v.r); note("n{v.r.id}"); }
+#test
+fn test_a_field_source() { _ = drain(); a_field_source(); assert_eq(drain(), "D1,r,n2,D2", "a_field_source"); }
+
+fn an_element_source() { v = [Res { id: 1 }, Res { id: 5 }]; call(v[0]); note("n{v[0].id}"); }
+#test
+fn test_an_element_source() { _ = drain(); an_element_source(); assert_eq(drain(), "D1,r,n2,D2,D5", "an_element_source"); }
+
+fn boxed(q: &Box) { q = Box { r: Res { id: 2 } }; note("r"); }
+fn a_container() { v = Box { r: Res { id: 1 } }; boxed(v); note("n{v.r.id}"); }
+#test
+fn test_a_container() { _ = drain(); a_container(); assert_eq(drain(), "D1,r,n2,D2", "a_container"); }
+
+fn other(q: &Ev) { q = B { n: 7 }; note("r"); }
+fn an_enum() { v: Ev = A { r: Res { id: 1 } }; other(v); note("n"); }
+#test
+fn test_an_enum() { _ = drain(); an_enum(); assert_eq(drain(), "D1,r,n", "an_enum"); }
+
+fn fill(q: &Res?) { q = Res { id: 2 }; note("r"); }
+fn an_absent_value() { v: Res? = null; fill(v); note("n{v!.id}"); fill(v); }
+#test
+fn test_an_absent_value() { _ = drain(); an_absent_value(); assert_eq(drain(), "r,n2,D2,r,D2", "an_absent_value"); }
+
+fn empty(q: &Res?) { q = null; note("r"); }
+fn null_over_a_value() { v: Res? = Res { id: 1 }; empty(v); note("n{v == null}"); }
+#test
+fn test_null_over_a_value() { _ = drain(); null_over_a_value(); assert_eq(drain(), "D1,r,ntrue", "null_over_a_value"); }
+
+fn a_link() { v = Res { id: 1 }; q = &v; q = Res { id: 2 }; note("r"); q = mkr(3); note("n{v.id}"); }
+#test
+fn test_a_link() { _ = drain(); a_link(); assert_eq(drain(), "D1,r,D2,n3,D3", "a_link"); }
+
+fn a_lambda() { v = Res { id: 1 }; f = fn(q: &Res) { q = mkr(2); note("r"); }; f(v); note("n{v.id}"); }
+#test
+fn test_a_lambda() { _ = drain(); a_lambda(); assert_eq(drain(), "D1,r,n2,D2", "a_lambda"); }
+
+fn vlit(q: &vector<Res>) { q = [Res { id: 2 }]; note("r"); }
+fn a_vector_literal() { v = [Res { id: 1 }]; vlit(v); note("n{len(v)}"); }
+#test
+fn test_a_vector_literal() { _ = drain(); a_vector_literal(); assert_eq(drain(), "D1,r,n1,D2", "a_vector_literal"); }
+
+fn vown(q: &vector<Res>) { q = [Res { id: len(q) + 1 }]; note("r"); }
+fn a_vector_reading_the_old() { v = [Res { id: 1 }]; vown(v); note("n{len(v)}"); }
+#test
+fn test_a_vector_reading_the_old() { _ = drain(); a_vector_reading_the_old(); assert_eq(drain(), "D1,r,n1,D2", "a_vector_reading_the_old"); }
+
+fn vcall(q: &vector<Res>) { q = mk(2); note("r"); }
+fn a_vector_call() { v = [Res { id: 1 }]; vcall(v); note("n{len(v)}"); }
+#test
+fn test_a_vector_call() { _ = drain(); a_vector_call(); assert_eq(drain(), "D1,r,n1,D2", "a_vector_call"); }
+
+fn vtwo(q: &vector<Res>) { q = mk(2); q = [Res { id: 3 }]; note("r"); }
+fn a_vector_twice() { v = [Res { id: 1 }]; vtwo(v); note("n{len(v)}"); }
+#test
+fn test_a_vector_twice() { _ = drain(); a_vector_twice(); assert_eq(drain(), "D1,D2,r,n1,D3", "a_vector_twice"); }
+
+fn vnone(q: &vector<Res>) { q = []; note("r"); }
+fn an_empty_vector() { v = [Res { id: 1 }]; vnone(v); note("n{len(v)}"); }
+#test
+fn test_an_empty_vector() { _ = drain(); an_empty_vector(); assert_eq(drain(), "D1,r,n0", "an_empty_vector"); }
+
+fn vfor(q: &vector<Res>) { q = [for i in 0..2 { Res { id: 2 + i } }]; note("r"); }
+fn a_vector_comprehension() { v = [Res { id: 1 }]; vfor(v); note("n{len(v)}"); }
+#test
+fn test_a_vector_comprehension() { _ = drain(); a_vector_comprehension(); assert_eq(drain(), "D1,r,n2,D2,D3", "a_vector_comprehension"); }
+
+fn a_vector_field_source() { v = Hold { rs: mk(1), k: 5 }; vcall(v.rs); note("n{len(v.rs)}{v.k}"); }
+#test
+fn test_a_vector_field_source() { _ = drain(); a_vector_field_source(); assert_eq(drain(), "D1,r,n15,D2", "a_vector_field_source"); }
+
+fn nest(q: &vector<vector<Res>>) { q = [mk(2), mk(3)]; note("r"); }
+fn a_nested_vector() { v = [mk(1)]; nest(v); note("n{len(v)}"); }
+#test
+fn test_a_nested_vector() { _ = drain(); a_nested_vector(); assert_eq(drain(), "D1,r,n2,D2,D3", "a_nested_vector"); }
+
+fn vapp(q: &vector<Res>) { q += [Res { id: 2 }]; note("r"); }
+fn an_append_releases_nothing() { v = [Res { id: 1 }]; vapp(v); note("n{len(v)}"); }
+#test
+fn test_an_append_releases_nothing() { _ = drain(); an_append_releases_nothing(); assert_eq(drain(), "r,n2,D1,D2", "an_append_releases_nothing"); }
+
+fn part(q: &Res) { q.id = 2; note("r"); }
+fn a_field_write_releases_nothing() { v = Res { id: 1 }; part(v); note("n{v.id}"); }
+#test
+fn test_a_field_write_releases_nothing() { _ = drain(); a_field_write_releases_nothing(); assert_eq(drain(), "r,n2,D2", "a_field_write_releases_nothing"); }
+
+fn vread(q: &vector<Res>) { q = [for e in q { Res { id: e.id + 5 } }]; note("r"); }
+fn a_comprehension_reading_the_old() { v = [Res { id: 1 }]; vread(v); vread(v); note("n{len(v)}"); }
+#test
+fn test_a_comprehension_reading_the_old() { _ = drain(); a_comprehension_reading_the_old(); assert_eq(drain(), "D1,r,D6,r,n1,D11", "a_comprehension_reading_the_old"); }
+
+fn vmore(q: &vector<Res>) { q += [for i in 0..len(q) + 1 { Res { id: 2 + i } }]; note("r"); }
+fn an_appended_comprehension() { v = [Res { id: 1 }]; vmore(v); note("n{len(v)}"); }
+#test
+fn test_an_appended_comprehension() { _ = drain(); an_appended_comprehension(); assert_eq(drain(), "r,n3,D1,D2,D3", "an_appended_comprehension"); }
+
+fn a_comprehension_a_lambda_answers() { f = fn() -> vector<Res> { [for i in 0..2 { Res { id: 2 + i } }] }; v = f(); note("n{len(v)}"); }
+#test
+fn test_a_comprehension_a_lambda_answers() { _ = drain(); a_comprehension_a_lambda_answers(); assert_eq(drain(), "n2,D2,D3", "a_comprehension_a_lambda_answers"); }
