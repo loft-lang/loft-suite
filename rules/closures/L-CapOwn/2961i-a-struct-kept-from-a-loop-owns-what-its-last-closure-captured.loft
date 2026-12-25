@@ -1,0 +1,192 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// loft#2961, `@FR-L-CapOwn` — A STRUCT KEPT FROM A LOOP OWNS WHAT ITS LAST CLOSURE CAPTURED, AND
+// NOTHING AN EARLIER PASS CAPTURED IS LEFT OR RELEASED TWICE.
+//
+// The struct is made outside the loop.  A pass builds a closure in it: by a whole new struct or by
+// a write of the field, by its own name or through a view, once or a second time under a condition,
+// over a vector, a struct or both, made in the pass or before the loop.  The next pass captures
+// something new, so what this pass captured is the closure's alone and goes when the closure is
+// replaced; what the last closure captured leaves with the struct.
+//
+// Each answer is worked out by hand and stands beside its assert.
+//
+// @catches: LOFT_NO_PASS_HANDOVER — a pass fills the vector the kept closure reads
+// @falsified-at: f5688e67f3 — interpret exit 101 -> 0, interpret panicked -> clean, native exit 139 -> 0
+// CHANNEL: the store check (a store freed twice, a store left at exit), then the asserts.
+// WITNESS: main reports a freed store; each assert prints the value it got.
+// HOLDS: every shape compiles and answers its hand-computed value on both backends.
+struct P { a: integer, b: integer }
+struct H { f: fn(integer) -> integer }
+struct Two { h: H, n: integer }
+
+fn zero() -> H { H { f: fn(q: integer) -> integer { q } } }
+
+fn whole(k: integer) -> H {
+  o = zero();
+  for i in 0..3 {
+    x = [k, i];
+    o = H { f: fn(q: integer) -> integer { q + x[0]! + x[1]! } };
+  }
+  o
+}
+
+fn named_twice(k: integer) -> H {
+  o = zero();
+  for i in 0..3 {
+    x = [k, i];
+    h = H { f: fn(q: integer) -> integer { q + x[0]! + x[1]! } };
+    o = h;
+  }
+  o
+}
+
+fn through_a_view(k: integer) -> Two {
+  t = Two { h: zero(), n: 0 };
+  for i in 0..3 {
+    x = [k, i];
+    v = &t.h;
+    v.f = fn(q: integer) -> integer { q + x[0]! + x[1]! };
+  }
+  t
+}
+
+fn through_a_view_of_the_whole(k: integer) -> H {
+  t = zero();
+  for i in 0..3 {
+    x = [k, i];
+    v = &t;
+    v.f = fn(q: integer) -> integer { q + x[0]! + x[1]! };
+  }
+  t
+}
+
+fn written_twice(k: integer, at: integer) -> H {
+  h = zero();
+  for i in 0..4 {
+    x = [k, i];
+    h.f = fn(q: integer) -> integer { q + x[0]! };
+    if i == at { h.f = fn(q: integer) -> integer { q + x[1]! }; }
+  }
+  h
+}
+
+fn struct_written_twice(k: integer, at: integer) -> H {
+  h = zero();
+  for i in 0..4 {
+    p = P { a: k, b: i };
+    h.f = fn(q: integer) -> integer { q + p.a };
+    if i == at { h.f = fn(q: integer) -> integer { q + p.b }; }
+  }
+  h
+}
+
+fn whole_and_written(k: integer, at: integer) -> H {
+  h = zero();
+  for i in 0..3 {
+    x = [k, i];
+    h = H { f: fn(q: integer) -> integer { q + x[0]! } };
+    if i == at { h.f = fn(q: integer) -> integer { q + x[1]! }; }
+  }
+  h
+}
+
+fn whole_over_a_struct(k: integer) -> H {
+  o = zero();
+  for i in 0..3 {
+    p = P { a: k, b: i };
+    o = H { f: fn(q: integer) -> integer { q + p.a + p.b } };
+  }
+  o
+}
+
+fn made_before_and_in(k: integer) -> H {
+  o = zero();
+  y = [k, 2];
+  for i in 0..3 {
+    x = [k, i];
+    o = H { f: fn(q: integer) -> integer { q + x[0]! + y[1]! + x[1]! } };
+  }
+  y[1] = 3;
+  o
+}
+
+fn in_an_inner_loop(k: integer) -> H {
+  o = zero();
+  for i in 0..3 {
+    x = [k, i];
+    for j in i..2 {
+      o = H { f: fn(q: integer) -> integer { q + x[1]! + j } };
+    }
+  }
+  o
+}
+
+fn left_early(k: integer, at: integer) -> H {
+  h = zero();
+  for i in 0..5 {
+    x = [k, i];
+    if i == 3 { break; }
+    h = H { f: fn(q: integer) -> integer { q + x[1]! } };
+    if i == at { return h; }
+    if i == 1 { continue; }
+    x[1] = 7;
+  }
+  h
+}
+
+fn emptied(k: integer, at: integer) -> H {
+  h = zero();
+  for i in 0..4 {
+    x = [k, i];
+    if i == at { h = zero(); } else { h = H { f: fn(q: integer) -> integer { q + x[1]! } }; }
+  }
+  h
+}
+
+fn main() {
+  for _ in 0..3 {
+    a = whole(5);
+    b = named_twice(5);
+    c = through_a_view(5);
+    d = through_a_view_of_the_whole(5);
+    e = written_twice(5, 3);
+    f = written_twice(5, 1);
+    g = struct_written_twice(5, 3);
+    h = struct_written_twice(5, 1);
+    i = whole_and_written(5, 2);
+    j = whole_over_a_struct(5);
+    k = made_before_and_in(5);
+    l = in_an_inner_loop(5);
+    m = left_early(5, 1);
+    n = left_early(5, 9);
+    o = emptied(5, 1);
+    p = emptied(5, 3);
+    noise = [7, 8, 9];
+    // 1 + 5 + 2: the last pass made [5, 2]
+    assert(a.f(1) == 8, "whole: {a.f(1)}");
+    assert(b.f(1) == 8, "named twice: {b.f(1)}");
+    c_f = c.h.f(1);
+    assert(c_f == 8, "through a view: {c_f}");
+    assert(d.f(1) == 8, "through a view of the whole: {d.f(1)}");
+    // the last pass wrote the second closure (1 + 3), or only the first (1 + 5)
+    assert(e.f(1) == 4, "written twice on the last pass: {e.f(1)}");
+    assert(f.f(1) == 6, "written twice on an earlier pass: {f.f(1)}");
+    assert(g.f(1) == 4, "a struct, twice on the last pass: {g.f(1)}");
+    assert(h.f(1) == 6, "a struct, twice on an earlier pass: {h.f(1)}");
+    // 1 + 2
+    assert(i.f(1) == 3, "whole, then written: {i.f(1)}");
+    assert(j.f(1) == 8, "whole over a struct: {j.f(1)}");
+    // 1 + 5 + 3 + 2: a write after the loop reaches the closure
+    assert(k.f(1) == 11, "made before and in the loop: {k.f(1)}");
+    // the inner loop ran last with i == 1 and j == 1: 1 + 1 + 1
+    assert(l.f(1) == 3, "in an inner loop: {l.f(1)}");
+    // returned on pass 1: 1 + 1; and after the break the closure of pass 2, whose x[1] became 7
+    assert(m.f(1) == 2, "returned: {m.f(1)}");
+    assert(n.f(1) == 8, "after a break: {n.f(1)}");
+    // 1 + 3, and the closure of zero()
+    assert(o.f(1) == 4, "emptied on an earlier pass: {o.f(1)}");
+    assert(p.f(1) == 1, "emptied on the last pass: {p.f(1)}");
+    assert(len(noise) == 3, "noise: {noise}");
+  }
+}
