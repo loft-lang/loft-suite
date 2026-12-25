@@ -1,0 +1,86 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-H-FreeTwice` — a vector bound in a loop to a branch, one arm of which calls a function
+// VALUE with that vector, reads on every pass the value the pass before left: the store the
+// call's answer was held in is released only after the next call has read it.
+//
+// Expected answers by hand: `dec` lowers each positive element by one, `grow` appends the
+// length; two passes over [5, 6, 7] give [3, 4, 5]; three passes of `grow` over [9] give
+// [9, 1, 2, 3].
+//
+// @falsified-at: f5688e67f3 — on the interpreter `twice_through_a_value` answers `[]` and
+//   `records_too` an empty total; the C backend answers right.
+// CHANNEL: the assertions and the leak gate.
+// ARMED: the leak gate and `LOFT_POISON=1`, which the interpreter run arms.
+// WITNESS: a store read after its release answers another store's elements, so a wrong list is the read.
+// HOLDS: every call on the C backend, and `v = if c { f(v) } else { v }` over a named function.
+
+struct Pt {
+  x: integer,
+  y: integer
+}
+
+fn dec(v: vector<integer>) -> vector<integer> {
+  [for x in v { if x > 0 { x - 1 } else { 0 } }]
+}
+
+fn grow(v: vector<integer>) -> vector<integer> {
+  r = [for x in v { x }];
+  r += [len(v)];
+  r
+}
+
+fn shift(v: vector<Pt>) -> vector<Pt> {
+  [for p in v { Pt { x: p.x + 10, y: p.y } }]
+}
+
+fn test_twice_through_a_value() {
+  f = dec;
+  v = [5, 6, 7];
+  for _i in 0..2 {
+    v = if len(v) > 0 { f(v) } else { v };
+  }
+  assert("{v}" == "[3,4,5]", "two passes: {v}");
+}
+
+fn test_the_arms_swapped() {
+  f = grow;
+  v = [9];
+  for _i in 0..3 {
+    v = if len(v) > 5 { v } else { f(v) };
+  }
+  assert("{v}" == "[9,1,2,3]", "three passes: {v}");
+}
+
+fn test_only_some_passes_call() {
+  f = dec;
+  v = [5, 6, 7];
+  for i in 0..5 {
+    v = if i % 2 == 0 { f(v) } else { v };
+  }
+  assert("{v}" == "[2,3,4]", "passes 0, 2 and 4: {v}");
+}
+
+fn test_records_too() {
+  f = shift;
+  v = [Pt { x: 1, y: 2 }, Pt { x: 3, y: 4 }];
+  for _i in 0..3 {
+    v = if len(v) > 0 { f(v) } else { v };
+  }
+  total = 0;
+  for p in v {
+    total += p.x * 100 + p.y;
+  }
+  assert(len(v) == 2 && total == 6406, "three passes: {len(v)} {total}");
+}
+
+fn test_the_first_value_is_kept() {
+  f = dec;
+  a = [5, 6, 7];
+  v = a;
+  for _i in 0..2 {
+    v = if len(v) > 0 { f(v) } else { v };
+  }
+  assert("{a} {v}" == "[5,6,7] [3,4,5]", "the source stays: {a} {v}");
+}

@@ -1,0 +1,121 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-F-Ret` — a vector local that a loop or a branch binds again from a call (`x = w(x)`)
+// and that the function then answers is delivered the same way by `return x;` and by the bare
+// tail `x`: copied into the result, the call keeping a buffer of its own.  The local's value
+// may be the call's buffer or the call's argument, and a bind that reads the local makes the
+// compiler alternate two buffers, so the call's buffer cannot be the caller's result.
+//
+// Expected answers by hand, `w` adding 100 to an odd head: three passes turn [7, 9] into
+// [307, 309] and [5, 1] into [305, 307], and leave [4, 6]; one pass gives [107, 109].
+//
+// @falsified-at: f5688e67f3 — `return x;` after the loop: the answer, then "a store was freed
+//   twice"; with an early `return x;` in the loop a corrupt reference; with an early
+//   `return p;` the answer `[]`.
+// CHANNEL: the assertions and the leak gate.
+// ARMED: the leak gate and the double-free check, on by default.
+// WITNESS: the text "a store was freed twice", or a list other than the hand-computed one.
+// HOLDS: the same local answered as the body's bare tail, with no early `return`.
+
+fn w(a: vector<integer>) -> vector<integer> {
+  if a[0] % 2 == 1 {
+    return [a[0] + 100, a[0] + 102];
+  }
+  a
+}
+
+fn mk(n: integer) -> vector<integer> {
+  [n, n + 2]
+}
+
+fn after_loop(p: vector<integer>) -> vector<integer> {
+  x = p;
+  for _i in 0..3 {
+    x = w(x);
+  }
+  return x;
+}
+
+fn bare_tail(p: vector<integer>) -> vector<integer> {
+  x = p;
+  for _i in 0..3 {
+    x = w(x);
+  }
+  x
+}
+
+fn from_literal(k: integer) -> vector<integer> {
+  x = [k, k];
+  for _i in 0..3 {
+    x = w(x);
+  }
+  return x;
+}
+
+fn from_call(k: integer) -> vector<integer> {
+  x = mk(32 + k);
+  for _i in 0..3 {
+    x = w(x);
+  }
+  return x;
+}
+
+fn early_local(p: vector<integer>, k: integer) -> vector<integer> {
+  x = p;
+  for i in 0..3 {
+    if i == k {
+      return x;
+    }
+    x = w(x);
+  }
+  return x;
+}
+
+fn early_param(p: vector<integer>, k: integer) -> vector<integer> {
+  x = p;
+  for i in 0..3 {
+    if i == k {
+      return p;
+    }
+    x = w(x);
+  }
+  return x;
+}
+
+fn in_branch(p: vector<integer>, k: integer) -> vector<integer> {
+  x = p;
+  if k > 0 {
+    x = w(x);
+  }
+  return x;
+}
+
+fn test_after_loop() {
+  assert("{after_loop([4, 6])}" == "[4,6]", "even head: {after_loop([4, 6])}");
+  assert("{after_loop([7, 9])}" == "[307,309]", "odd head: {after_loop([7, 9])}");
+  assert("{bare_tail([7, 9])}" == "[307,309]", "bare tail: {bare_tail([7, 9])}");
+}
+
+fn test_first_bind() {
+  assert("{from_literal(1)}" == "[301,303]", "literal: {from_literal(1)}");
+  assert("{from_literal(2)}" == "[2,2]", "literal, even: {from_literal(2)}");
+  assert("{from_call(1)}" == "[333,335]", "call: {from_call(1)}");
+}
+
+fn test_early_exits() {
+  assert("{early_local([7, 9], 1)}" == "[107,109]", "after one pass: {early_local([7, 9], 1)}");
+  assert("{early_local([5, 1], 2)}" == "[205,207]", "after two: {early_local([5, 1], 2)}");
+  assert("{early_local([5, 1], 9)}" == "[305,307]", "no early exit: {early_local([5, 1], 9)}");
+  assert("{early_param([7, 9], 1)}" == "[7,9]", "the parameter: {early_param([7, 9], 1)}");
+  assert("{early_param([5, 1], 9)}" == "[305,307]", "past the exit: {early_param([5, 1], 9)}");
+}
+
+fn test_branch_and_independence() {
+  assert("{in_branch([7, 9], 1)}" == "[107,109]", "bound in a branch: {in_branch([7, 9], 1)}");
+  assert("{in_branch([7, 9], 0)}" == "[7,9]", "branch not taken: {in_branch([7, 9], 0)}");
+  a = [4, 6];
+  r = after_loop(a);
+  r[0] = 99;
+  assert(a[0] == 4, "the result is the caller's own: {a}");
+}
