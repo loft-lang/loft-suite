@@ -1,0 +1,209 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @catches: LOFT_NO_PASS_KEEPS_FOR_HOST — the store both closures captured is released early, or never.
+//
+// loft#2961, `@FR-L-CapOwn`, `@FR-L-CapOne` — TWO CLOSURES ONE LOOP PASS GIVES ONE STRUCT NAME
+// READ ONE CAPTURE, WHICH LIVES AS LONG AS THE STRUCT MAY READ IT.
+//
+// `h = H { f: … }; if c { h = H { f: … } }`, both closures over the pass's `x`: the second struct
+// displaces the first, which must not release `x` ahead of the closure that still reads it, and
+// the struct that outlives the loop reads the `x` of the last pass that built one.
+//
+// Axes this file MOVES: which build is under a condition; the capture (a vector from one literal
+// or two, a struct a literal makes); a second closure that captures more, or something else; a
+// build in an inner loop; `continue`, an early `return`; a callee that writes the field.
+// Axes it HOLDS FIXED: the struct stays in its frame, and one struct name.
+//
+// In every function pass `i` makes `x = [i, 30 + i]` (or a struct of the two): the first closure
+// answers `30 + i`, the second, built where `i == 2`, answers `i`.  Before any build `h.f(0)` is 7.
+//
+// @falsified-at: f5688e67f3 — interpret exit 101 -> 0, interpret panicked -> clean, native exit 139 -> 0
+// CHANNEL: the store check (a store left at exit, a freed store read), then the asserts.
+// WITNESS: main reads a released store in `one_build` already; with the switch above only, a vector
+//   is left behind in `second_if` and `structs` answers a released store.
+// HOLDS: `plain_pair`, whose every struct is replaced in its pass.
+struct H { f: fn(integer) -> integer }
+struct S { a: integer, b: integer }
+
+fn one_build(n: integer) -> integer {
+  h = H { f: fn(q: integer) -> integer { q + 7 } };
+  for i in 0..n {
+    x = [i, 30 + i];
+    h = H { f: fn(q: integer) -> integer { q + x[1]! } };
+  }
+  h.f(0)
+}
+
+fn second_if(n: integer) -> integer {
+  h = H { f: fn(q: integer) -> integer { q + 7 } };
+  for i in 0..n {
+    x = [i, 30 + i];
+    h = H { f: fn(q: integer) -> integer { q + x[1]! } };
+    if i == 2 { h = H { f: fn(q: integer) -> integer { q + x[0]! } }; }
+  }
+  h.f(0)
+}
+
+fn first_if(n: integer) -> integer {
+  h = H { f: fn(q: integer) -> integer { q + 7 } };
+  for i in 0..n {
+    x = [i, 30 + i];
+    if i == 0 { h = H { f: fn(q: integer) -> integer { q + x[1]! } }; }
+    h = H { f: fn(q: integer) -> integer { q + x[0]! } };
+  }
+  h.f(0)
+}
+
+fn both_if(n: integer) -> integer {
+  t = 0;
+  h = H { f: fn(q: integer) -> integer { q + 7 } };
+  for i in 0..n {
+    x = [i, 30 + i];
+    if i == 1 { h = H { f: fn(q: integer) -> integer { q + x[1]! } }; }
+    if i == 2 { h = H { f: fn(q: integer) -> integer { q + x[0]! } }; }
+    t = t * 100 + h.f(0);
+  }
+  t
+}
+
+fn plain_pair(n: integer) -> integer {
+  t = 0;
+  h = H { f: fn(q: integer) -> integer { q + 7 } };
+  for i in 0..n {
+    x = [i, 30 + i];
+    h = H { f: fn(q: integer) -> integer { q + x[1]! } };
+    t = t * 100 + h.f(0);
+    h = H { f: fn(q: integer) -> integer { q + x[0]! } };
+    t += h.f(0);
+  }
+  t
+}
+
+fn two_literals(n: integer) -> integer {
+  h = H { f: fn(q: integer) -> integer { q + 7 } };
+  for i in 0..n {
+    x = [i, 30 + i];
+    if i > 1 { x = [i + 50, i + 60]; }
+    h = H { f: fn(q: integer) -> integer { q + x[1]! } };
+    if i == 2 { h = H { f: fn(q: integer) -> integer { q + x[0]! } }; }
+  }
+  h.f(0)
+}
+
+fn structs(n: integer) -> integer {
+  h = H { f: fn(q: integer) -> integer { q + 7 } };
+  for i in 0..n {
+    x = S { a: i, b: 30 + i };
+    h = H { f: fn(q: integer) -> integer { q + x.b } };
+    if i == 2 { h = H { f: fn(q: integer) -> integer { q + x.a } }; }
+  }
+  h.f(0)
+}
+
+fn wider(n: integer) -> integer {
+  h = H { f: fn(q: integer) -> integer { q + 7 } };
+  for i in 0..n {
+    x = S { a: i, b: 30 + i };
+    y = [i + 50];
+    h = H { f: fn(q: integer) -> integer { q + x.b } };
+    if i == 2 { h = H { f: fn(q: integer) -> integer { q + x.a + y[0]! } }; }
+  }
+  h.f(0)
+}
+
+fn inner_loop(n: integer) -> integer {
+  h = H { f: fn(q: integer) -> integer { q + 7 } };
+  for i in 0..n {
+    x = [i, 30 + i];
+    for j in 0..2 {
+      h = H { f: fn(q: integer) -> integer { q + x[1]! + j } };
+      if i == 2 { h = H { f: fn(q: integer) -> integer { q + x[0]! + j } }; }
+    }
+  }
+  h.f(0)
+}
+
+fn in_a_loop(n: integer) -> integer {
+  t = 0;
+  for o in 0..2 {
+    h = H { f: fn(q: integer) -> integer { q + 7 } };
+    for i in 0..n {
+      x = [i, 30 + i];
+      h = H { f: fn(q: integer) -> integer { q + x[1]! } };
+      if i == 2 { h = H { f: fn(q: integer) -> integer { q + x[0]! } }; }
+    }
+    t = t * 100 + h.f(o);
+  }
+  t
+}
+
+fn skips(n: integer) -> integer {
+  t = 0;
+  h = H { f: fn(q: integer) -> integer { q + 7 } };
+  for i in 0..n {
+    x = [i, 30 + i];
+    h = H { f: fn(q: integer) -> integer { q + x[1]! } };
+    if i == 2 { h = H { f: fn(q: integer) -> integer { q + x[0]! } }; }
+    if i == 1 { continue; }
+    if i == 3 { return t * 100 + h.f(0); }
+    t = t * 100 + h.f(0);
+  }
+  t
+}
+
+fn reset(z: H) { z.f = fn(q: integer) -> integer { q + 1 }; }
+
+fn lent(n: integer) -> integer {
+  t = 0;
+  h = H { f: fn(q: integer) -> integer { q + 7 } };
+  for i in 0..n {
+    x = [i, 30 + i];
+    h = H { f: fn(q: integer) -> integer { q + x[1]! } };
+    if i == 2 { h = H { f: fn(q: integer) -> integer { q + x[0]! } }; }
+    if i == 1 { reset(h); }
+    t = t * 100 + h.f(0);
+  }
+  t
+}
+
+fn written_after(n: integer) -> integer {
+  t = 0;
+  h = H { f: fn(q: integer) -> integer { q + 7 } };
+  for i in 0..n {
+    x = [i, 30 + i];
+    h = H { f: fn(q: integer) -> integer { q + x[1]! } };
+    if i == 2 { h = H { f: fn(q: integer) -> integer { q + x[0]! } }; }
+    x[0] = 50;
+    t = t * 100 + h.f(0);
+  }
+  t
+}
+
+fn main() {
+  assert(one_build(4) == 33, "one_build: {one_build(4)}");
+  assert(second_if(0) == 7, "second_if(0): {second_if(0)}");
+  assert(second_if(3) == 2, "second_if(3): {second_if(3)}");
+  assert(second_if(4) == 33, "second_if(4): {second_if(4)}");
+  assert(first_if(1) == 0, "first_if(1): {first_if(1)}");
+  assert(first_if(4) == 3, "first_if(4): {first_if(4)}");
+  // 7 before any build, then 31, 2 and, with no build in the pass, 2 again.
+  assert(both_if(4) == 7310202, "both_if: {both_if(4)}");
+  // 30 + 0, 31 + 1, 32 + 2.
+  assert(plain_pair(3) == 303234, "plain_pair: {plain_pair(3)}");
+  assert(two_literals(2) == 31, "two_literals(2): {two_literals(2)}");
+  assert(two_literals(3) == 52, "two_literals(3): {two_literals(3)}");
+  assert(two_literals(4) == 63, "two_literals(4): {two_literals(4)}");
+  assert(structs(2) == 31, "structs(2): {structs(2)}");
+  assert(structs(3) == 2, "structs(3): {structs(3)}");
+  assert(structs(4) == 33, "structs(4): {structs(4)}");
+  assert(wider(3) == 54, "wider(3): {wider(3)}");
+  assert(wider(4) == 33, "wider(4): {wider(4)}");
+  assert(inner_loop(3) == 3, "inner_loop(3): {inner_loop(3)}");
+  assert(inner_loop(4) == 34, "inner_loop(4): {inner_loop(4)}");
+  assert(in_a_loop(3) == 203, "in_a_loop: {in_a_loop(3)}");
+  // 30, pass 1 skipped, 2, then the return at pass 3 adds 33.
+  assert(skips(4) == 300233, "skips: {skips(4)}");
+  assert(lent(4) == 30010233, "lent: {lent(4)}");
+  // The second closure reads `x[0]` after the write.
+  assert(written_after(4) == 30315033, "written_after: {written_after(4)}");
+}

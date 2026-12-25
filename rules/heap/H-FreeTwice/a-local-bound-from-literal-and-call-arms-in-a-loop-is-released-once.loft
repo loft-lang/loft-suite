@@ -1,0 +1,172 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @catches: LOFT_RESERVED_LIFT_EVERY_ARM — the exit releases a literal arm's record the next pass already released.
+//
+// `@FR-H-FreeTwice`, `@FR-B-Copy` — A LOCAL A LOOP BINDS FROM A BRANCH OF LITERALS AND CALLS IS
+// RELEASED ONCE, WHERE A LOOP-CARRIED LOCAL READS IT THROUGH A CALL.
+//
+// `one = if c { S {…} } else { mk() }; out = first(out, one);`: `first` may answer either argument,
+// so `one` is declared ahead of the loop.  Each arm's record is `one`'s own.  Bound as one value,
+// `one` took the literal's work store, which the next pass released as what `one` held before,
+// and the exit released again.
+//
+// Axes this file MOVES: the arms (literal, call, a field, an element, a parameter); their order;
+// `if`, nested `if`, `match`; a struct and a struct-enum; a `return` inside the loop.
+// Axes it HOLDS FIXED: a record of two integers; a loop over a range.
+//
+// `first` answers its first argument unless that one's `k` is 0, so `out` keeps the first record
+// whose `k` is not 0.  Each answer is worked out from that and stands beside its assert.
+//
+// @falsified-at: f5688e67f3 — interpret exit 1 -> 0, native exit 1 -> 0
+// CHANNEL: the run's re-free report, then the asserts, then the leak check.
+// ARMED: LOFT_POISON=1 and LOFT_LEAK_CHECK=1, which the suite sets on every run.
+// WITNESS: main stops with "a store was freed twice" in `lit_call`.
+// HOLDS: the view arms (`field`, `elem`) are right on both trees, and a write through `one`
+//   reaches neither the field nor the element.
+struct S { k: integer, a: integer }
+struct H { x: S, v: vector<S> }
+enum E { None0, Some0 { k: integer, a: integer } }
+
+fn none() -> S { S { k: 0, a: 0 } }
+fn mk(a: integer) -> S { S { k: 2, a: a } }
+fn first(x: S, y: S) -> S {
+  if x.k == 0 { return y; }
+  x
+}
+fn show(s: S) -> text { "{s.k},{s.a}" }
+
+fn lit_call(n: integer) -> S {
+  out = none();
+  for p in 0..n {
+    one = if p == 0 { S { k: 0, a: 0 } } else { mk(p) };
+    out = first(out, one);
+  }
+  out
+}
+
+fn call_lit(n: integer) -> S {
+  out = none();
+  for p in 0..n {
+    one = if p != 1 { none() } else { S { k: 3, a: p } };
+    out = first(out, one);
+  }
+  out
+}
+
+fn lits(n: integer) -> S {
+  out = none();
+  for p in 0..n {
+    one = if p < 2 { S { k: 0, a: p } } else { S { k: 4, a: p } };
+    out = first(out, one);
+  }
+  out
+}
+
+fn nested(n: integer) -> S {
+  out = none();
+  for p in 0..n {
+    one = if p == 0 {
+      none()
+    } else if p == 1 {
+      if n > 9 { mk(9) } else { S { k: 0, a: 1 } }
+    } else {
+      mk(p)
+    };
+    out = first(out, one);
+  }
+  out
+}
+
+fn matched(n: integer) -> S {
+  out = none();
+  for p in 0..n {
+    one = match p { 0 => S { k: 0, a: 0 }, 1 => none(), _ => S { k: 5, a: p } };
+    out = first(out, one);
+  }
+  out
+}
+
+fn leaves(n: integer, at: integer) -> S {
+  out = none();
+  for p in 0..n {
+    one = if p % 2 == 0 { S { k: 0, a: p } } else { mk(p) };
+    if p == at { return one; }
+    out = first(out, one);
+  }
+  out
+}
+
+fn field(h: H, n: integer) -> S {
+  out = none();
+  for p in 0..n {
+    one = if p % 2 == 0 { S { k: 0, a: p } } else { h.x };
+    one.a += 7;
+    out = first(out, one);
+  }
+  out
+}
+
+fn elem(h: H, n: integer) -> S {
+  out = none();
+  for p in 0..n {
+    one = if p % 2 == 0 { h.v[0]! } else { mk(p) };
+    one.a += 7;
+    out = first(out, one);
+  }
+  out
+}
+
+fn param(w: S, n: integer) -> S {
+  out = none();
+  for p in 0..n {
+    one = if p % 2 == 0 { w } else { S { k: 6, a: p } };
+    one.a += 7;
+    out = first(out, one);
+  }
+  out
+}
+
+fn e_mk(a: integer) -> E { Some0 { k: 2, a: a } }
+fn e_first(x: E, y: E) -> E {
+  match x {
+    None0 => { return y; },
+    Some0 { k } => { if k == 0 { return y; } }
+  }
+  x
+}
+fn e_show(e: E) -> text { match e { None0 => "none", Some0 { k, a } => "{k},{a}" } }
+
+fn enums(n: integer) -> E {
+  out: E = None0;
+  for p in 0..n {
+    one = if p == 0 { Some0 { k: 0, a: 0 } } else { e_mk(p) };
+    out = e_first(out, one);
+  }
+  out
+}
+
+fn main() {
+  assert(show(lit_call(0)) == "0,0", "lit_call(0): {show(lit_call(0))}");
+  assert(show(lit_call(1)) == "0,0", "lit_call(1): {show(lit_call(1))}");
+  assert(show(lit_call(4)) == "2,1", "lit_call(4): {show(lit_call(4))}");
+  assert(show(call_lit(4)) == "3,1", "call_lit(4): {show(call_lit(4))}");
+  assert(show(lits(2)) == "0,1", "lits(2): {show(lits(2))}");
+  assert(show(lits(4)) == "4,2", "lits(4): {show(lits(4))}");
+  assert(show(nested(2)) == "0,1", "nested(2): {show(nested(2))}");
+  assert(show(nested(4)) == "2,2", "nested(4): {show(nested(4))}");
+  assert(show(matched(4)) == "5,2", "matched(4): {show(matched(4))}");
+  assert(show(leaves(4, 0)) == "0,0", "leaves(4, 0): {show(leaves(4, 0))}");
+  assert(show(leaves(4, 2)) == "0,2", "leaves(4, 2): {show(leaves(4, 2))}");
+  assert(show(leaves(4, 3)) == "2,3", "leaves(4, 3): {show(leaves(4, 3))}");
+  assert(show(leaves(4, 9)) == "2,1", "leaves(4, 9): {show(leaves(4, 9))}");
+  h = H { x: S { k: 3, a: 60 }, v: [S { k: 0, a: 70 }] };
+  assert(show(field(h, 4)) == "3,67", "field: {show(field(h, 4))}");
+  assert(show(elem(h, 1)) == "0,77", "elem(1): {show(elem(h, 1))}");
+  assert(show(elem(h, 4)) == "2,8", "elem(4): {show(elem(h, 4))}");
+  assert(h.x.a == 60 && h.v[0]!.a == 70, "the holder keeps its values: {h}");
+  w = S { k: 0, a: 80 };
+  assert(show(param(w, 4)) == "6,8", "param: {show(param(w, 4))}");
+  assert(w.a == 80, "the argument keeps its value: {w}");
+  assert(e_show(enums(0)) == "none", "enums(0): {e_show(enums(0))}");
+  assert(e_show(enums(4)) == "2,1", "enums(4): {e_show(enums(4))}");
+}
