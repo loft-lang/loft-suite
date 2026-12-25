@@ -1,0 +1,106 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// loft#2961, `@FR-L-CapKeep`, `@FR-O-LazyBuffer` — A CLOSURE BUILT IN A LOOP OVER A VECTOR A CALL
+// ANSWERED KEEPS THAT VECTOR, AND THE NEXT PASS'S CALL FILLS ANOTHER.
+//
+// The call delivers its vector in a buffer the frame reuses.  A closure that is returned, kept past
+// the pass or released with it took the buffer's store, so the buffer starts over.  Where the call
+// answers a vector the frame still owns (`same(v)`), that vector stays the frame's.
+//
+// Each answer is worked out by hand and stands beside its assert.
+//
+// @falsified-at: f5688e67f3 — interpret exit 101 -> 0, interpret panicked -> clean, native exit 139 -> 0
+// CHANNEL: the store check (a freed store read, a store left at exit), then the asserts.
+// WITNESS: main reports a freed store; each assert prints the value it got.
+// HOLDS: every shape compiles and answers its hand-computed value on both backends.
+struct P { a: integer }
+struct H { f: fn(integer) -> integer }
+
+fn zero() -> H { H { f: fn(q: integer) -> integer { q } } }
+fn made(k: integer) -> fn(integer) -> integer { p = P { a: k }; fn(q: integer) -> integer { q + p.a } }
+fn vec(k: integer, i: integer) -> vector<integer> { [k, i] }
+fn same(v: vector<integer>) -> vector<integer> { v }
+
+fn s_direct(k: integer) -> fn(integer) -> integer { for i in 0..3 { x = vec(k, i); g = fn(q: integer) -> integer { q + x[0]! + x[1]! }; if i == 2 { return g; } } made(0) }
+
+fn s_noloop(k: integer) -> fn(integer) -> integer { x = vec(k, 2); g = if k == 1 { made(k) } else { fn(q: integer) -> integer { q + x[0]! + x[1]! } }; g }
+
+fn s_first(k: integer) -> fn(integer) -> integer { for i in 0..3 { x = vec(k, i); g = if i == 1 { made(i) } else { fn(q: integer) -> integer { q + x[0]! + x[1]! } }; if i == 0 { return g; } } made(0) }
+
+fn s_noreturn(k: integer) -> fn(integer) -> integer { t = 0; for i in 0..3 { x = vec(k, i); g = if i == 1 { made(i) } else { fn(q: integer) -> integer { q + x[0]! + x[1]! } }; t += g(0); } made(t) }
+
+fn s_two(k: integer) -> fn(integer) -> integer { t = 0; for i in 0..2 { x = vec(k, i); g = if i == 9 { made(i) } else { fn(q: integer) -> integer { q + x[0]! + x[1]! } }; t += g(0); } made(t) }
+
+fn s_two_direct(k: integer) -> fn(integer) -> integer { t = 0; for i in 0..2 { x = vec(k, i); g = fn(q: integer) -> integer { q + x[0]! + x[1]! }; t += g(0); } made(t) }
+
+fn s_break(k: integer) -> fn(integer) -> integer { r = made(0); for i in 0..3 { x = vec(k, i); g = if i == 1 { made(i) } else { fn(q: integer) -> integer { q + x[0]! + x[1]! } }; if i == 2 { r = g; break; } } r }
+
+fn s_read_after(k: integer) -> fn(integer) -> integer { for i in 0..3 { x = vec(k, i); g = if i == 1 { made(i) } else { fn(q: integer) -> integer { q + x[0]! + x[1]! } }; if i == 2 { assert_eq(len(x) + x[1]!, 4, "x"); return g; } } made(0) }
+
+fn s_same(k: integer) -> fn(integer) -> integer { v = [k, 2]; t = 0; for i in 0..3 { x = same(v); g = if i == 1 { made(i) } else { fn(q: integer) -> integer { q + x[0]! + x[1]! } }; t += g(0); } made(t + v[0]!) }
+
+fn s_same_ret(k: integer) -> fn(integer) -> integer { v = [k, 2]; for i in 0..3 { x = same(v); g = if i == 1 { made(i) } else { fn(q: integer) -> integer { q + x[0]! + x[1]! } }; if i == 2 { assert_eq(v[0]!, 5, "v"); return g; } } made(0) }
+
+fn s_same_direct(k: integer) -> fn(integer) -> integer { v = [k, 2]; for i in 0..3 { x = same(v); g = fn(q: integer) -> integer { q + x[0]! + x[1]! }; if i == 2 { return g; } } made(0) }
+
+fn s_kept_outer(k: integer) -> fn(integer) -> integer { r = made(0); for i in 0..3 { x = vec(k, i); g = fn(q: integer) -> integer { q + x[0]! + x[1]! }; if i == 1 { r = g; } } r }
+
+fn s_call_vec(k: integer) -> fn(integer) -> integer { for i in 0..3 { x = vec(k, i); g = if i == 1 { made(i) } else { fn(q: integer) -> integer { q + x[0]! + x[1]! } }; if i == 2 { return g; } } made(0) }
+
+// A closure's store is freed and another vector takes its place before the answer is checked.
+fn main() {
+  for z in 0..3 {
+    a_s_direct = s_direct(5)(1);
+    n_s_direct = [z, z, z];
+    assert_eq(len(n_s_direct), 3, "room");
+    assert_eq(a_s_direct, 8, "direct");
+    a_s_noloop = s_noloop(5)(1);
+    n_s_noloop = [z, z, z];
+    assert_eq(len(n_s_noloop), 3, "room");
+    assert_eq(a_s_noloop, 8, "noloop");
+    a_s_first = s_first(5)(1);
+    n_s_first = [z, z, z];
+    assert_eq(len(n_s_first), 3, "room");
+    assert_eq(a_s_first, 6, "first");
+    a_s_noreturn = s_noreturn(5)(1);
+    n_s_noreturn = [z, z, z];
+    assert_eq(len(n_s_noreturn), 3, "room");
+    assert_eq(a_s_noreturn, 14, "noreturn");
+    a_s_two = s_two(5)(1);
+    n_s_two = [z, z, z];
+    assert_eq(len(n_s_two), 3, "room");
+    assert_eq(a_s_two, 12, "two");
+    a_s_two_direct = s_two_direct(5)(1);
+    n_s_two_direct = [z, z, z];
+    assert_eq(len(n_s_two_direct), 3, "room");
+    assert_eq(a_s_two_direct, 12, "two_direct");
+    a_s_break = s_break(5)(1);
+    n_s_break = [z, z, z];
+    assert_eq(len(n_s_break), 3, "room");
+    assert_eq(a_s_break, 8, "break");
+    a_s_read_after = s_read_after(5)(1);
+    n_s_read_after = [z, z, z];
+    assert_eq(len(n_s_read_after), 3, "room");
+    assert_eq(a_s_read_after, 8, "read_after");
+    a_s_same = s_same(5)(1);
+    n_s_same = [z, z, z];
+    assert_eq(len(n_s_same), 3, "room");
+    assert_eq(a_s_same, 21, "same");
+    a_s_same_ret = s_same_ret(5)(1);
+    n_s_same_ret = [z, z, z];
+    assert_eq(len(n_s_same_ret), 3, "room");
+    assert_eq(a_s_same_ret, 8, "same_ret");
+    a_s_same_direct = s_same_direct(5)(1);
+    n_s_same_direct = [z, z, z];
+    assert_eq(len(n_s_same_direct), 3, "room");
+    assert_eq(a_s_same_direct, 8, "same_direct");
+    a_s_kept_outer = s_kept_outer(5)(1);
+    n_s_kept_outer = [z, z, z];
+    assert_eq(len(n_s_kept_outer), 3, "room");
+    assert_eq(a_s_kept_outer, 7, "kept_outer");
+    a_s_call_vec = s_call_vec(5)(1);
+    n_s_call_vec = [z, z, z];
+    assert_eq(len(n_s_call_vec), 3, "room");
+    assert_eq(a_s_call_vec, 8, "call_vec");
+  }
+}
