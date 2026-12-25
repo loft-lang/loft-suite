@@ -1,0 +1,102 @@
+// @FR-L-CapOwn — `f = made(4); either(c, f)()`: the callee answers `f`'s closure on one run and one
+// of its own on another, and nothing names the answer, so the text cannot say who releases it.
+// Handed a copy of `f`'s closure the callee owns it, and the answer is the caller's on every run.
+// What must not be copied: `2929x-…`.
+//
+// Axes it VARIES: where the call stands (called at once, an argument of a call that calls it or
+//   hands it back, a statement, a loop); how `f` reaches it (itself, through a function that hands
+//   it back, in an arm of a branch, two of them, rebound); what the closure captured (a struct, one
+//   in another, a recursive one, vectors of integers, texts and structs, each kind of plain value).
+// Axes it HOLDS FIXED: the factory is a plain function of this file, and `f` a local of the caller.
+// Values are worked out by hand.
+//
+// @catches: LOFT_NO_LENT_CLOSURE_COPY — the callee's own closure and what it captured are released by nobody.
+// @falsified-at: f5688e67f3 — interpret exit 1 -> 0, interpret 2 assertion failures -> 0, interpret leaked kt=103 P×6, kt=109 __closure_made_0×6 -> clean, native exit 1 -> 0, native 4 assertion failures -> 0, native leaked kt=103 P×6, kt=109 __closure_made_0×6 -> clean
+//   CHANNEL: the leak check and the double-free check, on both backends.
+//   WITNESS: each answer nothing names leaves its closure record and what it captured; one handed on is freed twice.
+//   ARMED: LOFT_LEAK_CHECK=1 LOFT_NATIVE_LEAK_CHECK=1 LOFT_POISON=1.
+//   HOLDS: every assertion passes on both backends, nothing leaks, nothing is freed twice.
+struct P { a: integer }
+fn made(j: integer) -> fn() -> integer { p = P { a: j }; fn() -> integer { p.a } }
+fn either(c: boolean, f: fn() -> integer) -> fn() -> integer { if c { made(9) } else { f } }
+fn same(f: fn() -> integer) -> fn() -> integer { f }
+fn callit(f: fn() -> integer) -> integer { f() }
+fn pick(n: integer, f: fn() -> integer, g: fn() -> integer) -> fn() -> integer {
+  if n == 0 { return f; }
+  if n == 1 { return g; }
+  made(9)
+}
+
+fn test_where_the_call_stands() {
+  f = made(4);
+  assert_eq(either(false, f)() * 10 + either(true, f)(), 49, "called at once");
+  assert_eq(callit(either(false, f)) * 10 + callit(either(true, f)), 49, "called by another");
+  assert_eq(same(either(false, f))() * 10 + same(either(true, f))(), 49, "handed back by another");
+  either(true, f)();
+  s = 0;
+  for i in 0..4 {
+    s = s * 10 + either(i % 2 == 1, f)();
+  }
+  assert_eq(s * 10 + f(), 49494, "in a loop, and the one lent is untouched");
+}
+
+fn test_how_it_reaches_the_call() {
+  f = made(4);
+  g = made(5);
+  assert_eq(either(false, same(f))() * 10 + either(true, same(f))(), 49, "handed back on the way");
+  assert_eq(either(false, if g() > 4 { g } else { f })() * 10 + either(true, if g() > 5 { g } else { f })(), 59, "in an arm");
+  assert_eq(pick(0, f, g)() * 100 + pick(1, f, g)() * 10 + pick(2, f, g)(), 459, "two of them");
+  assert_eq(pick(0, f, f)() * 100 + pick(1, f, f)() * 10 + pick(2, f, f)(), 449, "one twice");
+  s = 0;
+  for i in 0..3 {
+    f = made(i);
+    s = s * 100 + either(false, f)() * 10 + either(true, f)();
+  }
+  assert_eq(s * 10 + g(), 919295, "rebound in a loop");
+}
+
+enum Hue { Red, Blue }
+struct In { n: integer, s: text }
+struct Out { i: In, l: vector<In>, z: integer }
+struct Tree { n: integer, kids: vector<Tree> }
+fn read(self: P) -> integer { self.a }
+fn nested(k: integer) -> fn() -> integer {
+  o = Out { i: In { n: k, s: "abc" }, l: [In { n: 1, s: "x" }, In { n: 2, s: "yy" }], z: 9 };
+  fn() -> integer {
+    t = o.i.n + len(o.i.s) + o.z;
+    for e in o.l { t += e.n + len(e.s); }
+    t
+  }
+}
+fn tree(k: integer) -> fn() -> integer {
+  t = Tree { n: k, kids: [Tree { n: 1, kids: [Tree { n: 2, kids: [] }] }] };
+  fn() -> integer { t.n + t.kids[0]!.n + t.kids[0]!.kids[0]!.n }
+}
+fn texts(s: text) -> fn() -> integer { t = "{s}!!"; v = [s, "abc"]; fn() -> integer { len(t) * 10 + len(v[1]!) } }
+fn scalars(n: integer) -> fn() -> integer {
+  b = n > 1;
+  d = 2.5;
+  h = Blue;
+  i: u8 = 7;
+  o: integer? = null;
+  w = n as i32;
+  fn() -> integer { if b && h == Blue && d > 2.0 { 100 + n + i + (o ?? 1) + w } else { 0 } }
+}
+fn summed(k: integer) -> fn() -> integer { v = [1, 2, k]; fn() -> integer { t = 0; for e in v { t += e; } t } }
+fn method(k: integer) -> fn() -> integer { p = P { a: k }; fn() -> integer { p.read() } }
+
+fn test_what_it_captured() {
+  f = nested(8);
+  assert_eq(either(false, f)() * 10 + either(true, f)(), 269, "a struct in a struct, a vector of them");
+  t = tree(4);
+  assert_eq(either(false, t)() * 10 + either(true, t)(), 79, "a recursive struct");
+  x = texts("ab");
+  assert_eq(either(false, x)() * 10 + either(true, x)(), 439, "texts");
+  s = scalars(5);
+  assert_eq(either(false, s)() * 10 + either(true, s)(), 1189, "plain values");
+  v = summed(3);
+  assert_eq(either(false, v)() * 10 + either(true, v)(), 69, "a vector walked");
+  m = method(4);
+  assert_eq(either(false, m)() * 10 + either(true, m)(), 49, "read by a method");
+  assert_eq(f() + t() + x() + s() + v() + m(), 26 + 7 + 43 + 118 + 6 + 4, "the ones lent are untouched");
+}
