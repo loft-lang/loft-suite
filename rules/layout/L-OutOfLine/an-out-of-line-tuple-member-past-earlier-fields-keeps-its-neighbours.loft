@@ -1,0 +1,71 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// The rule this cell guards: `@FR-L-OutOfLine`, with `@FR-B-OutOfLine` (`@C182`).
+//
+// AN OUT-OF-LINE TUPLE MEMBER OF A STRUCT FIELD PAST EARLIER FIELDS WRITES AT THE TUPLE'S OFFSET
+// PLUS THE MEMBER'S, leaving every neighbouring field untouched.
+//
+// When the tuple field sits first in the struct (`offset 0`), the member's own offset in
+// `__tuple<…>` equals its offset in the host record, so a writer that forgets the tuple field's
+// base offset still lands in the right slot.  Placed after earlier fields, a literal build, a
+// whole-tuple assignment (`h.p = mk()`, `h.p = (…)`), a single-member write (`h.p.1 = …`,
+// `h.p.1 = null`), and a nested tuple field's write each address `base + member_offset` and
+// leave the fields before and after `p` intact.
+//
+// Axes this file MOVES:  how `p` is written (struct literal, member write of a tree, whole write
+//                        from a call, whole write from a literal, member cleared to `null`,
+//                        nested tuple field at a non-zero offset); which member is out of line
+//                        (second after an integer, first before an integer, both).
+// Axes it HOLDS FIXED:   `Tree` is on a size cycle so `Tree?` is a 4-byte out-of-line link word.
+//
+// @falsified-at: 1bcc4b064e — loft-in-loft port `tuple_field_set` wrote out-of-line tuple members without the tuple field's base offset (`h.b` read 0 instead of 22, exit 1 -> 0)
+//   CHANNEL: the asserts.  ARMED: no instrument.
+//   WITNESS: `h.b == 22` after building `H` and after `h.p = mk()` (read `0` when written at offset 8 instead of 24).
+//   HOLDS: both trees compile the file with no diagnostic and neither leaks; the neighbour and member values move.
+
+struct Tree { key: integer, left: Tree?, right: Tree? }
+struct H { a: integer, b: integer, p: (integer, Tree?), z: integer }
+struct Both { a: integer, b: integer, p: (Tree?, integer, Tree?), z: integer }
+struct Nested { a: integer, b: integer, p: ((integer, Tree?), Tree?), z: integer }
+
+fn mk() -> (integer, Tree?) { (5, Tree { key: 8 }) }
+fn mk_tree(k: integer) -> Tree? { Tree { key: k, left: Tree { key: k + 1 } } }
+
+#test
+fn test_tuple_field_past_earlier_fields() {
+  h = H { a: 11, b: 22, p: (3, null), z: 44 };
+  assert_eq("{h.a} {h.b} {h.p.0} {h.z}", "11 22 3 44", "neighbours after literal build");
+  assert(h.p.1 == null, "initial null member");
+
+  h.p.1 = Tree { key: 9, left: Tree { key: 7 } };
+  assert_eq("{h.a} {h.b} {h.z}", "11 22 44", "neighbours after member write");
+  assert_eq(h.p.0, 3, "first member kept");
+  assert_eq("{h.p.1!.key} {h.p.1!.left!.key}", "9 7", "member written");
+
+  h.p = mk();
+  assert_eq("{h.a} {h.b} {h.z}", "11 22 44", "neighbours after whole write from call");
+  assert_eq("{h.p.0} {h.p.1!.key}", "5 8", "whole written from call");
+
+  h.p = (13, mk_tree(20));
+  assert_eq("{h.a} {h.b} {h.z}", "11 22 44", "neighbours after whole write from literal");
+  assert_eq("{h.p.0} {h.p.1!.key} {h.p.1!.left!.key}", "13 20 21", "whole written from literal");
+
+  h.p.1 = null;
+  assert(h.p.1 == null, "emptied");
+  assert_eq("{h.a} {h.b} {h.p.0} {h.z}", "11 22 13 44", "neighbours after null write");
+}
+
+#test
+fn test_two_out_of_line_members_and_nested_tuple_field() {
+  m = Both { a: 101, b: 202, p: (Tree { key: 1 }, 7, Tree { key: 2 }), z: 303 };
+  assert_eq("{m.a} {m.b} {m.p.0!.key} {m.p.1} {m.p.2!.key} {m.z}", "101 202 1 7 2 303", "two link words built");
+  m.p = (null, 8, Tree { key: 9 });
+  assert(m.p.0 == null, "first cleared");
+  assert_eq("{m.a} {m.b} {m.p.1} {m.p.2!.key} {m.z}", "101 202 8 9 303", "two link words reassigned");
+
+  n = Nested { a: 31, b: 41, p: ((6, Tree { key: 51 }), Tree { key: 61 }), z: 71 };
+  assert_eq("{n.a} {n.b} {n.p.0.0} {n.p.0.1!.key} {n.p.1!.key} {n.z}", "31 41 6 51 61 71", "nested built");
+  n.p = ((9, null), Tree { key: 81 });
+  assert(n.p.0.1 == null, "nested inner cleared");
+  assert_eq("{n.a} {n.b} {n.p.0.0} {n.p.1!.key} {n.z}", "31 41 9 81 71", "nested reassigned");
+}

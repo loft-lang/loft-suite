@@ -1,0 +1,125 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `(H-Drop)`, `(O-Buffer)`: a hook runs once per structure, at its death, and a return buffer the
+// caller cleared for the next answer holds no structure (loft#2976).  A loop hands its call the
+// same buffer on every pass, so at an exit that answers another store the callee was sweeping a
+// store with nothing in it, and ran the hook on that: a spurious `0` in every trace below.
+//
+// Two ways to such an exit:
+// - `f*`: a call whose buffer is the function's own, answering a store of its own (`moved`, on an
+//   even id).  What the call built and did not answer, the call released.
+// - `g*`: a local renamed onto the buffer, and an exit reached before it is built — ahead of it
+//   (g1), as its value (g2), in a sibling block (g3), or after a build on some paths (g4).
+//
+// `f2` is two frames deep, where the second frame's hook on the same store stopped the run with
+// "a value was released twice".  In g4 the build on some paths also lost the hook of the record it
+// displaced (`12`).  Controls that were right and stay right: `h1` binds the call to
+// a local first, `h2` builds the local before the early exit, which releases it.
+//
+// The trace file is this guard's own.  Every value is hand-computed.
+//
+// CHANNEL: the assertions, and the suite's leak check, on both backends.
+// @catches: LOFT_NO_UNBUILT_BUFFER_HOOK — the swept call buffer runs its hook: at f2, two frames
+//   deep, the run stops with "a value was released twice".
+// @catches: LOFT_NO_UNBUILT_LOCAL_NULL — the unbuilt local runs its hook, `0` in g1's trace.
+// HOLDS: record, struct-enum, a wrapper of a hooked member, a method; each called in a loop.
+// @falsified-at: 54be50fcee — interpret exit 1 -> 0, native exit 1 -> 0
+//   CHANNEL: the exit; the control's own drop check stops the program.
+//   WITNESS: "a value was released twice" from the hook called in `f2`.
+//   HOLDS: both trees compile the file; the control stops at its first case, so no later value
+//   is compared.
+
+fn trace_path() -> text { return "loft_2976_trace.tmp"; }
+
+fn note(s: text) {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  if cur != "" { cur += ","; }
+  cur += s;
+  bytes: vector<u8> = [];
+  for c in cur { bytes += [c as u8 ?? 0]; }
+  if !write_bytes(trace_path(), bytes) { println("trace write failed"); }
+}
+
+fn drain() -> text {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  empty: vector<u8> = [];
+  if !write_bytes(trace_path(), empty) { println("trace clear failed"); }
+  return cur;
+}
+
+struct Res { id: integer }
+operator drop(self: Res) { note("{self.id}"); }
+fn fill(id: integer) -> Res { Res { id: id } }
+fn moved(id: integer) -> Res { d = fill(id); if id % 2 == 0 { return Res { id: 100 + id }; } d }
+
+fn f1(id: integer) -> Res { moved(id) }
+fn f2(id: integer) -> Res { y = id; f1(y) }
+fn f3(id: integer) -> Res { if id > 2 { moved(id + 1) } else { fill(id) } }
+
+fn g1(id: integer) -> Res { if id == 2 { return Res { id: 7 }; } d = fill(id); d }
+fn g2(id: integer) -> Res { d = fill(if id == 2 { return Res { id: 7 }; } else { id }); d }
+fn g3(id: integer) -> Res {
+  if id == 2 { e = fill(20); if e.id == 20 { return e; } }
+  d = fill(id);
+  if id == 3 { return Res { id: 9 }; }
+  d
+}
+fn g4(id: integer) -> Res {
+  if id < 3 { d = fill(10 + id); if id == 1 { return d; } }
+  if id == 3 { return Res { id: 7 }; }
+  fill(8)
+}
+
+fn h1(id: integer) -> Res { r = moved(id); r }
+fn h2(id: integer) -> Res { d = fill(id); if id == 2 { return Res { id: 7 }; } d }
+
+enum Shape { Dot { id: integer }, Line { id: integer, len: integer } }
+operator drop(self: Shape) { note("{self.id}"); }
+fn dot(id: integer) -> Shape { Dot { id: id } }
+fn g_enum(id: integer) -> Shape { if id == 2 { return Line { id: 7, len: 2 }; } d = dot(id); d }
+
+struct Wrap { a: Res, n: integer }
+fn wrap(id: integer) -> Wrap { Wrap { a: Res { id: id }, n: id } }
+fn g_wrap(id: integer) -> Wrap { if id == 2 { return Wrap { a: Res { id: 7 }, n: 2 }; } d = wrap(id); d }
+
+struct Maker { base: integer }
+fn fill_at(self: Maker, id: integer) -> Res { Res { id: self.base + id } }
+fn g_method(self: Maker, id: integer) -> Res { if id == 2 { return Res { id: 7 }; } d = self.fill_at(id); d }
+
+fn check(cell: text, want: text) {
+  got = drain();
+  assert(got == want, "{cell}: {got}, want {want}");
+}
+
+fn main() {
+  old = drain();
+  assert(old == "" || old != "", "a trace a stopped run left is emptied");
+  for i in 1..4 { q = f1(i); assert(q.id > 0, "f1"); }
+  check("f1", "1,2,102,3");
+  for i in 1..4 { q = f2(i); assert(q.id > 0, "f2"); }
+  check("f2", "1,2,102,3");
+  for i in 1..4 { q = f3(i); assert(q.id > 0, "f3"); }
+  check("f3", "1,2,4,104");
+  for i in 1..4 { q = g1(i); assert(q.id > 0, "g1"); }
+  check("g1", "1,7,3");
+  for i in 1..4 { q = g2(i); assert(q.id > 0, "g2"); }
+  check("g2", "1,7,3");
+  for i in 1..4 { q = g3(i); assert(q.id > 0, "g3"); }
+  check("g3", "1,20,3,9");
+  for i in 1..4 { q = g4(i); assert(q.id > 0, "g4"); }
+  check("g4", "11,12,8,7");
+  for i in 1..4 { q = h1(i); assert(q.id > 0, "h1"); }
+  check("h1", "1,2,102,3");
+  for i in 1..4 { q = h2(i); assert(q.id > 0, "h2"); }
+  check("h2", "1,2,7,3");
+  for i in 1..4 { q = g_enum(i); assert(q.id > 0, "g_enum"); }
+  check("g_enum", "1,7,3");
+  for i in 1..4 { q = g_wrap(i); assert(q.n > 0, "g_wrap"); }
+  check("g_wrap", "1,7,3");
+  m = Maker { base: 0 };
+  for i in 1..4 { q = m.g_method(i); assert(q.id > 0, "g_method"); }
+  check("g_method", "1,7,3");
+}

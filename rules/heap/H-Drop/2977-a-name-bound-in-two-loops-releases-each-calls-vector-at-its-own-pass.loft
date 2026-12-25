@@ -1,0 +1,229 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `(H-Drop)`, `(B-Scope)`, `(O-Buffer)`: a vector a call delivers releases its elements where its
+// own scope ends, whichever binding of the name it is and however often the loop passes
+// (loft#2977).
+//
+// - `two_*`: one name bound in two scopes.  The second bind is a new local and displaces nothing;
+//   the first one's release names the buffer ITS call filled, not the last bind's.
+// - `again_*`: one loop body that binds the name twice.  The rebind empties the buffer it leaves
+//   and keeps the store, so the next pass's call has one to fill: `len` was 0 from pass two on.
+// - `join_*`: the rebind on some paths only: an `if`, a loop that may run no pass, an exit ahead
+//   of it.  Every backing the name was bound through is asked
+//   at the scope's end, and one of them holds the elements.
+//
+// The trace file is this guard's own: `n<len>` where the vector is read, the id where an element
+// drops.  Every value is hand-computed.
+//
+// CHANNEL: the assertions, and the suite's strict stores and leak check, on both backends.
+// @catches: LOFT_NO_SPLIT_BEFORE_REBIND — two_calls: a store is freed twice.
+// @catches: LOFT_NO_CALL_BIND_BACKING — two_calls: the first loop's hooks never run.
+// @catches: LOFT_REBIND_FREES_BUFFERS — again_calls: `n0` on the second pass.
+// HOLDS: record elements, a record holding a vector of them; calls and literals.
+// @falsified-by: tests/falsified/2977-a-name-bound-in-two-loops-releases-each-calls-vector-at-its-own-pass.patch — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 1 assertion failures -> 0
+//   CHANNEL: the asserts, on the trace the hooks leave.  ARMED: no instrument.
+//   WITNESS: `two_calls` traces `n1,n1,n1,3,n1,4`: the first loop's two hooks never run.
+//   HOLDS: both trees compile the file, and every `n` ahead of the first lost hook is equal.
+
+fn trace_path() -> text { return "loft_2977_trace.tmp"; }
+
+fn note(s: text) {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  if cur != "" { cur += ","; }
+  cur += s;
+  bytes: vector<u8> = [];
+  for c in cur { bytes += [c as u8 ?? 0]; }
+  if !write_bytes(trace_path(), bytes) { println("trace write failed"); }
+}
+
+fn drain() -> text {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  empty: vector<u8> = [];
+  if !write_bytes(trace_path(), empty) { println("trace clear failed"); }
+  return cur;
+}
+
+struct Res { id: integer }
+operator drop(self: Res) { note("{self.id}"); }
+
+struct Box { name: text, items: vector<Res> }
+
+// A stopped run may have left a trace.
+fn begin(what: text) { left = drain(); if left != "" { println("{what}: a trace was left: {left}"); } }
+fn check(what: text, want: text) { t = drain(); assert(t == want, "{what}: {t}"); }
+
+fn fill(id: integer) -> Res { Res { id: id } }
+fn one(id: integer) -> vector<Res> { d = [fill(id)]; d }
+fn two(id: integer) -> vector<Res> { [fill(id), fill(id + 50)] }
+fn boxed(id: integer) -> vector<Box> { d = [Box { name: "b{id}", items: [fill(id)] }]; d }
+
+fn two_calls() {
+  begin("trace");
+  for i in 1..3 { q = one(i); note("n{len(q)}"); }
+  for i in 3..5 { q = one(i); note("n{len(q)}"); }
+  check("two_calls", "n1,1,n1,2,n1,3,n1,4");
+}
+
+fn two_callees_three_loops() {
+  begin("trace");
+  for i in 1..3 { q = one(i); note("n{len(q)}"); }
+  for i in 3..5 { q = two(i); note("n{len(q)}"); }
+  for i in 5..7 { q = one(i); note("n{len(q)}"); }
+  check("two_callees_three_loops", "n1,1,n1,2,n2,3,53,n2,4,54,n1,5,n1,6");
+}
+
+fn two_call_then_literal() {
+  begin("trace");
+  for i in 1..3 { q = one(i); note("n{len(q)}"); }
+  for i in 3..5 { q = [fill(i)]; note("n{len(q)}"); }
+  check("two_call_then_literal", "n1,1,n1,2,n1,3,n1,4");
+}
+
+fn two_literal_then_call() {
+  begin("trace");
+  for i in 1..3 { q = [fill(i)]; note("n{len(q)}"); }
+  for i in 3..5 { q = one(i); note("n{len(q)}"); }
+  check("two_literal_then_call", "n1,1,n1,2,n1,3,n1,4");
+}
+
+fn two_nested() {
+  begin("trace");
+  for i in 1..3 {
+    for j in 1..3 { q = one(i * 10 + j); note("n{len(q)}"); }
+    for k in 3..5 { q = one(i * 10 + k); note("n{len(q)}"); }
+  }
+  check("two_nested", "n1,11,n1,12,n1,13,n1,14,n1,21,n1,22,n1,23,n1,24");
+}
+
+fn two_of_boxes() {
+  begin("trace");
+  for i in 1..3 { q = boxed(i); note(q[0]!.name); }
+  for i in 3..5 { q = boxed(i); note(q[0]!.name); }
+  check("two_of_boxes", "b1,1,b2,2,b3,3,b4,4");
+}
+
+fn two_early_exit(n: integer) -> integer {
+  s = 0;
+  for i in 0..n { q = one(i); s += len(q); }
+  for i in 0..n { q = one(i + 100); if i == 1 { return s; } s += len(q); }
+  s
+}
+
+fn again_calls() {
+  begin("trace");
+  for i in 1..4 { q = one(i); note("n{len(q)}"); q = two(i + 10); note("n{len(q)}"); }
+  check("again_calls", "n1,1,n2,11,61,n1,2,n2,12,62,n1,3,n2,13,63");
+}
+
+fn again_call_then_literal() {
+  begin("trace");
+  for i in 1..4 { q = one(i); note("n{len(q)}"); q = [fill(i + 10)]; note("n{len(q)}"); }
+  check("again_call_then_literal", "n1,1,n1,11,n1,2,n1,12,n1,3,n1,13");
+}
+
+fn again_inner_loop() {
+  begin("trace");
+  for i in 1..3 {
+    q = one(i);
+    note("n{len(q)}");
+    for j in 0..2 { q = one(i * 10 + j); }
+  }
+  check("again_inner_loop", "n1,1,10,11,n1,2,20,21");
+}
+
+fn join_calls() {
+  begin("trace");
+  for i in 1..4 {
+    q = one(i);
+    note("n{len(q)}");
+    if i == 2 { q = one(i + 10); note("n{len(q)}"); }
+  }
+  check("join_calls", "n1,1,n1,2,n1,12,n1,3");
+}
+
+fn join_literals() {
+  begin("trace");
+  for i in 1..4 {
+    q = [fill(i)];
+    note("n{len(q)}");
+    if i == 2 { q = [fill(i + 10)]; note("n{len(q)}"); }
+  }
+  check("join_literals", "n1,1,n1,2,n1,12,n1,3");
+}
+
+fn join_leaves_the_loop() {
+  begin("trace");
+  for i in 1..4 {
+    q = one(i);
+    if i == 2 { q = two(i + 10); continue; }
+    if i == 3 { q = two(i + 10); break; }
+    note("n{len(q)}");
+  }
+  check("join_leaves_the_loop", "n1,1,2,12,62,3,13,63");
+}
+
+fn join_a_loop_of_no_passes() {
+  begin("trace");
+  for i in 0..3 {
+    q = one(i + 5);
+    note("n{len(q)}");
+    for j in 0..i { q = one(i * 10 + j); }
+  }
+  check("join_a_loop_of_no_passes", "n1,5,n1,6,10,n1,7,20,21");
+}
+
+fn join_a_literal_loop_of_no_passes() {
+  begin("trace");
+  for i in 0..3 {
+    q = [fill(i + 5)];
+    note("n{len(q)}");
+    for j in 0..i { q = [fill(i * 10 + j)]; }
+  }
+  check("join_a_literal_loop_of_no_passes", "n1,5,n1,6,10,n1,7,20,21");
+}
+
+fn leave_ahead_of_the_rebind(n: integer) -> integer {
+  if n > 0 {
+    q = one(n);
+    for j in 0..5 {
+      if j + 1 == n { return len(q); }
+      q = two(n * 10 + j);
+    }
+  }
+  0
+}
+
+fn join_leaves_ahead_of_the_rebind() {
+  begin("trace");
+  assert(leave_ahead_of_the_rebind(1) == 1, "the first pass");
+  assert(leave_ahead_of_the_rebind(2) == 2, "the second pass");
+  check("join_leaves_ahead_of_the_rebind", "1,2,20,70");
+}
+
+fn two_early_exits() {
+  begin("trace");
+  assert(two_early_exit(2) == 3, "two_early_exits: the count");
+  check("two_early_exits", "0,1,100,101");
+}
+
+fn main() {
+  two_calls();
+  two_callees_three_loops();
+  two_call_then_literal();
+  two_literal_then_call();
+  two_nested();
+  two_of_boxes();
+  two_early_exits();
+  again_calls();
+  again_call_then_literal();
+  again_inner_loop();
+  join_calls();
+  join_literals();
+  join_leaves_the_loop();
+  join_a_loop_of_no_passes();
+  join_a_literal_loop_of_no_passes();
+  join_leaves_ahead_of_the_rebind();
+}

@@ -1,0 +1,147 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `(H-Drop)`, `(H-DropOnce)`, `(O-Owner)`: a vector or record answered through a FUNCTION VALUE runs
+// each hook once, where the value's owner ends, as the same call by name does (loft#2984).  Such a
+// call is handed no buffer, so nobody ran the hooks of what it answered; and a lambda that
+// answers a literal copied it into the caller's buffer and ran its hooks before it returned.
+//
+// - the callee: a named function, a lambda with a literal tail, a `return`, a capture;
+// - the caller: a bind, a rebind, a bind mixed with calls by name and a literal, a branch, a read, a
+//   walk, an element, a dropped statement, a field, an append, a return, a function in a field;
+// - a record's member read out of the answer.
+//
+// @catches: LOFT_NO_BINDS_IN_ARMS — bound: the hooks never run.
+// @falsified-at: 54be50fcee — interpret exit 1 -> 0, interpret 13 assertion failures -> 0, native exit 1 -> 0, native 13 assertion failures -> 0
+//   CHANNEL: the asserts, on the trace the hooks leave.  ARMED: no instrument.
+//   WITNESS: `bound: n1,n1`: no hook runs; `lambda_literal: d1,n1,d2,n1`: the hook runs in the callee.
+//   HOLDS: both trees compile the file, and every `n`, `x` and `i` in a trace, the value read, is equal.
+
+struct Res { id: integer }
+
+fn trace_path() -> text { return "loft_2984_trace.tmp"; }
+
+fn note(s: text) {
+  f = file(trace_path());
+  had = if f.exists() { f.content() } else { "" };
+  f.write(if had == "" { s } else { had + "," + s });
+}
+
+operator drop(self: Res) { note("d{self.id}"); }
+
+fn traced(what: text, want: text) {
+  got = file(trace_path()).content();
+  delete(trace_path());
+  assert(got == want, "{what}: {got}");
+}
+
+struct H { v: vector<Res> }
+struct F { go: fn(integer) -> vector<Res> }
+struct O { r: Res, n: integer }
+fn f(id: integer) -> vector<Res> { d = [Res { id: id }]; d }
+fn one(id: integer) -> Res { Res { id: id } }
+fn held(id: integer) -> O { O { r: Res { id: id }, n: 1 } }
+fn through(a: fn(integer) -> vector<Res>, i: integer) -> vector<Res> { a(i) }
+
+fn test_bound() {
+  delete(trace_path());
+  for i in 1..3 { a = f; q = a(i); note("n{len(q)}"); }
+  traced("bound", "n1,d1,n1,d2");
+}
+
+fn test_lambda_literal() {
+  a = fn(i: integer) -> vector<Res> { [Res { id: i }] };
+  for i in 1..3 { q = a(i); note("n{len(q)}"); }
+  traced("lambda_literal", "n1,d1,n1,d2");
+}
+
+fn test_lambda_return() {
+  a = fn(i: integer) -> vector<Res> { if i == 1 { return [Res { id: i }]; } [Res { id: i + 10 }] };
+  for i in 1..3 { q = a(i); note("n{len(q)}"); }
+  traced("lambda_return", "n1,d1,n1,d12");
+}
+
+fn test_capturing() {
+  k = 5;
+  a = fn(i: integer) -> vector<Res> { [Res { id: i + k }] };
+  for i in 1..3 { q = a(i); note("n{len(q)}"); }
+  traced("capturing", "n1,d6,n1,d7");
+}
+
+fn test_rebound() {
+  a = f;
+  for once_only in 1..2 { q = a(1); q = a(len(q) + 1); note("n{len(q)}{once_only}"); }
+  traced("rebound", "d1,n11,d2");
+}
+
+fn test_mixed() {
+  a = f;
+  for once_only in 1..2 { q = a(1); q = f(2); q = a(3); q = [Res { id: 4 }]; note("n{len(q)}{once_only}"); }
+  traced("mixed", "d1,d2,d3,n11,d4");
+}
+
+fn test_branch() {
+  a = f;
+  for i in 1..3 { q = if i == 1 { a(i) } else { f(i) }; note("n{len(q)}"); }
+  traced("branch", "n1,d1,n1,d2");
+}
+
+fn test_read() {
+  a = f;
+  for i in 1..3 { note("n{len(a(i))}"); }
+  traced("read", "n1,d1,n1,d2");
+}
+
+fn test_walked() {
+  a = f;
+  for i in 1..3 { for x in a(i) { note("x{x.id}"); } }
+  traced("walked", "x1,d1,x2,d2");
+}
+
+fn test_element() {
+  a = f;
+  for i in 1..3 { x = a(i)[0]; note("x{x!.id}"); }
+  traced("element", "x1,d1,x2,d2");
+}
+
+fn test_dropped() {
+  a = f;
+  a(1);
+  note("z");
+  traced("dropped", "d1,z");
+}
+
+fn test_field() {
+  a = f;
+  for i in 1..3 { h = H { v: a(i) }; note("n{len(h.v)}"); }
+  traced("field", "n1,d1,n1,d2");
+}
+
+fn test_appended() {
+  a = f;
+  for once_only in 1..2 { q: vector<Res> = []; for i in 1..3 { q += a(i); } note("n{len(q)}{once_only}"); }
+  traced("appended", "n21,d1,d2");
+}
+
+fn test_handed_on() {
+  for i in 1..3 { q = through(f, i); note("n{len(q)}"); }
+  traced("handed_on", "n1,d1,n1,d2");
+}
+
+fn test_from_a_field() {
+  h = F { go: f };
+  for i in 1..3 { q = h.go(i); note("n{len(q)}"); }
+  traced("from_a_field", "n1,d1,n1,d2");
+}
+
+fn test_record_read() {
+  b = one;
+  for i in 1..3 { note("i{b(i).id}"); }
+  traced("record_read", "i1,d1,i2,d2");
+}
+
+fn test_record_member() {
+  b = held;
+  for i in 1..3 { note("i{b(i).r.id}"); }
+  traced("record_member", "i1,d1,i2,d2");
+}
