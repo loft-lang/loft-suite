@@ -1,0 +1,49 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-T-Record`, `@FR-O-Derived` — a tuple local owns its heap members, whichever assignment
+// built them.  A second assignment whose literal builds one VARIANT of the member's enum
+// (`t = (mk(true), 1); t = (Int { … }, 1)`) is converted to the local's type, and that type was
+// taken from a READ of the local, whose members name the local as their owner.  The local then
+// borrowed from itself: a later member write released nothing first and disarmed no work-ref,
+// and the store was freed twice (found beside loft#2975).
+//
+// Every value by hand: `Str { a: "abc", k: 7 }` is 7 + 3 * 10 = 37, `Int { n }` is n.
+//
+// Axes this file MOVES:  the later assignment (another variant, inside a loop), what follows it
+//                        (a member write, a read), backends.
+// Axes it HOLDS FIXED:   the member an enum record, the first value a call's.
+//
+// @falsified-at: 4f8ea80fb8 — interpret exit 1 -> 0, native exit 1 -> 0
+//   HOLDS: leak, panic and free refusals are equal on both trees, and read none.
+
+enum Node { Nil, Int { n: integer }, Str { a: text, k: integer } }
+
+fn val(h: Node) -> integer { match h { Int { n } => n, Str { a, k } => k + len(a) * 10, _ => -2 } }
+fn mk(c: boolean) -> Node { if c { Str { a: "abc", k: 7 } } else { Int { n: 9 } } }
+
+fn then_written() -> integer {
+  t = (mk(true), 1);
+  s = val(t.0);
+  t = (Int { n: 4 }, 1);
+  s += val(t.0) * 100;
+  t.0 = Str { a: "abc", k: 7 };
+  s + val(t.0) * 1000
+}
+fn in_loop() -> integer {
+  t = (mk(true), 0);
+  s = 0;
+  for i in 0..3 {
+    t = (Int { n: i }, i);
+    s += val(t.0);
+    t.0 = mk(true);
+    s += val(t.0);
+  }
+  s
+}
+
+#test
+fn test_a_reassigned_tuple_owns_its_members() {
+  assert(then_written() == 37437, "37 + 4 * 100 + 37 * 1000: {then_written()}");
+  assert(in_loop() == 114, "0 + 1 + 2 + 3 * 37: {in_loop()}");
+}

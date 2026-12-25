@@ -1,0 +1,82 @@
+// `@FR-L-CapOwn` — `f = build(k, 2); r = same(f); r`: `same` hands back the closure `f` holds, and the function
+// answers it.  `f` ends here, and `r` is the name its release stands down for.  Written as `same(f)` at the
+// exit, the answer had no name, and the release of `f` freed the closure the caller was given (loft#2974).
+//
+// Axes it MOVES: how `r` leaves (the last value, `return r`, out of an `if`, out of a loop); what the call
+//   hands back (its one closure, one of two, one of its own, through a recursion, none because it wraps
+//   it); how `r` is given it (one statement, a default bound first and then replaced under a condition).
+// Axes it HOLDS FIXED: every closure is a call's answer and captures one vector of two integers, and is
+//   held in a local before it is handed over; the call is all that a statement gives `r`, never an arm
+//   of a branch (`r = if c { same(f) } else { … }`) or an argument of another call (`same(same(f))`).
+// Values are worked out by hand: `build(5, i)(1)` is 6 + i.
+//
+// @falsified-at: 58d0f10985 — interpret exit 1 -> 0, native exit 1 -> 0
+//   CHANNEL: the closure called after it was freed, on both backends.
+//   ARMED: LOFT_LEAK_CHECK=1 LOFT_NATIVE_LEAK_CHECK=1 LOFT_POISON=1.
+//   HOLDS: every assertion passes on both backends, nothing leaks, nothing is freed twice.
+struct Kept { n: integer }
+fn build(k: integer, i: integer) -> fn(integer) -> integer { x = [k, i]; fn(q: integer) -> integer { q + x[0]! + x[1]! } }
+fn same(f: fn(integer) -> integer) -> fn(integer) -> integer { f }
+fn pick(c: boolean, f: fn(integer) -> integer) -> fn(integer) -> integer { if c { f } else { build(1, 1) } }
+fn larger(a: fn(integer) -> integer, b: fn(integer) -> integer) -> fn(integer) -> integer { if a(0) > b(0) { a } else { b } }
+fn wrap(f: fn(integer) -> integer) -> fn(integer) -> integer { fn(q: integer) -> integer { f(q) + 100 } }
+fn down(n: integer, f: fn(integer) -> integer) -> fn(integer) -> integer { if n == 0 { f } else { down(n - 1, f) } }
+
+fn last_value(k: integer) -> fn(integer) -> integer { f = build(k, 2); r = same(f); r }
+fn returned(k: integer) -> fn(integer) -> integer { f = build(k, 2); r = same(f); return r; }
+fn picked(k: integer, c: boolean) -> fn(integer) -> integer { f = build(k, 2); r = pick(c, f); r }
+fn of_two(k: integer) -> fn(integer) -> integer { f = build(k, 2); g = build(0, 0); r = larger(g, f); r }
+fn recursed(k: integer) -> fn(integer) -> integer { f = build(k, 2); r = down(3, f); r }
+fn wrapped(k: integer) -> fn(integer) -> integer { f = build(k, 2); r = wrap(f); r }
+fn over_a_default(k: integer) -> fn(integer) -> integer { f = build(k, 2); g = build(1, 1); r = g; if k > 1 { r = same(f); } r }
+fn early(k: integer) -> fn(integer) -> integer { f = build(k, 2); if k > 1 { r = same(f); return r; } f }
+fn out_of_a_loop(k: integer) -> fn(integer) -> integer {
+  for i in 0..4 { f = build(k, i); if i == 1 { r = same(f); return r; } }
+  build(0, 0)
+}
+// Another store takes the place of one freed too early before the closure is called again.
+fn twice(f: fn(integer) -> integer, z: integer) -> integer {
+  noise = [Kept { n: z }, Kept { n: z }];
+  a = f(1);
+  assert_eq(f(1), a, "a second call answers the same");
+  assert_eq(len(noise), 2, "the other store");
+  a
+}
+
+#test
+fn the_call_hands_back_the_locals_closure() {
+  for z in 0..3 {
+    f = last_value(5);
+    assert_eq(twice(f, z), 8, "the last value");
+    f = returned(5);
+    assert_eq(twice(f, z), 8, "returned");
+    f = picked(5, true);
+    assert_eq(twice(f, z), 8, "picked");
+    f = of_two(5);
+    assert_eq(twice(f, z), 8, "one of two");
+    f = recursed(5);
+    assert_eq(twice(f, z), 8, "through a recursion");
+  }
+}
+
+#test
+fn the_local_leaves_early_or_under_a_condition() {
+  for z in 0..3 {
+    f = over_a_default(5);
+    assert_eq(twice(f, z), 8, "over a default");
+    f = early(5);
+    assert_eq(twice(f, z), 8, "out of an if");
+    f = out_of_a_loop(5);
+    assert_eq(twice(f, z), 7, "out of a loop");
+  }
+}
+
+#test
+fn the_call_answers_another_closure() {
+  for z in 0..3 {
+    f = picked(5, false);
+    assert_eq(twice(f, z), 3, "one of its own");
+    f = wrapped(5);
+    assert_eq(twice(f, z), 108, "one that captures it");
+  }
+}

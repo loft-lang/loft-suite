@@ -1,0 +1,68 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// The rule this cell guards: `@FR-G-Mono` (`@FR-G-Next`, `@FR-I-Peek`).
+//
+// A GENERATOR STEP INSIDE A GENERIC FUNCTION TAKES THE ITEM'S BOUND TYPE.  `peek(g)` and
+// `g#next` are compiled once, over `T`; each instance reads an item of the size and kind the
+// call bound.  The interpreter used the operands of the unbound `T` for a `peek`, and for a
+// step of a generator reached through a field (loft#2967).
+//
+// Axes it MOVES: the item (an integer, a text, a record, a vector); the step (`peek`, `#next`,
+// `for`); where the generator lies (a parameter, a field).
+// Axes it HOLDS FIXED: one type variable; generators that end by themselves.
+// Values hand-computed: `below` gives the items before the first refused one and leaves that one.
+// @falsified-at: 4f8ea80fb8 — interpret exit 124 -> 0; native INERT (the operands are the interpreter's own)
+// CHANNEL: the run's end and the asserts.
+// WITNESS: the interpreter reads outside its tables or stores, or never ends; the C backend is right on the control.
+// HOLDS: every item type is stepped and looked at as itself on both backends.
+
+struct P { a: integer }
+struct Src<T> { cur: iterator<T> }
+
+fn up(a: integer, b: integer) -> iterator<integer> { for i in a..b { yield i; } }
+fn words() -> iterator<text> { yield "a"; yield "bb"; yield "ccc"; }
+fn recs() -> iterator<P> { yield P { a: 1 }; yield P { a: 2 }; yield P { a: 3 }; }
+fn lists() -> iterator<vector<integer>> { yield [1]; yield [2, 3]; yield [4, 5, 6]; }
+
+fn below<T>(g: iterator<T>, keep: fn(T) -> boolean) -> iterator<T> {
+  #ends "g ends or keep refuses"
+  while true { x = peek(g) ?? break; if !keep(x) { break; } _ = g#next; yield x; }
+}
+fn drain<T>(s: Src<T>) -> iterator<T> {
+  #ends "s.cur ends"
+  while true { x = s.cur#next ?? break; yield x; }
+}
+
+#test
+fn test_peek_reads_the_bound_item() {
+  g = up(1, 9);
+  s = "";
+  #ends "below ends"
+  for x in below(g, |n| { n < 3 }) { s += "{x}"; }
+  assert_eq(s, "12", "integers");
+  assert_eq(g#next ?? -1, 3, "the refused item stays");
+  w = words();
+  t = "";
+  #ends "below ends"
+  for x in below(w, |v| { len(v) < 3 }) { t += "{x},"; }
+  assert_eq(t, "a,bb,", "texts");
+  r = recs();
+  n = 0;
+  #ends "below ends"
+  for x in below(r, |p| { p.a < 3 }) { n = n * 10 + x.a; }
+  assert_eq(n, 12, "records");
+}
+
+#test
+fn test_a_step_through_a_field_reads_the_bound_item() {
+  s = "";
+  #ends "drain ends"
+  for x in drain(Src { cur: up(1, 4) }) { s += "{x}"; }
+  #ends "drain ends"
+  for x in drain(Src { cur: words() }) { s += " {x}"; }
+  #ends "drain ends"
+  for x in drain(Src { cur: recs() }) { s += " {x.a}"; }
+  #ends "drain ends"
+  for x in drain(Src { cur: lists() }) { s += " {len(x)}"; }
+  assert_eq(s, "123 a bb ccc 1 2 3 1 2 3", "every item");
+}

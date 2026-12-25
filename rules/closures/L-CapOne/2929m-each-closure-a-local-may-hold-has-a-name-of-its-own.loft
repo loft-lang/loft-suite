@@ -1,0 +1,90 @@
+// loft#2929, `@FR-L-CapOne` — a lambda over a fn local captures every closure the local may hold, each
+// under a name of its own, so the closure that leaves takes the one it reads and the frame releases the
+// rest.  A call's answer in an arm, a local that ends with its arm, and the closure a local held before
+// an assignment under a condition have no such name in the text: the parser gives them one.
+//
+// Axes it MOVES: how each closure is spelled (a local, a call, a local of the arm, a lambda, a plain
+//   function); how the choice is made (a branch, an assignment under an `if`, both, three arms); which
+//   of the two lambdas leaves.
+// Axes it HOLDS FIXED: closures of no argument over one struct; the choice stands outside a loop; every
+//   lambda is built after the last assignment (one built before it: D-clo-54).
+// Values are worked out by hand.
+//
+// @catches: LOFT_NO_CHOSEN_CLOSURE_CAPTURE — two closures share one the text gives no name, and it is released twice or by nobody.
+// @falsified-at: 4f8ea80fb8 — interpret exit 1 -> 0, native exit 1 -> 0
+//   CHANNEL: the run stops on a store freed twice, on both backends.
+//   ARMED: LOFT_LEAK_CHECK=1 LOFT_NATIVE_LEAK_CHECK=1 LOFT_POISON=1.
+//   HOLDS: every assertion passes on both backends, nothing leaks, nothing is freed twice.
+struct P { a: integer }
+fn made(j: integer) -> fn() -> integer { p = P { a: j }; fn() -> integer { p.a } }
+fn plain() -> integer { 8 }
+
+fn a_call(c: boolean, d: boolean, j: integer) -> fn() -> integer {
+  fw = made(j);
+  a = if c { fw } else { made(j + 10) };
+  g = fn() -> integer { a() * 2 };
+  h = fn() -> integer { fw() * 3 };
+  if d { g } else { h }
+}
+fn every_arm_a_call(c: integer, d: boolean, j: integer) -> fn() -> integer {
+  a = if c == 0 { made(j) } else if c == 1 { made(j + 10) } else { made(j + 20) };
+  g = fn() -> integer { a() * 2 };
+  h = fn() -> integer { a() * 3 };
+  if d { g } else { h }
+}
+fn an_arms_own_local(c: integer, d: boolean, j: integer) -> fn() -> integer {
+  fw = made(j);
+  a = if c == 0 { fw } else if c == 1 { oth = made(j + 10); oth } else { oth = made(j + 20); oth };
+  g = fn() -> integer { a() * 2 };
+  h = fn() -> integer { fw() * 3 };
+  if d { g } else { h }
+}
+fn assigned_again(d: boolean, e: boolean, j: integer) -> fn() -> integer {
+  fw = made(j);
+  oth = made(j + 10);
+  if e { fw = oth; }
+  g = fn() -> integer { oth() * 2 };
+  h = fn() -> integer { fw() * 3 };
+  if d { g } else { h }
+}
+fn assigned_then_chosen(c: boolean, d: boolean, e: boolean, j: integer) -> fn() -> integer {
+  fw = made(j);
+  oth = made(j + 10);
+  if e { fw = oth; }
+  a = if c { fw } else { oth };
+  g = fn() -> integer { a() * 2 };
+  h = fn() -> integer { fw() * 3 };
+  if d { g } else { h }
+}
+fn lambdas(d: boolean, e: boolean) -> fn() -> integer {
+  p = P { a: 1 };
+  q = P { a: 2 };
+  fw = fn() -> integer { p.a };
+  oth = fn() -> integer { q.a };
+  if e { fw = oth; }
+  g = fn() -> integer { oth() * 10 };
+  h = fn() -> integer { fw() * 3 };
+  if d { g } else { h }
+}
+fn a_plain_one_first(d: boolean, e: boolean) -> fn() -> integer {
+  fw = plain;
+  if e { fw = made(1); }
+  oth = made(2);
+  if d { fw = oth; }
+  g = fn() -> integer { fw() * 10 };
+  g
+}
+
+#test
+fn an_arm_has_a_name() {
+  assert_eq("{a_call(true, true, 3)()} {a_call(true, false, 3)()} {a_call(false, true, 3)()} {a_call(false, false, 3)()}", "6 9 26 9", "a call");
+  assert_eq("{every_arm_a_call(0, true, 3)()} {every_arm_a_call(1, false, 3)()} {every_arm_a_call(2, true, 3)()}", "6 39 46", "every arm a call");
+  assert_eq("{an_arms_own_local(0, true, 3)()} {an_arms_own_local(1, true, 3)()} {an_arms_own_local(2, true, 3)()} {an_arms_own_local(1, false, 3)()}", "6 26 46 9", "its own local");
+}
+#test
+fn the_first_closure_has_a_name() {
+  assert_eq("{assigned_again(true, true, 3)()} {assigned_again(false, true, 3)()} {assigned_again(true, false, 3)()} {assigned_again(false, false, 3)()}", "26 39 26 9", "assigned again");
+  assert_eq("{assigned_then_chosen(true, true, true, 3)()} {assigned_then_chosen(true, false, true, 3)()} {assigned_then_chosen(true, true, false, 3)()} {assigned_then_chosen(true, false, false, 3)()} {assigned_then_chosen(false, true, false, 3)()}", "26 39 6 9 26", "then chosen");
+  assert_eq("{lambdas(true, true)()} {lambdas(true, false)()} {lambdas(false, true)()} {lambdas(false, false)()}", "20 20 6 3", "lambdas");
+  assert_eq("{a_plain_one_first(true, true)()} {a_plain_one_first(false, true)()} {a_plain_one_first(true, false)()} {a_plain_one_first(false, false)()}", "20 10 20 80", "a plain one first");
+}

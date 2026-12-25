@@ -1,0 +1,98 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `(H-Drop)`, `(B-Scope)`: a local of an inner block that the block may also `return` ends with its
+// block on every path that does not return it, and its hook runs there (loft#2979).
+//
+// Its hook ran at the function's end instead: the local was declared around the `if`, or stood in
+// the function's return buffer, which lives as long as the function does.
+//
+// The trace file is this guard's own: `b`, `c`, `x`, `y`, `w`, `m` where the function passes,
+// `r<id>` where the caller reads the answer, the id where a value drops.  Every value is
+// hand-computed for the calls 1, 2 and 3.
+//
+// CHANNEL: the assertions, and the suite's strict stores and leak check, on both backends.
+// @catches: LOFT_NO_RETURNED_ARM_LOCAL — behind_a_local: `22` drops after `y`.
+// @catches: LOFT_NO_BLOCK_LOCAL_UNRENAME — record: `1` drops after `m`.
+// HOLDS: a record, one holding a record, one whose hook is declared below; `if`, `match`, `while`, a block.
+// @falsified-at: 54be50fcee — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 1 assertion failures -> 0
+//   CHANNEL: the assert, on the trace the hooks leave.  ARMED: no instrument.
+//   WITNESS: `record: b,m,r7,7,b,r2,2,b,m,r7,7`: the hook of a pass that returns nothing is missing.
+//   HOLDS: both trees compile the file and neither leaks; the control stops at its first case.
+
+fn trace_path() -> text { return "loft_2979_trace.tmp"; }
+
+fn note(s: text) {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  if cur != "" { cur += ","; }
+  cur += s;
+  bytes: vector<u8> = [];
+  for c in cur { bytes += [c as u8 ?? 0]; }
+  if !write_bytes(trace_path(), bytes) { println("trace write failed"); }
+}
+
+fn drain() -> text {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  empty: vector<u8> = [];
+  if !write_bytes(trace_path(), empty) { println("trace clear failed"); }
+  return cur;
+}
+
+struct Res { id: integer }
+operator drop(self: Res) { note("{self.id}"); }
+
+struct W { r: Res }
+struct Late { id: integer }
+
+// A stopped run may have left a trace.
+fn begin(what: text) { left = drain(); if left != "" { println("{what}: a trace was left: {left}"); } }
+fn check(what: text, want: text) { t = drain(); assert(t == want, "{what}: {t}"); }
+
+fn fill(id: integer) -> Res { Res { id: id } }
+fn one(id: integer) -> vector<Res> { d = [fill(id)]; d }
+
+fn record(id: integer) -> Res { if id < 9 { d = fill(id); note("b"); if id == 2 { return d; } } note("m"); fill(7) }
+fn literal(id: integer) -> Res { if id < 9 { d = Res { id: id }; note("b"); if id == 2 { return d; } } note("m"); Res { id: 7 } }
+fn local_tail(id: integer) -> Res { if id < 9 { d = fill(id); note("b"); if id == 2 { return d; } } note("m"); x = fill(7); x }
+fn behind_a_local(id: integer) -> Res {
+  z = fill(90); if id == 9 { return z; }
+  if id < 3 { e = fill(20 + id); if e.id == 21 { return e; } note("x"); }
+  note("y"); fill(id)
+}
+fn each_arm(id: integer) -> Res {
+  match id { 2 => { d = fill(id); note("b"); if id == 2 { return d; } }, _ => { d = fill(id + 50); note("c"); if id == 9 { return d; } } }
+  note("m"); fill(7)
+}
+fn plain_block(id: integer) -> Res { { d = fill(id); note("b"); if id == 2 { return d; } } note("m"); fill(7) }
+fn inner_return(id: integer) -> Res { if id < 9 { d = fill(id); if id < 8 { note("b"); if id == 2 { return d; } } } note("m"); fill(7) }
+fn another_answer(id: integer) -> Res { if id < 9 { d = fill(id); note("b"); if id == 2 { return d; } if id == 3 { return fill(30); } } note("m"); fill(7) }
+fn rebound(id: integer) -> Res { if id < 9 { d = fill(id); d = fill(id + 10); note("b"); if id == 2 { return d; } } note("m"); fill(7) }
+fn in_a_while(id: integer) -> Res { n = 0; while n < 2 { n += 1; if n == 1 { d = fill(id * 10 + n); if id == 2 { return d; } } note("w"); } note("m"); fill(7) }
+// The author keeps `d` past the block: it dies with the function.
+fn held_outside(id: integer) -> Res { d: Res? = null; if id < 9 { d = fill(id); note("b"); if id == 2 { return d!; } } note("m"); fill(7) }
+fn always_returned(id: integer) -> Res { if id == 2 { d = fill(id); note("b"); return d; } note("m"); fill(7) }
+
+fn holder(id: integer) -> W { if id < 9 { d = W { r: fill(id) }; note("b"); if id == 2 { return d; } } note("m"); W { r: fill(7) } }
+fn hook_below(id: integer) -> Late { if id < 9 { d = Late { id: id }; note("b"); if id == 2 { return d; } } note("m"); Late { id: 7 } }
+operator drop(self: Late) { note("{self.id}"); }
+fn maybe(id: integer) -> Res? { if id < 9 { d = fill(id); note("b"); if id == 2 { return d; } } note("m"); null }
+
+fn main() {
+  begin("record"); for i in 1..4 { q = record(i); note("r{q.id}"); } check("record", "b,1,m,r7,7,b,r2,2,b,3,m,r7,7");
+  begin("literal"); for i in 1..4 { q = literal(i); note("r{q.id}"); } check("literal", "b,1,m,r7,7,b,r2,2,b,3,m,r7,7");
+  begin("local_tail"); for i in 1..4 { q = local_tail(i); note("r{q.id}"); } check("local_tail", "b,1,m,r7,7,b,r2,2,b,3,m,r7,7");
+  begin("behind_a_local"); for i in 1..4 { q = behind_a_local(i); note("r{q.id}"); } check("behind_a_local", "90,r21,21,x,22,y,90,r2,2,y,90,r3,3");
+  begin("each_arm"); for i in 1..4 { q = each_arm(i); note("r{q.id}"); } check("each_arm", "c,51,m,r7,7,b,r2,2,c,53,m,r7,7");
+  begin("plain_block"); for i in 1..4 { q = plain_block(i); note("r{q.id}"); } check("plain_block", "b,1,m,r7,7,b,r2,2,b,3,m,r7,7");
+  begin("inner_return"); for i in 1..4 { q = inner_return(i); note("r{q.id}"); } check("inner_return", "b,1,m,r7,7,b,r2,2,b,3,m,r7,7");
+  begin("another_answer"); for i in 1..4 { q = another_answer(i); note("r{q.id}"); } check("another_answer", "b,1,m,r7,7,b,r2,2,b,3,r30,30");
+  begin("rebound"); for i in 1..4 { q = rebound(i); note("r{q.id}"); } check("rebound", "1,b,11,m,r7,7,2,b,r12,12,3,b,13,m,r7,7");
+  begin("in_a_while"); for i in 1..4 { q = in_a_while(i); note("r{q.id}"); } check("in_a_while", "11,w,w,m,r7,7,r21,21,31,w,w,m,r7,7");
+  begin("held_outside"); for i in 1..4 { q = held_outside(i); note("r{q.id}"); } check("held_outside", "b,m,1,r7,7,b,r2,2,b,m,3,r7,7");
+  begin("always_returned"); for i in 1..4 { q = always_returned(i); note("r{q.id}"); } check("always_returned", "m,r7,7,b,r2,2,m,r7,7");
+  begin("holder"); for i in 1..4 { q = holder(i); note("r{q.r.id}"); } check("holder", "b,1,m,r7,7,b,r2,2,b,3,m,r7,7");
+  begin("hook_below"); for i in 1..4 { q = hook_below(i); note("r{q.id}"); } check("hook_below", "b,1,m,r7,7,b,r2,2,b,3,m,r7,7");
+  begin("maybe"); for i in 1..4 { q = maybe(i); if q == null { note("null"); } else { note("r{q.id}"); } } check("maybe", "b,1,m,null,b,r2,2,b,3,m,null");
+}

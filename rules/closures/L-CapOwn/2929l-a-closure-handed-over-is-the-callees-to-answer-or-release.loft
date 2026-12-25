@@ -1,0 +1,82 @@
+// loft#2929, `@FR-L-CapOwn` — `same(made(6))` hands `same` a closure nothing else names: `same` owns
+// it, and answers it, releases it, or gives it to the closure it builds.  The answer is the caller's.
+//
+// Axes it MOVES: what the callee does with the closure (answers it whole, in one arm of its tail, at an
+//   early return, after a call of itself; only calls it; captures it once, twice, in a loop, under a
+//   second name); how many closures it is handed; how the answer is used (called, bound, passed on).
+// Axes it HOLDS FIXED: closures of no argument over one struct; every argument is handed over or named
+//   by the caller for the whole call.
+// Values are worked out by hand.
+//
+// @catches: LOFT_NO_HAND_BACK_NAME+LOFT_NO_MOVED_VARIANT — the answer and the argument are two names for one closure.
+// @falsified-at: 4f8ea80fb8 — interpret exit 1 -> 0, native exit 1 -> 0
+//   CHANNEL: the run stops on a store freed twice, on both backends.
+//   ARMED: LOFT_LEAK_CHECK=1 LOFT_NATIVE_LEAK_CHECK=1 LOFT_POISON=1.
+//   HOLDS: every assertion passes on both backends, nothing leaks, nothing is freed twice.
+struct P { a: integer }
+fn made(j: integer) -> fn() -> integer { p = P { a: j }; fn() -> integer { p.a } }
+fn fwd(j: integer) -> fn() -> integer { made(j) }
+fn same(f: fn() -> integer) -> fn() -> integer { f }
+fn either(c: boolean, f: fn() -> integer) -> fn() -> integer { if c { made(9) } else { f } }
+fn drops(f: fn() -> integer) -> fn() -> integer { k = f(); made(k + 1) }
+fn early(c: boolean, f: fn() -> integer) -> fn() -> integer { if c { return f; } made(f() + 1) }
+fn pick(c: boolean, f: fn() -> integer, g: fn() -> integer) -> fn() -> integer { if c { f } else { g } }
+fn again(n: integer, f: fn() -> integer) -> fn() -> integer { if n == 0 { f } else { again(n - 1, made(f() + 1)) } }
+fn wrap(f: fn() -> integer) -> fn() -> integer { fn() -> integer { f() + 1 } }
+fn wrap_renamed(f: fn() -> integer) -> fn() -> integer { g = f; fn() -> integer { g() + 1 } }
+fn wrap_or_answer(c: boolean, f: fn() -> integer) -> fn() -> integer { if c { return f; } fn() -> integer { f() + 1 } }
+fn one_of_two(c: boolean, f: fn() -> integer) -> fn() -> integer {
+  g = fn() -> integer { f() + 1 };
+  h = fn() -> integer { f() + 2 };
+  if c { g } else { h }
+}
+fn called_through(f: fn() -> integer) -> fn() -> integer { g = fn() -> integer { f() + 1 }; made(g()) }
+fn each_pass(n: integer, f: fn() -> integer) -> fn() -> integer {
+  t = 0;
+  for i in 0..n { g = fn() -> integer { f() + i }; t += g(); }
+  made(t)
+}
+fn both(f: fn() -> integer, g: fn() -> integer) -> fn() -> integer { fn() -> integer { f() * 10 + g() } }
+
+// The caller keeps the closure where the callee gives it to more than one of its own.  Each such call
+// stands in a function of its own.
+fn kept_for_a_lambda() -> integer { called_through(made(3))() }
+fn kept_for_a_loop() -> integer { each_pass(3, made(3))() }
+fn kept_for_a_second_name() -> integer { wrap_renamed(made(6))() }
+fn kept_for_two(c: boolean) -> integer { one_of_two(c, made(3))() }
+
+#test
+fn it_is_answered() {
+  assert_eq("{same(made(6))()} {same(fwd(6))()} {same(same(made(5)))()}", "6 6 5", "whole");
+  a = same(made(6));
+  assert_eq(a(), 6, "bound");
+  assert_eq("{either(true, made(4))()} {either(false, made(4))()}", "9 4", "in one arm");
+  assert_eq("{early(true, made(4))()} {early(false, made(4))()}", "4 5", "early");
+  assert_eq("{pick(true, made(1), made(2))()} {pick(false, made(1), fwd(2))()}", "1 2", "one of two");
+  assert_eq("{again(3, made(5))()} {again(0, made(5))()}", "8 5", "after a call of itself");
+}
+#test
+fn it_is_released() {
+  assert_eq(drops(made(4))(), 5, "only called");
+  assert_eq(kept_for_a_lambda(), 4, "through a lambda");
+  assert_eq(kept_for_a_loop(), 12, "in a loop");
+}
+#test
+fn the_closure_built_owns_it() {
+  a = wrap(made(2));
+  assert_eq("{wrap(made(6))()} {a()} {a()}", "7 3 3", "captured");
+  assert_eq("{same(wrap(made(6)))()} {wrap(same(made(5)))()}", "7 6", "passed on");
+  assert_eq(kept_for_a_second_name(), 7, "under a second name");
+  assert_eq("{wrap_or_answer(true, made(6))()} {wrap_or_answer(false, made(6))()}", "6 7", "or answered");
+  assert_eq("{kept_for_two(true)} {kept_for_two(false)}", "4 5", "by two");
+  t = 0;
+  for i in 0..5 { t += wrap(made(i))(); w = wrap(same(made(i))); t += w(); }
+  assert_eq(t, 30, "each pass");
+}
+#test
+fn a_named_one_stays_the_callers() {
+  n = made(7);
+  b = both(n, made(3));
+  assert_eq("{both(made(1), made(2))()} {b()} {both(both(made(1), made(2)), made(3))()} {n()}", "12 73 123 7", "beside one handed over");
+  assert_eq("{same(n)()} {wrap(n)()} {n()}", "7 8 7", "alone");
+}

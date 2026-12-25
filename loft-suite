@@ -41,6 +41,7 @@ import resource
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import xml.sax.saxutils
 
@@ -66,7 +67,9 @@ def rule_name(sel):
 
 def all_cells(root=RULES):
     out = []
-    for d, _, files in os.walk(root):
+    for d, dirs, files in os.walk(root):
+        # `.loft/` holds what a build left behind, a library job's own root among it: no cell.
+        dirs[:] = [x for x in dirs if not x.startswith(".")]
         for f in files:
             if f.endswith(".loft"):
                 out.append(os.path.join(d, f))
@@ -177,6 +180,10 @@ def cell_cwd(cell, src, tree):
     return ROOT
 
 
+CELL_LOCKS = {}
+CELL_LOCKS_GUARD = threading.Lock()
+
+
 def run_cell(loft, cell, mode, timeout, tree=None):
     with open(cell, encoding="utf-8", errors="replace") as fh:
         src = fh.read()
@@ -206,6 +213,11 @@ def run_cell(loft, cell, mode, timeout, tree=None):
     cmd.append(cell)
     r = Result()
     r.cell, r.mode = cell, mode
+    # One run of a cell at a time: a cell that keeps a trace writes one file, by one name, in every
+    # mode, and two modes at once read each other's.
+    with CELL_LOCKS_GUARD:
+        lock = CELL_LOCKS.setdefault(cell, threading.Lock())
+    lock.acquire()
     t0 = time.monotonic()
     try:
         p = subprocess.run(cmd, env=env, cwd=cell_cwd(cell, src, tree), capture_output=True, text=True,
@@ -220,6 +232,8 @@ def run_cell(loft, cell, mode, timeout, tree=None):
     except subprocess.TimeoutExpired as e:
         r.ok = False
         r.output = f"TIMEOUT after {timeout + 10}s\n" + (e.stdout or "") + (e.stderr or "")
+    finally:
+        lock.release()
     r.secs = time.monotonic() - t0
     return r
 

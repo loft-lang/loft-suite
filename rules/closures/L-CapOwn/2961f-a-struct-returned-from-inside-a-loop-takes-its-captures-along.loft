@@ -1,0 +1,68 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// loft#2961, `@FR-L-CapOwn` — A STRUCT RETURNED FROM INSIDE A LOOP TAKES ITS
+// CLOSURE'S CAPTURES ALONG; THE STRUCTS OF THE OTHER PASSES LET GO OF THEM.
+//
+// The struct of a pass that does not return ends with the pass, and the loop reads the captured
+// vector, record or closure again: the function still holds it then and releases it, once.
+//
+// Each answer is worked out by hand and stands beside its assert.
+//
+// @catches: LOFT_NO_PASS_END_CAPTURE_LET_GO — the struct of a pass that goes on frees the capture
+// @falsified-at: 4f8ea80fb8 — interpret exit 1 -> 0, native exit 1 -> 0
+// CHANNEL: the store check (a store freed twice, a store left at exit), then the asserts.
+// WITNESS: main reports a freed store; each assert prints the value it got.
+// HOLDS: every shape compiles and answers its hand-computed value on both backends.
+struct R { n: integer }
+struct O { f: fn(integer) -> integer }
+
+fn mkx(k: integer) -> fn(integer) -> integer { w = [k]; fn(q: integer) -> integer { q + w[0]! } }
+
+fn returned(k: integer, at: integer) -> O {
+  v = [k]; r = R { n: k }; x = mkx(k);
+  for j in 0..3 {
+    o = O { f: fn(q: integer) -> integer { (q + v[0]! + r.n + x(q)) * 10 + 2 } };
+    if j == at { return o; }
+  }
+  z = v[0]! + r.n + x(1);
+  O { f: fn(q: integer) -> integer { q * 100 + z } }
+}
+
+fn skipped_and_broken(k: integer, at: integer) -> O {
+  v = [k];
+  for j in 0..4 {
+    o = O { f: fn(q: integer) -> integer { (q + v[0]!) * 10 + 2 } };
+    if j == 0 { continue; }
+    if j == at { return o; }
+    if j == 2 { break; }
+  }
+  z = 1 + v[0]!;
+  O { f: fn(q: integer) -> integer { q * 100 + z } }
+}
+
+fn from_two_loops(k: integer) -> O {
+  r = R { n: k };
+  for j in 0..3 {
+    o = O { f: fn(q: integer) -> integer { (q + r.n) * 10 + 2 } };
+    for m in 0..2 { if j == 1 && m == 1 { return o; } }
+  }
+  O { f: fn(q: integer) -> integer { q } }
+}
+
+fn main() {
+  for _ in 0..3 {
+    a = returned(5, 1);
+    b = returned(5, 9);
+    c = skipped_and_broken(5, 1);
+    d = skipped_and_broken(5, 9);
+    e = from_two_loops(5);
+    noise = [7, 8, 9];
+    // (1 + 5 + 5 + 6) * 10 + 2, and 100 + 5 + 5 + 6
+    assert_eq(a.f(1) + a.f(1), 344, "returned on the second pass");
+    assert_eq(b.f(1), 116, "never returned");
+    assert_eq(c.f(1), 62, "returned after a continue");
+    assert_eq(d.f(1), 106, "left by a break");
+    assert_eq(e.f(1), 62, "returned from two loops");
+    assert_eq(len(noise), 3, "noise");
+  }
+}

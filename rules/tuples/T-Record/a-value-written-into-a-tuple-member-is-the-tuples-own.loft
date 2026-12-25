@@ -1,0 +1,110 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @catches: LOFT_NO_TUPLE_WRITE_COPY
+//
+// `@FR-T-Record` — a tuple member obeys the rules a record field obeys, so a heap value written
+// into it (`t.0 = x`) is copied in: the member and its source are independent afterwards
+// (`@FR-B-Copy`), and the tuple's release takes its own record only.  A PARAMETER written in
+// kept its alias, as did what a call answers of its argument and a collection field of a
+// parameter: the tuple released the caller's store (a second free), and a write through the
+// member reached the caller (loft#2975).  A literal's member may keep a parameter's alias
+// (`@FR-T-Cons`), which `literal` holds beside them.
+//
+// Every value by hand: `r` is `S { v: 3, w: "abcd" }`, `[1, 2, 3]` or `Str { a: "abc", k: 7 }`,
+// each case runs three times over the same source, and each writes through the member and then
+// reads the source.
+//
+// Axes this file MOVES:  the source (a parameter, a call answering a view, a field of a
+//                        parameter, a branch's arm, a call answering a view on one path), the
+//                        member's kind (a record, a nullable record, a vector, a keyed
+//                        collection, a struct-enum), its depth (direct, nested, a whole inner
+//                        tuple), once or in a loop, returned, backends.
+// Axes it HOLDS FIXED:   the tuple a local; no member owns a droppable.
+//
+// @falsified-at: 4f8ea80fb8 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 2 assertion failures -> 0
+//   HOLDS: leak, panic and free refusals are equal on both trees, and read none.
+
+struct S { v: integer, w: text }
+struct K { k: integer, v: integer }
+struct Fv { xs: vector<integer>, k: integer }
+enum Node { Nil, Str { a: text, k: integer }, Int { n: integer } }
+
+fn same(s: S) -> S { s }
+fn pick(s: S, c: boolean) -> S { f = S { v: 60, w: "p" }; if c { s } else { f } }
+fn node_same(n: Node) -> Node { n }
+fn node_pick(n: Node, c: boolean) -> Node { if c { n } else { Int { n: 60 } } }
+fn val(h: Node) -> integer { match h { Str { a, k } => k + len(a) * 10, Int { n } => n, _ => -2 } }
+
+fn from_param(x: S) -> integer { t = (S { v: 0, w: "z" }, 1000); t.0 = x; t.0.v = 50; t.0.v + x.v + t.1 }
+fn from_call(x: S) -> integer { t = (S { v: 0, w: "z" }, 1000); t.0 = same(x); t.0.v = 50; t.0.v + x.v + t.1 }
+fn from_arm(x: S, c: boolean) -> integer {
+  t = (S { v: 0, w: "z" }, 1000);
+  t.0 = if c { same(x) } else { S { v: 8, w: "q" } };
+  t.0.v += 1;
+  t.0.v + t.1
+}
+fn from_pick(x: S, c: boolean) -> integer { t = (S { v: 0, w: "z" }, 1000); t.0 = pick(x, c); t.0.v += 1; t.0.v + t.1 }
+fn in_loop(x: S) -> integer {
+  t = (S { v: 0, w: "z" }, 0);
+  for i in 0..3 { t.0 = same(x); t.0.v += i; t.1 += t.0.v; }
+  t.1
+}
+fn nested(x: S) -> integer { t = ((S { v: 0, w: "z" }, 1), 1000); t.0.0 = x; t.0.0.v = 50; t.0.0.v + x.v }
+fn inner(x: S) -> integer { t = ((S { v: 0, w: "z" }, 1), 1000); t.0 = (x, 4); t.0.0.v = 50; t.0.0.v + x.v + t.0.1 }
+fn nullable(x: S?) -> integer {
+  t: (S?, integer) = (S { v: 0, w: "z" }, 1000);
+  t.0 = x;
+  if t.0 == null { 70 } else { t.0?.v }
+}
+fn returned(x: S) -> (S, integer) { t = (S { v: 0, w: "z" }, 1000); t.0 = x; t }
+fn vec_param(x: vector<integer>) -> integer { t = ([0], 1000); t.0 = x; t.0 += [5]; len(t.0) + len(x) }
+fn vec_field(x: Fv) -> integer { t = ([0], 1000); t.0 = x.xs; t.0 += [5]; len(t.0) + len(x.xs) }
+fn keyed(x: hash<K[k]>) -> integer {
+  a: hash<K[k]> = [K { k: 9, v: 9 }];
+  t = (a, 1000);
+  t.0 = x;
+  t.0 += [K { k: 5, v: 5 }];
+  len(t.0) + len(x)
+}
+fn node_param(x: Node) -> integer { t = (Int { n: 0 }, 1000); t.0 = x; val(t.0) + t.1 }
+fn node_call(x: Node) -> integer { t = (Int { n: 0 }, 1000); t.0 = node_same(x); val(t.0) + t.1 }
+fn node_either(x: Node, c: boolean) -> integer { t = (Int { n: 0 }, 1000); t.0 = node_pick(x, c); val(t.0) + t.1 }
+fn literal(x: S) -> integer { t = (x, 1000); t.0.v + t.1 }
+
+#test
+fn test_a_written_member_is_its_own() {
+  xs = [1, 2, 3];
+  fv = Fv { xs: [1, 2, 3], k: 1 };
+  h: hash<K[k]> = [K { k: 1, v: 1 }];
+  n = Str { a: "abc", k: 7 };
+  for _ in 0..3 {
+    assert(node_param(n) == 1037, "node_param: 7 + 30 + 1000");
+    assert(vec_param(xs) == 7, "vec_param: 4 + 3");
+    assert(vec_field(fv) == 7, "vec_field: 4 + 3");
+    assert(keyed(h) == 3, "keyed: 2 + 1");
+    assert(node_call(n) == 1037, "node_call: 7 + 30 + 1000");
+    assert(node_either(n, true) == 1037, "node_either: 7 + 30 + 1000");
+    assert(node_either(n, false) == 1060, "node_either: 60 + 1000");
+  }
+  assert(len(xs) == 3 && len(fv.xs) == 3 && len(h) == 1, "the sources keep their length");
+  assert(val(n) == 37, "the source keeps its variant and text");
+  r = S { v: 3, w: "abcd" };
+  for _ in 0..3 {
+    assert(from_param(r) == 1053, "from_param: 50 + 3 + 1000");
+    assert(from_call(r) == 1053, "from_call: 50 + 3 + 1000");
+    assert(from_arm(r, true) == 1004, "from_arm: 3 + 1 + 1000");
+    assert(from_arm(r, false) == 1009, "from_arm: 8 + 1 + 1000");
+    assert(from_pick(r, true) == 1004, "from_pick: 3 + 1 + 1000");
+    assert(from_pick(r, false) == 1061, "from_pick: 60 + 1 + 1000");
+    assert(in_loop(r) == 12, "in_loop: 3 + 4 + 5");
+    assert(nested(r) == 53, "nested: 50 + 3");
+    assert(inner(r) == 57, "inner: 50 + 3 + 4");
+    assert(nullable(r) == 3, "nullable: the record's v");
+    assert(nullable(null) == 70, "nullable: null stays null");
+    u = returned(r);
+    u.0.v += 1;
+    assert(u.0.v == 4 && u.0.w == "abcd", "returned: 3 + 1");
+    assert(literal(r) == 1003, "literal: 3 + 1000");
+    assert(r.v == 3 && r.w == "abcd", "the source keeps its value");
+  }
+}

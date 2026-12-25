@@ -1,0 +1,63 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// The rule this cell guards: `@FR-G-Mono` (`@FR-G-Own`).
+//
+// A VECTOR REBUILT FROM ITSELF INSIDE A GENERIC GENERATOR HOLDS ITEMS OF THE BOUND TYPE.
+// `held = [for y in held if … { y }]` writes each kept item with the bound type's own write.  It
+// was left with the write of the unbound `T`, which the interpreter sent into a read-only store
+// and the C backend refused (loft#2968).
+//
+// Axes it MOVES: the item (an integer, a text, a record); the place rebuilt (a local, a field).
+// Axes it HOLDS FIXED: a window of three over the items; a filter on the position.
+// Values hand-computed: five items give three windows of three.
+// @falsified-at: 4f8ea80fb8 — interpret exit 1 -> 0, native exit 1 -> 0
+// CHANNEL: the run's end and the asserts.
+// WITNESS: the interpreter reads outside a store; the C backend refuses the program ("an integer expected, a Ref found").
+// HOLDS: the three windows are right for every item type on both backends.
+
+struct P { a: integer }
+struct Box<T> { got: vector<T> }
+
+fn up(a: integer, b: integer) -> iterator<integer> { for i in a..b { yield i; } }
+fn words() -> iterator<text> { yield "a"; yield "b"; yield "c"; yield "d"; }
+fn recs() -> iterator<P> { for i in 1..5 { yield P { a: i }; } }
+
+fn windows<T>(g: iterator<T>, n: integer) -> iterator<vector<T>> {
+  held: vector<T> = [];
+  #ends "g ends"
+  for x in g {
+    held += [x];
+    if len(held) > n { held = [for y in held if y#index > 0 { y }]; }
+    if len(held) == n { yield [for y in held { y }]; }
+  }
+}
+fn tail<T>(b: Box<T>) -> iterator<integer> {
+  b.got = [for y in b.got if y#index > 0 { y }];
+  yield len(b.got);
+}
+
+#test
+fn test_a_local_is_rebuilt() {
+  s = "";
+  #ends "windows ends"
+  for w in windows(up(1, 6), 3) { s += "{w}"; }
+  assert_eq(s, "[1,2,3][2,3,4][3,4,5]", "integers");
+  t = "";
+  #ends "windows ends"
+  for w in windows(words(), 3) { for x in w { t += x; } t += "."; }
+  assert_eq(t, "abc.bcd.", "texts");
+  n = "";
+  #ends "windows ends"
+  for w in windows(recs(), 3) { for x in w { n += "{x.a}"; } n += "."; }
+  assert_eq(n, "123.234.", "records");
+}
+
+#test
+fn test_a_field_is_rebuilt() {
+  b = Box { got: [7, 8, 9] };
+  assert_eq(tail(b)#next ?? -1, 2, "one fewer");
+  assert_eq(b.got[0] ?? -1, 8, "the first kept item");
+  c = Box { got: ["p", "q"] };
+  assert_eq(tail(c)#next ?? -1, 1, "one fewer text");
+  assert_eq(c.got[0] ?? "", "q", "the kept text");
+}

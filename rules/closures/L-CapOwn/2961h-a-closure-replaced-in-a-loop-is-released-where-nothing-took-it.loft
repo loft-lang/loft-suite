@@ -1,0 +1,49 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// loft#2961, `@FR-L-CapOwn` — A CLOSURE REPLACED IN A LOOP IS THE FRAME'S TO RELEASE WHERE NO
+// CLOSURE TOOK IT: `x` holds one of two closures, and the one that calls it is built on some runs
+// only.  On the runs that build none, `x` and what it captured go with the frame.
+//
+// Each answer is worked out by hand: `x(q)` = q + 6 replaced, q + 5 not; the taker answers
+// `x(q) * 10 + i`.
+//
+// @falsified-at: 4f8ea80fb8 — interpret exit 1 -> 0, 1 assertion failure -> 0; native exit 1 -> 0, 2 assertion failures -> 0
+// CHANNEL: the leak check, then the asserts.
+// WITNESS: the control releases a closure twice; a release that stands down where nothing took it leaves the closure and its capture.
+// HOLDS: every path answers its value and leaves no store, and each capture drops once, on both backends.
+// ARMED: LOFT_LEAK_CHECK=1 LOFT_POISON=1
+struct Loud { n: integer }
+operator drop(self: Loud) { println("drop {self.n}"); }
+
+fn leaves(k: integer, at: integer, r: integer) -> fn(integer) -> integer {
+  v = [k]; w = [k + 1];
+  x = fn(q: integer) -> integer { q + v[0]! };
+  for i in 0..3 { if i == r { x = fn(q: integer) -> integer { q + w[0]! }; } }
+  for i in 0..3 { g = fn(q: integer) -> integer { x(q) * 10 + i }; if i == at { return g; } }
+  fn(q: integer) -> integer { q }
+}
+
+fn stays(k: integer, at: integer, r: integer) -> integer {
+  v = Loud { n: k }; w = Loud { n: k + 1 }; t = 0;
+  x = fn(q: integer) -> integer { q + v.n };
+  for i in 0..3 { if i == r { x = fn(q: integer) -> integer { q + w.n }; } }
+  for i in 0..3 { if i == at { g = fn(q: integer) -> integer { x(q) * 10 + i }; t += g(1); } }
+  t
+}
+
+fn test_it_leaves_with_the_closure_that_took_it() {
+  f = leaves(5, 1, 1); assert_eq(f(1), 71, "replaced, taken");
+  g = leaves(5, 1, 9); assert_eq(g(1), 61, "not replaced, taken");
+}
+
+fn test_the_frame_releases_it_where_nothing_took_it() {
+  f = leaves(5, 9, 1); assert_eq(f(1), 1, "replaced, not taken");
+  g = leaves(5, 9, 9); assert_eq(g(1), 1, "not replaced, not taken");
+}
+
+fn test_what_it_captured_drops_once() {
+  assert_eq(stays(5, 1, 1), 71, "replaced, called");
+  assert_eq(stays(5, 9, 1), 0, "replaced, not called");
+  assert_eq(stays(5, 1, 9), 61, "not replaced, called");
+  assert_eq(stays(5, 9, 9), 0, "not replaced, not called");
+}

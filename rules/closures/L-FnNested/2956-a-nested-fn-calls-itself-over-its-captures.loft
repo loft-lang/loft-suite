@@ -1,0 +1,127 @@
+// @FR-L-FnNested — `fn name(…) -> R { … }` inside a body is `name = fn(…) -> R { … }` whose body
+// may use `name`: the function itself, over the captures the running call was handed.
+// @FR-L-CapScalar, @FR-L-CapHeap, @FR-L-CapWrite — its captures are a lambda's.
+//
+// @falsified-at: 4f8ea80fb8 — interpret exit 3 -> 0, native exit 3 -> 0
+// CHANNEL: the compile, then the asserts; stores under LOFT_LEAK_CHECK and LOFT_POISON.
+// ARMED: LOFT_LEAK_CHECK=1 LOFT_POISON=1
+// WITNESS: main refuses every nested `fn`: "'fn' definitions must be at file scope".
+// HOLDS: every shape compiles, answers its hand-computed value and leaves no store.
+// Axes it MOVES: the capture (none, scalar, vector, a written vector, a written scalar); the
+// answer (scalar, text, vector, struct, null, nothing); the name's use (a call, a value handed
+// on, a lambda or a nested `fn` inside it that captures it); where the function ends (its block,
+// returned, a loop pass); the enclosing function (plain, generic at two types).
+// Axes it HOLDS FIXED: one enclosing file; a function of one or two arguments.
+
+struct P { n: integer, s: text }
+
+fn count<T>(v: vector<T>) -> integer {
+  fn go(i: integer) -> integer { if i >= len(v) { 0 } else { 1 + go(i + 1) } }
+  go(0)
+}
+fn last<T>(v: vector<T>) -> T {
+  fn go(i: integer) -> T { if i >= len(v) - 1 { v[i]! } else { go(i + 1) } }
+  go(0)
+}
+
+// Returned: the closure outlives its frame and still calls itself.
+fn stepper(step: integer) -> fn(integer) -> integer {
+  fn go(n: integer) -> integer { if n <= 0 { 0 } else { n + go(n - step) } }
+  go
+}
+fn summer(extra: integer) -> fn(integer) -> integer {
+  v = [1, 2, 3, extra];
+  fn go(i: integer) -> integer { if i >= len(v) { 0 } else { v[i]! + go(i + 1) } }
+  go
+}
+
+fn twice(f: fn(integer) -> integer, n: integer) -> integer { f(n) + f(n) }
+
+fn test_captures() {
+  fn fact(n: integer) -> integer { if n <= 1 { 1 } else { n * fact(n - 1) } }
+  assert_eq(fact(5), 120, "no capture");
+
+  low = 2;
+  fn down(n: integer) -> integer { if n <= low { 0 } else { n + down(n - 1) } }
+  assert_eq(down(5), 12, "a scalar capture");
+
+  seen: vector<integer> = [];
+  fn visit(n: integer) { if n > 0 { seen += [n]; visit(n - 1); } }
+  visit(3);
+  assert_eq("{seen}", "[3,2,1]", "a written vector capture");
+
+  calls = 0;
+  fn ping() -> integer { calls += 1; if calls < 4 { ping() } else { calls } }
+  assert_eq(ping(), 4, "a written scalar capture");
+}
+
+fn test_answers() {
+  sep = "-";
+  fn spell(n: integer) -> text { if n == 0 { "" } else { "{n}{sep}" + spell(n - 1) } }
+  assert_eq(spell(3), "3-2-1-", "text");
+
+  top = 3;
+  fn upto(n: integer) -> vector<integer> { if n > top { [] } else { [n] + upto(n + 1) } }
+  assert_eq("{upto(1)}", "[1,2,3]", "vector");
+
+  tag = "abc";
+  fn build(n: integer) -> P {
+    if n == 0 { return P { n: 0, s: tag }; }
+    q = build(n - 1);
+    P { n: q.n + n, s: q.s }
+  }
+  r = build(3);
+  assert_eq("{r.n} {r.s}", "6 abc", "struct");
+
+  want = 2;
+  fn find(n: integer) -> integer? { if n > 5 { null } else if n == want { n } else { find(n + 1) } }
+  assert_eq(find(0) ?? -1, 2, "found");
+  assert_eq(find(3) ?? -1, -1, "null");
+}
+
+fn test_the_name_is_a_value() {
+  k = 1;
+  fn go(n: integer) -> integer { if n <= 0 { k } else { twice(go, n - 1) } }
+  assert_eq(go(3), 8, "handed on from inside");
+  assert_eq(twice(go, 1), 4, "handed on from outside");
+
+  fn outer(n: integer) -> integer {
+    if n <= 0 { return 0; }
+    h = fn(x: integer) -> integer { x + outer(x - 1) };
+    h(n)
+  }
+  assert_eq(outer(4), 10, "a lambda inside captures it");
+
+  fn wrap(n: integer) -> integer {
+    if n <= 0 { return k; }
+    fn inner(x: integer) -> integer { x + wrap(x - 1) }
+    inner(n)
+  }
+  assert_eq(wrap(3), 7, "a nested fn inside captures it");
+}
+
+fn test_where_it_ends() {
+  a = stepper(1);
+  b = stepper(2);
+  assert_eq(a(4), 10, "returned, step 1");
+  assert_eq(b(5), 9, "returned, step 2");
+  s = summer(4);
+  assert_eq(s(0), 10, "returned with a vector");
+
+  total = 0;
+  for i in 1..4 {
+    fn go(n: integer) -> integer { if n <= 0 { 0 } else { i + go(n - 1) } }
+    total += go(2);
+  }
+  assert_eq(total, 12, "one per loop pass");
+
+  { fn go(n: integer) -> integer { if n == 0 { total } else { go(n - 1) } }
+    assert_eq(go(2), 12, "in a block of its own"); }
+}
+
+fn test_generic() {
+  assert_eq(count([1, 2, 3]), 3, "integers");
+  assert_eq(count(["a", "b"]), 2, "texts");
+  assert_eq(last([4, 5, 6]), 6, "answers T, integer");
+  assert_eq(last(["x", "y"]), "y", "answers T, text");
+}

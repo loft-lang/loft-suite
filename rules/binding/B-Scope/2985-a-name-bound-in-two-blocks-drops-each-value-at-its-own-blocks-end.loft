@@ -1,0 +1,109 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `(B-Scope)`, `(H-Drop)`: one name bound in two blocks is two locals, and each value drops at the
+// end of its own block (loft#2985).
+//
+// The two were one variable, declared around both blocks: the second bind overwrote the first
+// value, whose hook never ran, and the second value lived to the function's end.
+//
+// The trace file is this guard's own: `b`, `c`, `f`, `m` where the function passes, the id where a
+// value drops.  Every value is hand-computed.
+//
+// CHANNEL: the assertions, and the suite's strict stores and leak check, on both backends.
+// @catches: LOFT_NO_BLOCK_HOOK_NAMES — calls: `1` never drops.
+// HOLDS: records, a record holding one, tuples, vectors; literals and calls; `if`, `match`, loops.
+// @falsified-at: 54be50fcee — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 1 assertion failures -> 0
+//   CHANNEL: the assert, on the trace the hooks leave.  ARMED: no instrument.
+//   WITNESS: `calls: b,c,m,21`: the first block's hook is missing.
+//   HOLDS: both trees compile the file and neither leaks; the control stops at its first case.
+
+fn trace_path() -> text { return "loft_2985_trace.tmp"; }
+
+fn note(s: text) {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  if cur != "" { cur += ","; }
+  cur += s;
+  bytes: vector<u8> = [];
+  for c in cur { bytes += [c as u8 ?? 0]; }
+  if !write_bytes(trace_path(), bytes) { println("trace write failed"); }
+}
+
+fn drain() -> text {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  empty: vector<u8> = [];
+  if !write_bytes(trace_path(), empty) { println("trace clear failed"); }
+  return cur;
+}
+
+struct Res { id: integer }
+operator drop(self: Res) { note("{self.id}"); }
+
+struct W { r: Res }
+
+// A stopped run may have left a trace.
+fn begin(what: text) { left = drain(); if left != "" { println("{what}: a trace was left: {left}"); } }
+fn check(what: text, want: text) { t = drain(); assert(t == want, "{what}: {t}"); }
+
+fn fill(id: integer) -> Res { Res { id: id } }
+fn one(id: integer) -> vector<Res> { d = [fill(id)]; d }
+
+fn calls(id: integer) { if id < 9 { d = fill(id); note("b"); } if id < 8 { d = fill(21); note("c"); } note("m"); }
+fn literals(id: integer) { if id < 9 { d = Res { id: id }; note("b"); } if id < 8 { d = Res { id: 21 }; note("c"); } note("m"); }
+fn call_then_literal(id: integer) { if id < 9 { d = fill(id); note("b"); } if id < 8 { d = Res { id: 21 }; note("c"); } note("m"); }
+fn holders(id: integer) { if id < 9 { d = W { r: fill(id) }; note("b"); } if id < 8 { d = W { r: fill(21) }; note("c"); } note("m"); }
+fn tuples(id: integer) { if id < 9 { d = (fill(id), 3); note("b"); } if id < 8 { d = (fill(21), 4); note("c"); } note("m"); }
+fn vector_literals(id: integer) { if id < 9 { d = [fill(id)]; note("b"); } if id < 8 { d = [fill(21)]; note("c"); } note("m"); }
+fn vector_calls(id: integer) { if id < 9 { d = one(id); note("b"); } if id < 8 { d = one(21); note("c"); } note("m"); }
+fn vector_call_then_literal(id: integer) { if id < 9 { d = one(id); note("b"); } if id < 8 { d = [fill(21)]; note("c"); } note("m"); }
+fn vector_literal_then_call(id: integer) { if id < 9 { d = [fill(id)]; note("b"); } if id < 8 { d = one(21); note("c"); } note("m"); }
+fn three(id: integer) { if id < 8 { d = fill(id); note("b"); } if id < 7 { d = fill(21); note("c"); } if id < 6 { d = fill(31); note("f"); } note("m"); }
+fn first_skipped(id: integer) { if id > 8 { d = fill(id); note("b"); } if id < 6 { d = fill(21); note("c"); } note("m"); }
+fn second_skipped(id: integer) { if id < 8 { d = fill(id); note("b"); } if id > 6 { d = fill(21); note("c"); } note("m"); }
+fn else_if(id: integer) { if id > 8 { d = fill(id); note("b"); } else if id < 6 { d = fill(21); note("c"); } if id < 7 { d = fill(3); note("f"); } note("m"); }
+fn nested(id: integer) { if id < 8 { if id < 7 { d = fill(id); note("b"); } } if id < 6 { d = fill(21); note("c"); } note("m"); }
+fn after_a_match(id: integer) { match id { 1 => { d = fill(id); note("b"); }, _ => { d = fill(9); note("x"); } } if id < 7 { d = fill(21); note("c"); } note("m"); }
+fn then_the_functions(id: integer) { if id < 8 { d = fill(id); note("b"); } d = fill(21); note("c"); note("m{d.id}"); }
+fn rebound_in_each(id: integer) { if id < 8 { d = fill(id); d = fill(2); note("b"); } if id < 6 { d = fill(21); d = fill(22); note("c"); } note("m"); }
+fn before_a_loop(id: integer) { if id < 8 { d = fill(id); note("b"); } for i in 0..2 { d = fill(21 + i); note("c"); } note("m"); }
+fn in_a_loop(id: integer) { for i in 0..2 { if i < 5 { d = fill(id + i); note("b"); } if i < 5 { d = fill(21 + i); note("c"); } } note("m"); }
+fn left_by_break(id: integer) { for i in 0..3 { if i < 5 { d = fill(id + i); note("b"); if i == 1 { break; } } if i < 5 { d = fill(21 + i); note("c"); } } note("m"); }
+fn viewed(id: integer) { if id < 9 { d = [fill(id)]; v = d[0]; note("b{v.id}"); } if id < 8 { d = [fill(21)]; v = d[0]; note("c{v.id}"); } note("m"); }
+fn appended(id: integer) { if id < 9 { d: vector<Res> = []; d += [fill(id)]; d += [fill(2)]; note("b{len(d)}"); } if id < 8 { d: vector<Res> = []; d += [fill(21)]; note("c{len(d)}"); } note("m"); }
+fn linked(id: integer) { if id < 9 { d = fill(id); r = &d; r.id = 5; note("b"); } if id < 8 { d = fill(21); s = &d; s.id = 22; note("c"); } note("m"); }
+// A closure over `d` keeps it to the function's end; the other block's `d` is not its.
+fn first_captured(id: integer) { if id < 9 { d = fill(id); g = fn() -> integer { d.id }; note("b{g()}"); } if id < 8 { d = fill(21); note("c{d.id}"); } note("m"); }
+fn second_captured(id: integer) { if id < 9 { d = fill(id); note("b{d.id}"); } if id < 8 { d = fill(21); g = fn() -> integer { d.id }; note("c{g()}"); } note("m"); }
+// `d` is the function's, bound in two blocks: the second bind displaces the first value.
+fn one_local(id: integer) { d: Res? = null; if id < 8 { d = fill(id); note("b"); } if id < 6 { d = fill(21); note("c"); } note("m"); if d != null { note("k"); } }
+
+fn main() {
+  begin("calls"); calls(1); check("calls", "b,1,c,21,m");
+  begin("literals"); literals(1); check("literals", "b,1,c,21,m");
+  begin("call_then_literal"); call_then_literal(1); check("call_then_literal", "b,1,c,21,m");
+  begin("holders"); holders(1); check("holders", "b,1,c,21,m");
+  begin("tuples"); tuples(1); check("tuples", "b,1,c,21,m");
+  begin("vector_literals"); vector_literals(1); check("vector_literals", "b,1,c,21,m");
+  begin("vector_calls"); vector_calls(1); check("vector_calls", "b,1,c,21,m");
+  begin("vector_call_then_literal"); vector_call_then_literal(1); check("vector_call_then_literal", "b,1,c,21,m");
+  begin("vector_literal_then_call"); vector_literal_then_call(1); check("vector_literal_then_call", "b,1,c,21,m");
+  begin("three"); three(1); check("three", "b,1,c,21,f,31,m");
+  begin("first_skipped"); first_skipped(1); check("first_skipped", "c,21,m");
+  begin("second_skipped"); second_skipped(1); check("second_skipped", "b,1,m");
+  begin("else_if"); else_if(1); check("else_if", "c,21,f,3,m");
+  begin("nested"); nested(1); check("nested", "b,1,c,21,m");
+  begin("after_a_match"); after_a_match(1); check("after_a_match", "b,1,c,21,m");
+  begin("then_the_functions"); then_the_functions(1); check("then_the_functions", "b,1,c,m21,21");
+  begin("rebound_in_each"); rebound_in_each(1); check("rebound_in_each", "1,b,2,21,c,22,m");
+  begin("before_a_loop"); before_a_loop(1); check("before_a_loop", "b,1,c,21,c,22,m");
+  begin("in_a_loop"); in_a_loop(1); check("in_a_loop", "b,1,c,21,b,2,c,22,m");
+  begin("left_by_break"); left_by_break(1); check("left_by_break", "b,1,c,21,b,2,m");
+  begin("viewed"); viewed(1); check("viewed", "b1,1,c21,21,m");
+  begin("appended"); appended(1); check("appended", "b2,1,2,c1,21,m");
+  begin("linked"); linked(1); check("linked", "b,5,c,22,m");
+  begin("first_captured"); first_captured(1); check("first_captured", "b1,c21,21,m,1");
+  begin("second_captured"); second_captured(1); check("second_captured", "b1,1,c21,m,21");
+  begin("one_local"); one_local(1); check("one_local", "b,1,c,m,k,21");
+}

@@ -1,0 +1,67 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// The rule this cell guards: `@FR-H-FreeTwice` (`@FR-G-Own`).
+//
+// A GENERATOR STOPPED AT A `yield` RELEASES WHAT ITS LIVE LOCALS HOLD, AND NOTHING ELSE.  In
+// `x = g#next ?? break` the step is read into a temporary that hands it to `x`; once that block
+// has ended and released `x`, a consumer that stops at a later `yield` had the temporary's store
+// released a second time by the compiled program.
+//
+// Axes it MOVES: the value (a step's record, a step's vector, a call's record); whether its block
+// ended before the `yield` or holds it; how the consumer stops (`break`, a handle dropped).
+// Axes it HOLDS FIXED: a generator of numbers; a store minted between the stops.
+// Values hand-computed: the running sums up to the stop.
+// ARMED: LOFT_LEAK_CHECK=1 LOFT_POISON=1
+// @falsified-at: 4f8ea80fb8 — native exit 134 -> 0; interpret INERT (the C program alone releases the temporary again)
+// CHANNEL: the store check of the compiled program.
+// WITNESS: the control aborts on a store freed twice.
+// HOLDS: the sums are right and no store is freed twice or left, on both backends.
+
+struct P { a: integer }
+fn recs() -> iterator<P> { yield P { a: 1 }; yield P { a: 2 }; yield P { a: 3 }; }
+fn lists() -> iterator<vector<integer>> { yield [1]; yield [2, 3]; yield [4]; }
+fn mk(n: integer) -> P? { if n > 5 { null } else { P { a: n } } }
+
+fn sums(g: iterator<P>) -> iterator<integer> {
+  i = 0;
+  #ends "g ends"
+  while true { if i >= 0 { x = g#next ?? break; i += x.a; } yield i; }
+}
+fn sizes(g: iterator<vector<integer>>) -> iterator<integer> {
+  i = 0;
+  #ends "g ends"
+  while true { if i >= 0 { x = g#next ?? break; i += len(x); } yield i; }
+}
+fn made(s: integer) -> iterator<integer> {
+  i = s;
+  #ends "mk answers null"
+  while true { n = 0; if i > 0 { x = mk(i) ?? break; n = x.a; } yield n; i += 1; }
+}
+fn held(g: iterator<P>) -> iterator<integer> {
+  #ends "g ends"
+  while true { x = g#next ?? break; yield x.a; }
+}
+
+fn stop_after_two(g: iterator<integer>) -> integer {
+  n = 0;
+  k: vector<P> = [];
+  #ends "stops at the second"
+  for x in g { n = n * 10 + x; k += [P { a: 7 }]; if n > 9 { break; } }
+  n * 10 + len(k)
+}
+
+#test
+fn test_a_consumer_that_breaks() {
+  assert_eq(stop_after_two(sums(recs())), 132, "records");
+  assert_eq(stop_after_two(sizes(lists())), 132, "vectors");
+  assert_eq(stop_after_two(made(1)), 122, "a call's records");
+  assert_eq(stop_after_two(held(recs())), 122, "a local that is still live");
+}
+
+#test
+fn test_a_handle_that_is_dropped() {
+  g = sums(recs());
+  assert_eq(g#next ?? 0, 1, "records");
+  h = sizes(lists());
+  assert_eq(h#next ?? 0, 1, "vectors");
+}

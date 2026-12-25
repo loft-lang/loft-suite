@@ -1,0 +1,116 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// loft#2996, `@FR-E-Asgn` / `@FR-I-Comp` — A FIELD BUILT FROM A CALL GIVEN ITS RECORD READS THE
+// OLD FIELD.
+//
+// The right side is a value before the field takes it.  In `b.ints = [7] + [rd(b)]` the callee
+// reads `b.ints` through the record, and no read of the field stands in the statement: built
+// straight into the field, the literal had already replaced what the callee was to read.
+//
+// The cases vary the build (a `+` chain, a comprehension, both), how the callee reaches the
+// field (an argument, a receiver, a view, a closure that captured the record), the element
+// type, the place (a field of a field, of an element, an element of a vector of vectors) and a
+// surrounding loop.  The controls are operands that reach nothing and a read of the field itself.
+//
+// CHANNEL: assertion failures, both backends.
+// @falsified-at: f5688e67f3 — interpret exit 1 -> 0, interpret 5 assertion failures -> 0, native exit 1 -> 0, native 10 assertion failures -> 0
+
+struct R { x: integer }
+struct Box { ints: vector<integer>, names: vector<text>, rs: vector<R>, vs: vector<vector<integer>>, bs: vector<u8> }
+struct Out { b: Box }
+
+fn mk() -> Box { Box { ints: [1, 2, 3], names: ["a"], rs: [R { x: 1 }], vs: [[1]], bs: [9] } }
+fn rd(b: Box) -> integer { len(b.ints) }
+fn rl(b: Box) -> vector<integer> { [len(b.ints)] }
+fn grow(b: &Box) -> integer { b.ints += [9]; len(b.ints) }
+fn cnt(self: Box) -> integer { len(self.ints) }
+fn check(name: text, got: text, want: text) { assert(got == want, "{name}: got {got}, want {want}"); }
+fn names(b: Box) -> text { "n{len(b.names)}" }
+fn recs(b: Box) -> vector<R> { [R { x: len(b.rs) }] }
+fn vecs(b: Box) -> integer { len(b.vs) }
+fn outer(o: Out) -> integer { len(o.b.ints) }
+fn first(w: vector<Box>) -> integer { len(w[0]!.ints) }
+fn inner(v: vector<vector<integer>>) -> integer { len(v[0]!) }
+fn two() -> vector<integer> { [2] }
+fn twice(b: &Box, f: fn() -> integer) { b.ints = [f(), f()]; }
+
+#test
+fn test_a_chain() {
+  a = mk(); a.ints = [7] + [rd(a)];
+  check("a literal behind", "{a.ints}", "[7,3]");
+  b = mk(); b.ints = [7] + rl(b);
+  check("a call behind", "{b.ints}", "[7,3]");
+  c = mk(); c.ints = [7] + rl(c) + rl(c);
+  check("two calls", "{c.ints}", "[7,3,3]");
+  d = mk(); d.ints = [7] + [d.cnt()];
+  check("a receiver", "{d.ints}", "[7,3]");
+  e = mk(); e.ints = [7] + [grow(e)];
+  check("a callee that writes", "{e.ints}", "[7,4]");
+}
+
+#test
+fn test_a_comprehension() {
+  a = mk(); a.ints = [for i in 0..2 { i + rd(a) }];
+  check("the body", "{a.ints}", "[3,4]");
+  b = mk(); b.ints = [for i in 0..5 if i < rd(b) { i }];
+  check("the filter", "{b.ints}", "[0,1,2]");
+  c = mk(); c.ints = [for i in 0..2 { i + grow(c) }];
+  check("a callee that writes", "{c.ints}", "[4,6]");
+  d = mk(); d.ints = [for i in 0..2 { i }] + rl(d);
+  check("a call behind it", "{d.ints}", "[0,1,3]");
+}
+
+#test
+fn test_the_element_type() {
+  a = mk(); k = 1; a.names = ["k{k}"] + [names(a)];
+  check("texts", "{a.names}", "[\"k1\",\"n1\"]");
+  b = mk(); b.rs = [R { x: 5 }] + recs(b);
+  check("records", "{b.rs}", "[{{x:5}},{{x:1}}]");
+  c = mk(); c.vs = [[8]] + [[vecs(c)]];
+  check("vectors", "{c.vs}", "[[8],[1]]");
+}
+
+#test
+fn test_the_place() {
+  o = Out { b: mk() }; o.b.ints = [7] + [outer(o)];
+  check("a field of a field", "{o.b.ints}", "[7,3]");
+  w = [mk()]; w[0]!.ints = [7] + [first(w)];
+  check("a field of an element", "{w[0]!.ints}", "[7,3]");
+  v = [[1, 2], [3]]; v[0] = [7] + [inner(v)];
+  check("an element", "{v}", "[[7,2],[3]]");
+  p = Out { b: mk() }; q = &p.b; p.b.ints = [7] + rl(q);
+  check("a view", "{p.b.ints}", "[7,3]");
+}
+
+#test
+fn test_a_closure() {
+  a = mk(); f = fn() -> integer { len(a.ints) };
+  a.ints = [7] + [f()];
+  check("a chain", "{a.ints}", "[7,3]");
+  b = mk(); g = fn(x: integer) -> integer { x + rd(b) };
+  b.ints = [g(1), g(2)];
+  check("a literal", "{b.ints}", "[4,5]");
+  c = mk(); h = fn(x: integer) -> integer { x + rd(c) };
+  c.ints = [for i in 0..2 { h(i) }];
+  check("a comprehension", "{c.ints}", "[3,4]");
+  d = mk(); k = fn() -> integer { len(d.ints) };
+  twice(d, k);
+  check("a closure the caller made", "{d.ints}", "[3,3]");
+}
+
+#test
+fn test_a_loop() {
+  b = mk(); seen = "";
+  for _i in 0..3 { b.ints = [7] + rl(b); seen += "{b.ints}"; }
+  check("each pass", seen, "[7,3][7,2][7,2]");
+}
+
+#test
+fn test_the_controls() {
+  a = mk(); a.ints = [7] + two();
+  check("a call given nothing", "{a.ints}", "[7,2]");
+  b = mk(); b.ints = [7] + b.ints;
+  check("the field itself", "{b.ints}", "[7,1,2,3]");
+  c = mk(); n = rd(c); c.ints = [7] + [n];
+  check("read into a local first", "{c.ints}", "[7,3]");
+}
