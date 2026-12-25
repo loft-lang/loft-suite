@@ -1,0 +1,103 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `(H-Drop)`, `(H-DropOnce)`, `(O-Owner)`: a vector a branch of calls answers runs each element's
+// hook once, whichever arm made it (loft#2982).  Each arm fills a buffer of its own, and the
+// local bound to the branch answered for all of them: the hooks ran once per buffer at a
+// function's top level, and never in a loop.
+//
+// - bound to a local: `if`, `match`, `??`, nested branches, a literal or `[]` as an arm, a rebind;
+// - never bound: read by a call, walked by a `for`;
+// - returned through a local.
+//
+// @falsified-at: 54be50fcee — interpret exit 1 -> 0, interpret 12 assertion failures -> 0, native exit 1 -> 0
+//   CHANNEL: the asserts, on the trace the hooks leave.  ARMED: no instrument.
+//   WITNESS: `top: n1,d1,d1,n1,d51,d51`: every hook at a function's top level ran twice.
+//   HOLDS: both trees compile the file, and every `n` in a trace, the length read, is equal.
+
+struct Res { id: integer }
+
+fn trace_path() -> text { return "loft_2982_trace.tmp"; }
+
+fn note(s: text) {
+  f = file(trace_path());
+  had = if f.exists() { f.content() } else { "" };
+  f.write(if had == "" { s } else { had + "," + s });
+}
+
+operator drop(self: Res) { note("d{self.id}"); }
+
+fn traced(what: text, want: text) {
+  got = file(trace_path()).content();
+  delete(trace_path());
+  assert(got == want, "{what}: {got}");
+}
+
+fn f(id: integer) -> vector<Res> { d = [Res { id: id }]; d }
+fn g(id: integer) -> vector<Res> { d = [Res { id: id + 50 }]; d }
+fn maybe(id: integer) -> vector<Res>? { if id == 1 { return null; } d = [Res { id: id + 30 }]; d }
+fn size(v: vector<Res>) -> integer { len(v) }
+
+fn once(first: boolean) { q = if first { f(1) } else { g(1) }; note("n{len(q)}"); }
+fn picked(i: integer) -> vector<Res> { q = if i == 1 { f(i) } else { g(i) }; q }
+
+fn test_top() { delete(trace_path()); once(true); once(false); traced("top", "n1,d1,n1,d51"); }
+
+fn test_loop() {
+  for i in 1..3 { q = if i == 1 { f(i) } else { g(i) }; note("n{len(q)}"); }
+  traced("loop", "n1,d1,n1,d52");
+}
+
+fn test_literal_arm() {
+  for i in 1..3 { q = if i == 1 { f(i) } else { [Res { id: 80 }, Res { id: 90 }] }; note("n{len(q)}"); }
+  traced("literal_arm", "n1,d1,n2,d80,d90");
+}
+
+fn test_empty_arm() {
+  for i in 1..3 { q = if i == 1 { [] } else { g(i) }; note("n{len(q)}"); }
+  traced("empty_arm", "n0,n1,d52");
+}
+
+fn test_match() {
+  for i in 1..3 { q = match i { 1 => f(i), _ => g(i) }; note("n{len(q)}"); }
+  traced("match", "n1,d1,n1,d52");
+}
+
+fn test_nested() {
+  for i in 1..4 { q = if i == 1 { f(i) } else if i == 2 { g(i) } else { f(i + 60) }; note("n{len(q)}"); }
+  traced("nested", "n1,d1,n1,d52,n1,d63");
+}
+
+fn test_coalesce() {
+  for i in 1..3 { q = maybe(i) ?? f(i); note("n{len(q)}"); }
+  traced("coalesce", "n1,d1,n1,d32");
+}
+
+fn test_rebind() {
+  for once_only in 1..2 {
+    q = g(-40);
+    for i in 1..3 { q = if i == 1 { f(i) } else { g(i) }; note("n{len(q)}"); }
+    note("e{once_only}");
+  }
+  traced("rebind", "d10,n1,d1,n1,e1,d52");
+}
+
+fn test_argument() {
+  for i in 1..3 { n = size(if i == 1 { f(i) } else { g(i) }); note("n{n}"); }
+  traced("argument", "d1,n1,d52,n1");
+}
+
+fn test_walked() {
+  for i in 1..3 { for x in if i == 1 { f(i) } else { g(i) } { note("x{x.id}"); } }
+  traced("walked", "x1,d1,x52,d52");
+}
+
+fn test_returned() {
+  for i in 1..3 { r = picked(i); note("n{len(r)}"); }
+  traced("returned", "n1,d1,n1,d52");
+}
+
+fn main() {
+  test_top(); test_loop(); test_literal_arm(); test_empty_arm(); test_match(); test_nested();
+  test_coalesce(); test_rebind(); test_argument(); test_walked(); test_returned();
+}

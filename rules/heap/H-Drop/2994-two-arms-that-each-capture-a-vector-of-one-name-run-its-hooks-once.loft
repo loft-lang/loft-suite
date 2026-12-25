@@ -1,0 +1,349 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `(H-Drop)`, `(L-CapOwn)`: two arms that each bind a vector of one name and capture it run its elements'
+// hooks once, in the arm that ran (loft#2994).  A closure's record finds its capture by the written
+// name, so the second arm's record answered for the first arm's vector: the frame released a store
+// the record had released, or no hook ran.  And a vector whose life is in one arm is released there.
+//
+// CHANNEL: the trace the hooks and the reads leave, compared whole, on both backends.
+// @catches: LOFT_NO_CAPTURE_BINDS — inarm_lit: `s,c1,x,d2,d2,…,d1`: 2 runs twice.
+// @falsified-at: f5688e67f3 — interpret exit 1 -> 0, interpret 29 test failures -> 0, native exit 1 -> 0, native 29 test failures -> 0
+//   CHANNEL: the asserts, on the trace the hooks leave, and the double free.  ARMED: no instrument.
+//   WITNESS: `armsinloop_call: s,e1,p,c1,d1,p,e1,p,x`: the hooks of the first and the last pass never run.
+//   HOLDS: both trees compile the file, and in all 14 traces compared every value read is equal; the others abort on the double free.
+// HOLDS: call, literal, function-value and branch binds; two arms, three, an `else if` and a `match`;
+// a loop round the arms; two blocks after each other; one arm whose closure outlives it; an arm that
+// holds the whole life, in an `if`, an `else` and a loop.
+
+struct Res { id: integer }
+
+fn trace_path() -> text { return "loft_2994_arms_trace.tmp"; }
+
+fn note(s: text) {
+  f = file(trace_path());
+  had = if f.exists() { f.content() } else { "" };
+  f.write(if had == "" { s } else { had + "," + s });
+}
+
+operator drop(self: Res) { note("d{self.id}"); }
+
+fn traced(what: text, want: text) {
+  got = file(trace_path()).content();
+  delete(trace_path());
+  assert(got == want, "{what}: {got}");
+}
+
+fn f(id: integer) -> vector<Res> { d = [Res { id: id }]; d }
+fn on(b: boolean) -> boolean { b }
+fn call(g: fn() -> integer) -> integer { g() }
+
+fn inarm_call(on_entry: text) {
+  note(on_entry); if on(true) { q = f(1); q = f(2); c = fn() -> integer { len(q) }; note("c{c()}"); } note("x");
+}
+
+fn test_inarm_call() {
+  delete(trace_path());
+  inarm_call("s");
+  traced("inarm_call", "s,d1,c1,x,d2");
+}
+
+fn inarm_lit(on_entry: text) {
+  note(on_entry); if on(true) { q = [Res { id: 1 }]; q = [Res { id: 2 }]; c = fn() -> integer { len(q) }; note("c{c()}"); } note("x");
+}
+
+fn test_inarm_lit() {
+  delete(trace_path());
+  inarm_lit("s");
+  traced("inarm_lit", "s,d1,c1,x,d2");
+}
+
+fn armlife_call(on_entry: text) {
+  note(on_entry); if on(true) { q = f(1); if on(true) { q = f(2); c = fn() -> integer { len(q) }; note("c{c()}"); } note("z{len(q)}"); } note("x");
+}
+
+fn test_armlife_call() {
+  delete(trace_path());
+  armlife_call("s");
+  traced("armlife_call", "s,d1,c1,z1,d2,x");
+}
+
+fn armlife_lit(on_entry: text) {
+  note(on_entry); if on(true) { q = [Res { id: 1 }]; if on(true) { q = [Res { id: 2 }]; c = fn() -> integer { len(q) }; note("c{c()}"); } note("z{len(q)}"); } note("x");
+}
+
+fn test_armlife_lit() {
+  delete(trace_path());
+  armlife_lit("s");
+  traced("armlife_lit", "s,d1,c1,z1,d2,x");
+}
+
+fn elselife_call(on_entry: text) {
+  note(on_entry); if on(false) { note("no"); } else { q = f(1); if on(true) { q = f(2); c = fn() -> integer { len(q) }; note("c{c()}"); } note("z{len(q)}"); } note("x");
+}
+
+fn test_elselife_call() {
+  delete(trace_path());
+  elselife_call("s");
+  traced("elselife_call", "s,d1,c1,z1,d2,x");
+}
+
+fn elselife_lit(on_entry: text) {
+  note(on_entry); if on(false) { note("no"); } else { q = [Res { id: 1 }]; if on(true) { q = [Res { id: 2 }]; c = fn() -> integer { len(q) }; note("c{c()}"); } note("z{len(q)}"); } note("x");
+}
+
+fn test_elselife_lit() {
+  delete(trace_path());
+  elselife_lit("s");
+  traced("elselife_lit", "s,d1,c1,z1,d2,x");
+}
+
+fn looplife_call(on_entry: text) {
+  note(on_entry); for i in 1..3 { q = f(i); if on(true) { q = f(9); c = fn() -> integer { len(q) }; note("c{c()}"); } note("z{len(q)}"); } note("x");
+}
+
+fn test_looplife_call() {
+  delete(trace_path());
+  looplife_call("s");
+  traced("looplife_call", "s,d1,c1,z1,d9,d2,c1,z1,d9,x");
+}
+
+fn looplife_lit(on_entry: text) {
+  note(on_entry); for i in 1..3 { q = [Res { id: i }]; if on(true) { q = [Res { id: 9 }]; c = fn() -> integer { len(q) }; note("c{c()}"); } note("z{len(q)}"); } note("x");
+}
+
+fn test_looplife_lit() {
+  delete(trace_path());
+  looplife_lit("s");
+  traced("looplife_lit", "s,d1,c1,z1,d9,d2,c1,z1,d9,x");
+}
+
+fn twoarms_call(on_entry: text) {
+  note(on_entry); if on(false) { q = f(1); c = fn() -> integer { len(q) }; note("c{c()}"); } else { q = f(2); e = fn() -> integer { len(q) }; note("e{e()}"); } note("x");
+}
+
+fn test_twoarms_call() {
+  delete(trace_path());
+  twoarms_call("s");
+  traced("twoarms_call", "s,e1,x,d2");
+}
+
+fn twoarms_lit(on_entry: text) {
+  note(on_entry); if on(false) { q = [Res { id: 1 }]; c = fn() -> integer { len(q) }; note("c{c()}"); } else { q = [Res { id: 2 }]; e = fn() -> integer { len(q) }; note("e{e()}"); } note("x");
+}
+
+fn test_twoarms_lit() {
+  delete(trace_path());
+  twoarms_lit("s");
+  traced("twoarms_lit", "s,e1,x,d2");
+}
+
+fn twoarms_fv(on_entry: text) {
+  note(on_entry); a = f; if on(false) { q = a(1); c = fn() -> integer { len(q) }; note("c{c()}"); } else { q = a(2); e = fn() -> integer { len(q) }; note("e{e()}"); } note("x");
+}
+
+fn test_twoarms_fv() {
+  delete(trace_path());
+  twoarms_fv("s");
+  traced("twoarms_fv", "s,e1,x,d2");
+}
+
+fn twoarms_arm(on_entry: text) {
+  note(on_entry); if on(false) { q = if on(true) { f(1) } else { f(99) }; c = fn() -> integer { len(q) }; note("c{c()}"); } else { q = if on(true) { f(2) } else { f(99) }; e = fn() -> integer { len(q) }; note("e{e()}"); } note("x");
+}
+
+fn test_twoarms_arm() {
+  delete(trace_path());
+  twoarms_arm("s");
+  traced("twoarms_arm", "s,e1,x,d2");
+}
+
+fn twoarms2_call(on_entry: text) {
+  note(on_entry); if on(true) { q = f(1); q = f(2); c = fn() -> integer { len(q) }; note("c{c()}"); } else { q = f(3); e = fn() -> integer { len(q) }; note("e{e()}"); } note("x");
+}
+
+fn test_twoarms2_call() {
+  delete(trace_path());
+  twoarms2_call("s");
+  traced("twoarms2_call", "s,d1,c1,x,d2");
+}
+
+fn twoarms2_lit(on_entry: text) {
+  note(on_entry); if on(true) { q = [Res { id: 1 }]; q = [Res { id: 2 }]; c = fn() -> integer { len(q) }; note("c{c()}"); } else { q = [Res { id: 3 }]; e = fn() -> integer { len(q) }; note("e{e()}"); } note("x");
+}
+
+fn test_twoarms2_lit() {
+  delete(trace_path());
+  twoarms2_lit("s");
+  traced("twoarms2_lit", "s,d1,c1,x,d2");
+}
+
+fn fourarms_call(on_entry: text) {
+  note(on_entry); if on(false) { q = f(1); c = fn() -> integer { len(q) }; note("c{c()}"); } else if on(true) { q = f(2); q = f(4); e = fn() -> integer { len(q) }; note("e{e()}"); } else { q = f(3); note("l{len(q)}"); } note("x");
+}
+
+fn test_fourarms_call() {
+  delete(trace_path());
+  fourarms_call("s");
+  traced("fourarms_call", "s,d2,e1,x,d4");
+}
+
+fn fourarms_lit(on_entry: text) {
+  note(on_entry); if on(false) { q = [Res { id: 1 }]; c = fn() -> integer { len(q) }; note("c{c()}"); } else if on(true) { q = [Res { id: 2 }]; q = [Res { id: 4 }]; e = fn() -> integer { len(q) }; note("e{e()}"); } else { q = [Res { id: 3 }]; note("l{len(q)}"); } note("x");
+}
+
+fn test_fourarms_lit() {
+  delete(trace_path());
+  fourarms_lit("s");
+  traced("fourarms_lit", "s,d2,e1,x,d4");
+}
+
+fn threematch_call(on_entry: text) {
+  note(on_entry); match 2 { 1 => { q = f(1); c = fn() -> integer { len(q) }; note("c{c()}"); }, 2 => { q = f(2); e = fn() -> integer { len(q) }; note("e{e()}"); }, _ => { q = f(3); g = fn() -> integer { len(q) }; note("g{g()}"); } } note("x");
+}
+
+fn test_threematch_call() {
+  delete(trace_path());
+  threematch_call("s");
+  traced("threematch_call", "s,e1,x,d2");
+}
+
+fn threematch_lit(on_entry: text) {
+  note(on_entry); match 2 { 1 => { q = [Res { id: 1 }]; c = fn() -> integer { len(q) }; note("c{c()}"); }, 2 => { q = [Res { id: 2 }]; e = fn() -> integer { len(q) }; note("e{e()}"); }, _ => { q = [Res { id: 3 }]; g = fn() -> integer { len(q) }; note("g{g()}"); } } note("x");
+}
+
+fn test_threematch_lit() {
+  delete(trace_path());
+  threematch_lit("s");
+  traced("threematch_lit", "s,e1,x,d2");
+}
+
+fn threematch_fv(on_entry: text) {
+  note(on_entry); a = f; match 2 { 1 => { q = a(1); c = fn() -> integer { len(q) }; note("c{c()}"); }, 2 => { q = a(2); e = fn() -> integer { len(q) }; note("e{e()}"); }, _ => { q = a(3); g = fn() -> integer { len(q) }; note("g{g()}"); } } note("x");
+}
+
+fn test_threematch_fv() {
+  delete(trace_path());
+  threematch_fv("s");
+  traced("threematch_fv", "s,e1,x,d2");
+}
+
+fn threematch_arm(on_entry: text) {
+  note(on_entry); match 2 { 1 => { q = if on(true) { f(1) } else { f(99) }; c = fn() -> integer { len(q) }; note("c{c()}"); }, 2 => { q = if on(true) { f(2) } else { f(99) }; e = fn() -> integer { len(q) }; note("e{e()}"); }, _ => { q = if on(true) { f(3) } else { f(99) }; g = fn() -> integer { len(q) }; note("g{g()}"); } } note("x");
+}
+
+fn test_threematch_arm() {
+  delete(trace_path());
+  threematch_arm("s");
+  traced("threematch_arm", "s,e1,x,d2");
+}
+
+fn armsinloop_call(on_entry: text) {
+  note(on_entry); for i in 1..4 { if i == 2 { q = f(1); c = fn() -> integer { len(q) }; note("c{c()}"); } else { q = f(i); e = fn() -> integer { len(q) }; note("e{e()}"); } note("p"); } note("x");
+}
+
+fn test_armsinloop_call() {
+  delete(trace_path());
+  armsinloop_call("s");
+  traced("armsinloop_call", "s,e1,p,d1,c1,p,d1,e1,p,d3,x");
+}
+
+fn armsinloop_lit(on_entry: text) {
+  note(on_entry); for i in 1..4 { if i == 2 { q = [Res { id: 1 }]; c = fn() -> integer { len(q) }; note("c{c()}"); } else { q = [Res { id: i }]; e = fn() -> integer { len(q) }; note("e{e()}"); } note("p"); } note("x");
+}
+
+fn test_armsinloop_lit() {
+  delete(trace_path());
+  armsinloop_lit("s");
+  traced("armsinloop_lit", "s,e1,p,d1,c1,p,d1,e1,p,d3,x");
+}
+
+fn armsinloop_fv(on_entry: text) {
+  note(on_entry); a = f; for i in 1..4 { if i == 2 { q = a(1); c = fn() -> integer { len(q) }; note("c{c()}"); } else { q = a(i); e = fn() -> integer { len(q) }; note("e{e()}"); } note("p"); } note("x");
+}
+
+fn test_armsinloop_fv() {
+  delete(trace_path());
+  armsinloop_fv("s");
+  traced("armsinloop_fv", "s,e1,p,d1,c1,p,d1,e1,p,d3,x");
+}
+
+fn armsinloop_arm(on_entry: text) {
+  note(on_entry); for i in 1..4 { if i == 2 { q = if on(true) { f(1) } else { f(99) }; c = fn() -> integer { len(q) }; note("c{c()}"); } else { q = if on(true) { f(i) } else { f(99) }; e = fn() -> integer { len(q) }; note("e{e()}"); } note("p"); } note("x");
+}
+
+fn test_armsinloop_arm() {
+  delete(trace_path());
+  armsinloop_arm("s");
+  traced("armsinloop_arm", "s,e1,p,d1,c1,p,d1,e1,p,d3,x");
+}
+
+fn siblings_call(on_entry: text) {
+  note(on_entry); if on(true) { q = f(1); c = fn() -> integer { len(q) }; note("c{c()}"); } if on(true) { q = f(2); e = fn() -> integer { len(q) }; note("e{e()}"); } note("x");
+}
+
+fn test_siblings_call() {
+  delete(trace_path());
+  siblings_call("s");
+  traced("siblings_call", "s,c1,e1,x,d2,d1");
+}
+
+fn oneout_call(on_entry: text) {
+  note(on_entry); k = fn() -> integer { 0 }; if on(false) { q = f(1); c = fn() -> integer { len(q) }; note("c{c()}"); } else { q = f(2); k = fn() -> integer { len(q) }; } note("k{k()}"); note("x");
+}
+
+fn test_oneout_call() {
+  delete(trace_path());
+  oneout_call("s");
+  traced("oneout_call", "s,k1,x,d2");
+}
+
+fn oneout_lit(on_entry: text) {
+  note(on_entry); k = fn() -> integer { 0 }; if on(false) { q = [Res { id: 1 }]; c = fn() -> integer { len(q) }; note("c{c()}"); } else { q = [Res { id: 2 }]; k = fn() -> integer { len(q) }; } note("k{k()}"); note("x");
+}
+
+fn test_oneout_lit() {
+  delete(trace_path());
+  oneout_lit("s");
+  traced("oneout_lit", "s,k1,x,d2");
+}
+
+fn oneout_fv(on_entry: text) {
+  note(on_entry); a = f; k = fn() -> integer { 0 }; if on(false) { q = a(1); c = fn() -> integer { len(q) }; note("c{c()}"); } else { q = a(2); k = fn() -> integer { len(q) }; } note("k{k()}"); note("x");
+}
+
+fn test_oneout_fv() {
+  delete(trace_path());
+  oneout_fv("s");
+  traced("oneout_fv", "s,k1,x,d2");
+}
+
+fn oneout_arm(on_entry: text) {
+  note(on_entry); k = fn() -> integer { 0 }; if on(false) { q = if on(true) { f(1) } else { f(99) }; c = fn() -> integer { len(q) }; note("c{c()}"); } else { q = if on(true) { f(2) } else { f(99) }; k = fn() -> integer { len(q) }; } note("k{k()}"); note("x");
+}
+
+fn test_oneout_arm() {
+  delete(trace_path());
+  oneout_arm("s");
+  traced("oneout_arm", "s,k1,x,d2");
+}
+
+fn oneout2_call(on_entry: text) {
+  note(on_entry); k = fn() -> integer { 0 }; if on(true) { q = f(1); c = fn() -> integer { len(q) }; note("c{c()}"); } else { q = f(2); k = fn() -> integer { len(q) }; } note("k{k()}"); note("x");
+}
+
+fn test_oneout2_call() {
+  delete(trace_path());
+  oneout2_call("s");
+  traced("oneout2_call", "s,c1,k0,x,d1");
+}
+
+fn oneout2_lit(on_entry: text) {
+  note(on_entry); k = fn() -> integer { 0 }; if on(true) { q = [Res { id: 1 }]; c = fn() -> integer { len(q) }; note("c{c()}"); } else { q = [Res { id: 2 }]; k = fn() -> integer { len(q) }; } note("k{k()}"); note("x");
+}
+
+fn test_oneout2_lit() {
+  delete(trace_path());
+  oneout2_lit("s");
+  traced("oneout2_lit", "s,c1,k0,x,d1");
+}

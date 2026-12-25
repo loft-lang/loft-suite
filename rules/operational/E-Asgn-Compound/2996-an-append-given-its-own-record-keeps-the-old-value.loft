@@ -1,0 +1,71 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// loft#2996, `@FR-E-Asgn-Compound` / `@FR-I-Comp` — AN APPEND GIVEN ITS OWN RECORD KEEPS THE OLD
+// VALUE.
+//
+// `place += e` reads the place, then reduces `e`, then writes the sum.  A callee given the
+// record, or a closure that captured it, may read the place between two items and may write it:
+// it must read what the statement found, and what it writes there is replaced by the sum.
+//
+// The cases vary the build (a literal, a chain, a comprehension), how the callee reaches the
+// place, whether it writes, and the place (a field, a captured local).
+//
+// CHANNEL: assertion failures, both backends.
+// @falsified-at: f5688e67f3 — interpret exit 1 -> 0, interpret 4 assertion failures -> 0, native exit 1 -> 0, native 8 assertion failures -> 0
+
+struct R { x: integer }
+struct Box { ints: vector<integer>, names: vector<text>, rs: vector<R>, vs: vector<vector<integer>>, bs: vector<u8> }
+struct Out { b: Box }
+
+fn mk() -> Box { Box { ints: [1, 2, 3], names: ["a"], rs: [R { x: 1 }], vs: [[1]], bs: [9] } }
+fn rd(b: Box) -> integer { len(b.ints) }
+fn rl(b: Box) -> vector<integer> { [len(b.ints)] }
+fn grow(b: &Box) -> integer { b.ints += [9]; len(b.ints) }
+fn cnt(self: Box) -> integer { len(self.ints) }
+fn check(name: text, got: text, want: text) { assert(got == want, "{name}: got {got}, want {want}"); }
+
+#test
+fn test_a_callee_that_reads() {
+  a = mk(); a.ints += [rd(a), rd(a)];
+  check("a literal", "{a.ints}", "[1,2,3,3,3]");
+  b = mk(); b.ints += [7] + rl(b);
+  check("a chain", "{b.ints}", "[1,2,3,7,3]");
+  c = mk(); c.ints += [for i in 0..2 { i + rd(c) }];
+  check("a comprehension", "{c.ints}", "[1,2,3,3,4]");
+}
+
+#test
+fn test_a_callee_that_writes() {
+  a = mk(); a.ints += [grow(a), grow(a)];
+  check("a literal", "{a.ints}", "[1,2,3,4,5]");
+  b = mk(); b.ints += [7] + [grow(b)];
+  check("a chain", "{b.ints}", "[1,2,3,7,4]");
+  c = mk(); c.ints += [for i in 0..2 { i + grow(c) }];
+  check("a comprehension", "{c.ints}", "[1,2,3,4,6]");
+}
+
+#test
+fn test_a_closure() {
+  a = mk(); f = fn() -> integer { len(a.ints) };
+  a.ints += [f(), f()];
+  check("a literal", "{a.ints}", "[1,2,3,3,3]");
+  b = mk(); g = fn() -> integer { len(b.ints) };
+  b.ints += [for _i in 0..2 { g() }];
+  check("a comprehension", "{b.ints}", "[1,2,3,3,3]");
+  c = mk(); h = fn() -> integer { c.ints += [9]; len(c.ints) };
+  c.ints += [h(), h()];
+  check("one that writes", "{c.ints}", "[1,2,3,4,5]");
+}
+
+#test
+fn test_a_captured_local() {
+  v = [1, 2, 3]; f = fn() -> integer { len(v) };
+  v += [f(), f()];
+  check("a literal", "{v}", "[1,2,3,3,3]");
+  w = [1, 2, 3]; g = fn() -> integer { len(w) };
+  w += [for _i in 0..2 { g() }];
+  check("a comprehension", "{w}", "[1,2,3,3,3]");
+  u = [1, 2, 3]; h = fn() -> integer { u += [9]; len(u) };
+  u += [h()];
+  check("one that writes", "{u}", "[1,2,3,4]");
+}

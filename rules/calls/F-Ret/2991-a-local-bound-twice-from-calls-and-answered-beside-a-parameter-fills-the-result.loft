@@ -1,0 +1,101 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-F-Ret` — a vector local bound from a call more than once on the straight line, then
+// answered through a branch whose other arm is a parameter or a literal, hands the caller one
+// fresh value and leaves no store behind: each of those calls fills the result in turn.  A
+// bind inside a branch, a bind that reads the local and a copy taken between two binds keep
+// their own values.
+//
+// Expected answers by hand: `mk(n)` is [n, n + 2]; `w` adds 100 to an odd head.
+//
+// @falsified-at: f5688e67f3 — `twice`, `beside_literal` and `thrice` answer right and leave one
+//   `vector<integer>` store per call (the leak gate), on both backends.
+// CHANNEL: the assertions and the leak gate.
+// ARMED: the leak gate.
+// WITNESS: one `vector<integer>` store left per call.
+// HOLDS: the answers, which are right with the defect too; only the leak gate tells.
+
+fn mk(n: integer) -> vector<integer> {
+  [n, n + 2]
+}
+
+fn w(a: vector<integer>) -> vector<integer> {
+  if a[0] % 2 == 1 {
+    return [a[0] + 100, a[0] + 102];
+  }
+  a
+}
+
+fn twice(p: vector<integer>, k: integer) -> vector<integer> {
+  x = mk(32 + k);
+  x = mk(34 + k);
+  if k == 0 { x } else { p }
+}
+
+fn beside_literal(k: integer) -> vector<integer> {
+  x = mk(32 + k);
+  x = mk(34 + k);
+  if k == 0 { x } else { [1, k] }
+}
+
+fn thrice(p: vector<integer>, k: integer) -> vector<integer> {
+  x = mk(32 + k);
+  x = mk(34 + k);
+  x = mk(36 + k);
+  if k == 0 { x } else { p }
+}
+
+fn reads_itself(p: vector<integer>, k: integer) -> vector<integer> {
+  x = mk(32 + k);
+  x = mk(33 + k);
+  x = w(x);
+  if k != 1 { x } else { p }
+}
+
+fn in_a_branch(p: vector<integer>, k: integer) -> vector<integer> {
+  x = mk(32 + k);
+  if k == 2 {
+    x = mk(50 + k);
+  }
+  if k != 1 { x } else { p }
+}
+
+fn copied_between(p: vector<integer>, k: integer) -> vector<integer> {
+  x = mk(32 + k);
+  y = x;
+  x = mk(40 + k);
+  if k == 0 { x } else if k == 1 { y } else { p }
+}
+
+fn test_bound_twice() {
+  for _i in 0..4 {
+    assert("{twice([4, 6], 0)}" == "[34,36]", "the local: {twice([4, 6], 0)}");
+    assert("{twice([7, 9], 1)}" == "[7,9]", "the parameter: {twice([7, 9], 1)}");
+    assert("{beside_literal(0)}" == "[34,36]", "the local: {beside_literal(0)}");
+    assert("{beside_literal(1)}" == "[1,1]", "the literal: {beside_literal(1)}");
+    assert("{thrice([4, 6], 0)}" == "[36,38]", "three binds: {thrice([4, 6], 0)}");
+    assert("{thrice([7, 9], 1)}" == "[7,9]", "three binds, the parameter: {thrice([7, 9], 1)}");
+  }
+}
+
+fn test_neighbours() {
+  assert("{reads_itself([4, 6], 0)}" == "[133,135]", "a bind that reads: {reads_itself([4, 6], 0)}");
+  assert("{reads_itself([7, 9], 1)}" == "[7,9]", "its parameter arm: {reads_itself([7, 9], 1)}");
+  assert("{in_a_branch([4, 6], 0)}" == "[32,34]", "branch not taken: {in_a_branch([4, 6], 0)}");
+  assert("{in_a_branch([8, 2], 2)}" == "[52,54]", "branch taken: {in_a_branch([8, 2], 2)}");
+  assert("{copied_between([4, 6], 0)}" == "[40,42]", "the rebound local: {copied_between([4, 6], 0)}");
+  assert("{copied_between([4, 6], 1)}" == "[33,35]", "the copy before it: {copied_between([4, 6], 1)}");
+  assert("{copied_between([8, 2], 2)}" == "[8,2]", "the parameter: {copied_between([8, 2], 2)}");
+}
+
+fn test_the_result_is_the_callers() {
+  a = [7, 9];
+  r = twice(a, 1);
+  r[0] = 99;
+  assert(a[0] == 7, "the parameter arm is a copy: {a}");
+  s = twice(a, 0);
+  t = twice(a, 0);
+  s[0] = 1;
+  assert(t[0] == 34, "two calls, two values: {t}");
+}
