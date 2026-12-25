@@ -1,0 +1,142 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// @FR-L-CapOne — A CLOSURE THAT CAPTURES A PLACE IN A VALUE OWNS THE VALUE (loft#3007).
+//
+// `q = &o.i; fn() { q.n }` captures `o` as well, so one slot of the closure's record holds the
+// whole value: its release runs every drop hook in it, once, and frees it once.
+//
+// Axes this file MOVES: how the place is named (a link, a bind, a link into a link, an element);
+// one place or two; a choice between two values, or between a value and a call's answer; whether the
+// closure leaves the function, stays, is lent, or is built in each pass of a loop; a write through
+// the place.
+// Axes it HOLDS FIXED: the value is a local of the function that builds the closure, bound once, and
+// nothing copies it afterwards (`H-Copy-Refuse/3007-…` holds that).
+//
+// Values are worked out by hand.  A struct's hooks run from its last field to its first.
+//
+// @catches: LOFT_NO_VIEWED_VALUE_CAPTURE — the record owns the place, not the value around it.
+// @falsified-at: f5688e67f3 — interpret exit 1 -> 0, interpret 2 assertion failures -> 0, native exit 1 -> 0, native 4 assertion failures -> 0
+// CHANNEL: the trace of the hooks, and the double-free check, on both backends.
+// WITNESS: `one_link` traces `4 ` there: the hook of the other field never ran.
+// HOLDS: `whole`, which captures the value by its own name.
+struct H { n: integer }
+struct N { i: H, j: H }
+struct W { m: N, k: H }
+struct P { a: integer }
+struct O { i: P, j: P, k: integer }
+
+fn trace() -> text { "loft_3007_trace.tmp" }
+fn put(s: text) {
+  bytes: vector<u8> = [];
+  for c in s { bytes += [c as u8 ?? 0]; }
+  assert(write_bytes(trace(), bytes), "the trace is written");
+}
+fn drain() -> text {
+  s = file(trace()).content() ?? "";
+  put("");
+  s
+}
+operator drop(self: H) { put("{file(trace()).content() ?? ""}{self.n} "); }
+
+fn pair(k: integer) -> N { N { i: H { n: k }, j: H { n: k + 1 } } }
+fn plain(k: integer) -> O { O { i: P { a: k }, j: P { a: k + 1 }, k: k + 5 } }
+
+fn whole() -> fn() -> integer { o = pair(4); fn() -> integer { o.i.n } }
+fn one_link() -> fn() -> integer { o = pair(4); q = &o.i; fn() -> integer { q.n } }
+fn one_bind() -> fn() -> integer { o = pair(4); q = o.i; fn() -> integer { q.n } }
+fn two_links() -> fn() -> integer { o = pair(4); q = &o.i; r = &o.j; fn() -> integer { q.n * 10 + r.n } }
+fn link_in_link() -> fn() -> integer {
+  o = W { m: pair(4), k: H { n: 6 } };
+  m = &o.m;
+  q = &m.j;
+  fn() -> integer { q.n * 10 + m.i.n }
+}
+fn element() -> fn() -> integer { v = [H { n: 4 }, H { n: 5 }]; q = &v[0]; r = &v[1]; fn() -> integer { q.n * 10 + r.n } }
+fn written() -> fn() -> integer { o = pair(4); q = &o.j; fn() -> integer { q.n += 4; q.n } }
+fn chosen(c: boolean) -> fn() -> integer {
+  o = pair(4);
+  p = pair(6);
+  q = if c { o.i } else { p.i };
+  fn() -> integer { q.n * 10 + o.j.n }
+}
+fn or_a_call(c: boolean) -> fn() -> integer {
+  o = pair(4);
+  q = if c { o.i } else { made(9) };
+  fn() -> integer { q.n }
+}
+fn made(k: integer) -> H { H { n: k } }
+fn chosen_plain(c: boolean) -> fn() -> integer {
+  o = plain(4);
+  p = plain(6);
+  q = if c { o.i } else { p.i };
+  fn() -> integer { q.a * 10 + o.k }
+}
+fn lend(f: fn() -> integer) -> integer { f() }
+
+fn call_whole() -> integer { f = whole(); f() }
+fn call_link() -> integer { f = one_link(); f() }
+fn call_bind() -> integer { f = one_bind(); f() }
+fn call_two() -> integer { f = two_links(); f() }
+fn call_deep() -> integer { f = link_in_link(); f() }
+fn call_element() -> integer { f = element(); f() }
+fn call_written() -> integer { f = written(); a = f(); a * 100 + f() }
+fn call_chosen(c: boolean) -> integer { f = chosen(c); f() }
+fn call_or(c: boolean) -> integer { f = or_a_call(c); f() }
+fn stays() -> integer { o = pair(4); q = &o.i; f = fn() -> integer { q.n }; f() * 10 + o.j.n }
+fn lent() -> integer { o = pair(4); q = &o.i; lend(fn() -> integer { q.n }) * 10 + o.j.n }
+fn each_pass() -> integer {
+  s = 0;
+  for i in 0..3 { o = pair(i * 10); q = &o.i; f = fn() -> integer { q.n }; s += f(); }
+  s
+}
+
+#test
+fn test_every_hook_of_the_value_runs_once() {
+  put("");
+  assert_eq(call_whole(), 4, "whole");
+  assert_eq(drain(), "5 4 ", "the hooks of whole");
+  assert_eq(call_link(), 4, "one_link");
+  assert_eq(drain(), "5 4 ", "the hooks of one_link");
+  assert_eq(call_bind(), 4, "one_bind");
+  assert_eq(drain(), "5 4 ", "the hooks of one_bind");
+  assert_eq(call_two(), 45, "two_links");
+  assert_eq(drain(), "5 4 ", "the hooks of two_links");
+  assert_eq(call_deep(), 54, "link_in_link");
+  assert_eq(drain(), "6 5 4 ", "the hooks of link_in_link");
+  assert_eq(call_element(), 45, "element");
+  assert_eq(drain(), "4 5 ", "the hooks of element");
+  assert_eq(call_written(), 913, "written");
+  assert_eq(drain(), "13 4 ", "the hooks of written");
+  if !delete(trace()) { println("the trace stays"); }
+}
+
+// Which of the two values is released first is no rule's: the traces are the lengths.
+#test
+fn test_a_choice_of_places_owns_both_values() {
+  put("");
+  assert_eq(call_chosen(true), 45, "chosen(true)");
+  assert_eq(len(drain()), 8, "four hooks");
+  assert_eq(call_chosen(false), 65, "chosen(false)");
+  assert_eq(len(drain()), 8, "four hooks again");
+  assert_eq(call_or(true), 4, "or_a_call(true)");
+  assert_eq(len(drain()), 4, "the pair's two");
+  assert_eq(call_or(false), 9, "or_a_call(false)");
+  assert_eq(len(drain()), 6, "the pair's two and the call's");
+  assert_eq(chosen_plain(true)(), 49, "chosen_plain(true)");
+  assert_eq(chosen_plain(false)(), 69, "chosen_plain(false)");
+  assert_eq(drain(), "", "nothing here has a hook");
+  if !delete(trace()) { println("the trace stays"); }
+}
+
+#test
+fn test_a_closure_that_stays_leaves_the_value_whole() {
+  put("");
+  assert_eq(stays(), 45, "stays");
+  assert_eq(drain(), "5 4 ", "the hooks of stays");
+  assert_eq(lent(), 45, "lent");
+  assert_eq(drain(), "5 4 ", "the hooks of lent");
+  assert_eq(each_pass(), 30, "each_pass");
+  assert_eq(drain(), "1 0 11 10 21 20 ", "the hooks of each_pass");
+  if !delete(trace()) { println("the trace stays"); }
+}
