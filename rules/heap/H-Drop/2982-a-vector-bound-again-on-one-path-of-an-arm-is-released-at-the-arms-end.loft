@@ -1,0 +1,139 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `(H-Drop)`: a vector that lives in an arm and is bound again on one path inside it runs its elements'
+// hooks where the arm ends, whichever path ran.  Each literal has a backing; the scope's end ran one
+// backing's hooks and then emptied the vector the local names, which on the other path is the
+// other's, so that one's elements went without a hook.
+//
+// CHANNEL: the trace the hooks and the reads leave, compared whole, on both backends.
+// @catches: LOFT_NO_EMPTIED_BY_NAME — in_arm: `d1,z1,x`: the hook of 2 never runs.
+// @falsified-at: e54ae9943e — interpret exit 1 -> 0, interpret 7 assertion failures -> 0, native exit 1 -> 0, native 7 assertion failures -> 0
+//   CHANNEL: the asserts, on the trace the hooks leave.  ARMED: no instrument.
+//   WITNESS: `in_arm: d1,z1,x`: the hook of 2 never runs.
+//   HOLDS: both trees compile the file, and every `z` in a trace, the length read, is equal.
+// HOLDS: the rebind in an `if`, an `else` and a `match` arm; the inner arm taken and not taken; a loop
+// round it; a call beside a literal, either way round; three literals; two elements.
+
+struct Res { id: integer }
+
+fn trace_path() -> text { return "loft_2982_arm_trace.tmp"; }
+
+fn note(s: text) {
+  f = file(trace_path());
+  had = if f.exists() { f.content() } else { "" };
+  f.write(if had == "" { s } else { had + "," + s });
+}
+
+operator drop(self: Res) { note("d{self.id}"); }
+
+fn traced(what: text, want: text) {
+  got = file(trace_path()).content();
+  delete(trace_path());
+  assert(got == want, "{what}: {got}");
+}
+
+fn f(id: integer) -> vector<Res> { d = [Res { id: id }]; d }
+
+fn in_arm(c: boolean) {
+  if c { q = [Res { id: 1 }]; if c { q = [Res { id: 2 }]; } note("z{len(q)}"); }
+  note("x");
+}
+
+fn test_in_arm() {
+  delete(trace_path());
+  in_arm(true); traced("in_arm true", "d1,z1,d2,x");
+}
+
+fn inner_not_taken(c: boolean, inner: boolean) {
+  if c { q = [Res { id: 1 }]; if inner { q = [Res { id: 2 }]; } note("z{len(q)}"); }
+  note("x");
+}
+
+fn test_inner_not_taken() {
+  delete(trace_path());
+  inner_not_taken(true, false); traced("inner_not_taken true, false", "z1,d1,x");
+  inner_not_taken(true, true); traced("inner_not_taken true, true", "d1,z1,d2,x");
+  inner_not_taken(false, true); traced("inner_not_taken false, true", "x");
+}
+
+fn in_else(c: boolean, inner: boolean) {
+  if c { note("no"); } else { q = [Res { id: 1 }]; if inner { note("in"); } else { q = [Res { id: 2 }]; } note("z{len(q)}"); }
+  note("x");
+}
+
+fn test_in_else() {
+  delete(trace_path());
+  in_else(false, false); traced("in_else false, false", "d1,z1,d2,x");
+  in_else(false, true); traced("in_else false, true", "in,z1,d1,x");
+}
+
+fn in_match(k: integer) {
+  match k {
+    1 => { q = [Res { id: 1 }]; match k + 1 { 2 => { q = [Res { id: 2 }]; }, _ => {} } note("z{len(q)}"); },
+    2 => { q = [Res { id: 3 }]; match k { 1 => { q = [Res { id: 4 }]; }, _ => {} } note("z{len(q)}"); },
+    _ => { note("other"); }
+  }
+  note("x");
+}
+
+fn test_in_match() {
+  delete(trace_path());
+  in_match(1); traced("in_match 1", "d1,z1,d2,x");
+  in_match(2); traced("in_match 2", "z1,d3,x");
+  in_match(3); traced("in_match 3", "other,x");
+}
+
+fn in_loop(n: integer) {
+  for i in 1..n { if i < 9 { q = [Res { id: i }]; if i == 2 { q = [Res { id: 9 }]; } note("z{len(q)}"); } }
+  note("x");
+}
+
+fn test_in_loop() {
+  delete(trace_path());
+  in_loop(4); traced("in_loop 4", "z1,d1,d2,z1,d9,z1,d3,x");
+}
+
+fn three(k: integer) {
+  if k > 0 { q = [Res { id: 1 }]; if k == 2 { q = [Res { id: 2 }]; } else if k == 3 { q = [Res { id: 3 }]; } note("z{len(q)}"); }
+  note("x");
+}
+
+fn test_three() {
+  delete(trace_path());
+  three(1); traced("three 1", "z1,d1,x");
+  three(2); traced("three 2", "d1,z1,d2,x");
+  three(3); traced("three 3", "d1,z1,d3,x");
+}
+
+fn call_then_literal(c: boolean, inner: boolean) {
+  if c { q = f(1); if inner { q = [Res { id: 2 }]; } note("z{len(q)}"); }
+  note("x");
+}
+
+fn test_call_then_literal() {
+  delete(trace_path());
+  call_then_literal(true, true); traced("call_then_literal true, true", "d1,z1,d2,x");
+  call_then_literal(true, false); traced("call_then_literal true, false", "z1,d1,x");
+}
+
+fn literal_then_call(c: boolean, inner: boolean) {
+  if c { q = [Res { id: 1 }]; if inner { q = f(2); } note("z{len(q)}"); }
+  note("x");
+}
+
+fn test_literal_then_call() {
+  delete(trace_path());
+  literal_then_call(true, true); traced("literal_then_call true, true", "d1,z1,d2,x");
+  literal_then_call(true, false); traced("literal_then_call true, false", "z1,d1,x");
+}
+
+fn two_elements(c: boolean) {
+  if c { q = [Res { id: 1 }, Res { id: 2 }]; if c { q = [Res { id: 3 }, Res { id: 4 }]; } note("z{len(q)}"); }
+  note("x");
+}
+
+fn test_two_elements() {
+  delete(trace_path());
+  two_elements(true); traced("two_elements true", "d1,d2,z2,d3,d4,x");
+}
