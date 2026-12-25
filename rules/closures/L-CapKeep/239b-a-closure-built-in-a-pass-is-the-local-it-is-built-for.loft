@@ -1,0 +1,188 @@
+// @PLN239 P5 S5, `@FR-L-CapKeep` — `for i in 0..3 { x = [5, i]; g = fn(q: integer) -> integer { q + x[0]! + x[1]! }; if i == 1 { f = g; } }`:
+// each run of the build is a closure of its own, and it is `g`'s with everything it captured.  A
+// pass nobody kept releases it at the pass's end, a kept one lives as long as `f`, and what the
+// frame goes on reading (`x`, an element of it, a generator the closure answered) stays readable.
+//
+// Axes it MOVES: what is captured (a scalar, a vector literal, two of them, texts, records
+//   with a drop hook); which passes build and which keep; how the pass ends (its end, `continue`, `break`,
+//   `return`); one build or one per arm; what is read after the build (nothing, the captured local,
+//   an element of it after the closure is gone, a generator the closure answered).
+// Axes it HOLDS FIXED: every closure is built in the frame that keeps it; no closure captures another.
+// Values are worked out by hand: pass `i` answers `1 + 5 + i` for 1.
+//
+// @falsified-by: tests/falsified/239b-a-closure-built-in-a-pass-is-the-local-it-is-built-for.patch — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 2 assertion failures -> 0
+//   CHANNEL: an assertion.  The patch moves the captured literal where an element of it is read later
+//   too, and that read answers what the freed store held.
+//   ARMED: LOFT_LEAK_CHECK=1 LOFT_NATIVE_LEAK_CHECK=1 LOFT_POISON=1.
+//   HOLDS: every assertion passes on both backends, nothing leaks, nothing is freed twice.
+//   The tests a release no longer makes are pinned in loft's `tests/closure_bind_move.rs`.
+fn plain() -> fn(integer) -> integer { fn(q: integer) -> integer { q } }
+
+fn scalar(k: integer) -> integer {
+  f = plain();
+  for i in 0..3 { n = k + i; g = fn(q: integer) -> integer { q + n }; if i == 1 { f = g; } }
+  f(1)
+}
+fn vector_once(k: integer) -> fn(integer) -> integer {
+  f = plain();
+  for i in 0..3 { x = [k, i]; g = fn(q: integer) -> integer { q + x[0]! + x[1]! }; if i == 1 { f = g; } }
+  f
+}
+fn every_pass(k: integer) -> fn(integer) -> integer {
+  f = plain();
+  for i in 0..3 { x = [k, i]; g = fn(q: integer) -> integer { q + x[0]! + x[1]! }; f = g; }
+  f
+}
+fn ends_early(k: integer) -> integer {
+  f = plain();
+  for i in 0..9 {
+    x = [k, i];
+    if i == 0 { continue; }
+    g = fn(q: integer) -> integer { q + x[0]! + x[1]! };
+    if i == 1 { f = g; continue; }
+    if i == 2 { break; }
+  }
+  f(1)
+}
+fn returned_out_of_the_pass(k: integer) -> fn(integer) -> integer {
+  f = plain();
+  for i in 0..3 {
+    x = [k, i];
+    g = fn(q: integer) -> integer { q + x[0]! + x[1]! };
+    if i == 1 { return g; }
+    f = g;
+  }
+  f
+}
+fn built_on_some_passes(k: integer) -> integer {
+  f = plain();
+  for i in 0..5 { x = [k, i]; if i % 2 == 1 { g = fn(q: integer) -> integer { q + x[0]! + x[1]! }; f = g; } }
+  f(1)
+}
+fn one_build_per_arm(c: boolean, k: integer) -> integer {
+  a = [k];
+  b = [k * 10];
+  h = plain();
+  if c { h = fn(q: integer) -> integer { q + a[0]! }; } else { h = fn(q: integer) -> integer { q + b[0]! }; }
+  h(1)
+}
+fn two_captures(k: integer) -> integer {
+  f = plain();
+  for i in 0..3 { x = [k, i]; y = [i * 5]; g = fn(q: integer) -> integer { q + x[0]! + x[1]! + y[0]! }; f = g; }
+  f(1)
+}
+fn texts() -> integer {
+  f = plain();
+  for i in 0..3 { x = ["a{i}", "b{i}"]; t = "c"; g = fn(q: integer) -> integer { q + len(x[0]!) + len(x[1]!) + len(t) }; f = g; }
+  f(1)
+}
+fn writes_its_capture() -> integer {
+  f = plain();
+  for i in 0..3 { x = [i]; g = fn(q: integer) -> integer { x += [q]; len(x) }; f = g; }
+  f(1) + f(1)
+}
+
+// What the frame reads after the build.
+fn capture_read_after(k: integer) -> integer {
+  f = plain();
+  s = 0;
+  for i in 0..3 { x = [k, i]; g = fn(q: integer) -> integer { q + x[0]! + x[1]! }; f = g; s += len(x); }
+  f(1) + s
+}
+struct P { n: integer }
+fn element_read_after(k: integer) -> integer {
+  f = plain();
+  s = 0;
+  for i in 0..3 {
+    x = [P { n: k + i }];
+    y = x[0]!;
+    g = fn(q: integer) -> integer { q + x[0]!.n };
+    f = g;
+    s += f(0);
+    f = plain();
+    s += y.n;
+  }
+  f(1) + s
+}
+fn generator_answered() -> text {
+  big = [1, 2, 3];
+  f = fn(m: integer) -> iterator<integer> { for b in big { yield b * m; } };
+  h = f(5);
+  f = fn(m: integer) -> iterator<integer> { yield m; };
+  "{h#next} {h#next} {h#next}"
+}
+
+
+#test
+fn a_pass_keeps_its_closure_or_releases_it() {
+  for _ in 0..3 {
+    assert_eq(scalar(5), 7, "a scalar");
+    f = vector_once(5);
+    assert_eq(f(1), 7, "one pass kept");
+    f = every_pass(5);
+    assert_eq(f(1), 8, "every pass kept");
+    assert_eq(ends_early(5), 7, "continue and break");
+    f = returned_out_of_the_pass(5);
+    assert_eq(f(1), 7, "returned out of the pass");
+    assert_eq(built_on_some_passes(5), 9, "built on the odd passes");
+    assert_eq(one_build_per_arm(true, 5), 6, "the first arm");
+    assert_eq(one_build_per_arm(false, 5), 51, "the second arm");
+    assert_eq(two_captures(5), 18, "two captures");
+    assert_eq(texts(), 6, "text elements");
+    assert_eq(writes_its_capture(), 5, "a capture the closure writes");
+  }
+}
+
+#test
+fn what_the_frame_reads_after_the_build_stays() {
+  for _ in 0..3 {
+    assert_eq(capture_read_after(5), 14, "the captured local");
+    assert_eq(element_read_after(5), 37, "an element of it, the closure gone");
+    assert_eq(generator_answered(), "5 10 15", "a generator the closure answered");
+  }
+}
+
+// A captured record's hook runs once: at the end of the pass that kept nothing, at the rebind that
+// displaces a kept closure, and at the frame's end for the last one kept.
+struct R { n: integer }
+operator drop(self: R) { note("D{self.n}"); }
+fn trace_path() -> text { return "loft_239b_pass_trace.tmp"; }
+fn note(s: text) {
+  f = file(trace_path());
+  f += "{s} ";
+}
+fn traced(of: fn() -> integer) -> text {
+  _ = delete(trace_path());
+  r = of();
+  t = (file(trace_path()).content() ?? "").trim();
+  _ = delete(trace_path());
+  "{t} = {r}"
+}
+fn hook_kept_once() -> integer {
+  f = plain();
+  for i in 0..3 { x = [R { n: i }]; g = fn(q: integer) -> integer { q + x[0]!.n }; if i == 1 { f = g; } note("e{i}"); }
+  r = f(10);
+  note("t");
+  r
+}
+fn hook_kept_every_pass() -> integer {
+  f = plain();
+  for i in 0..3 { x = [R { n: 10 + i }]; g = fn(q: integer) -> integer { q + x[0]!.n }; f = g; note("e{i}"); }
+  f(10)
+}
+fn hook_built_on_one_pass() -> integer {
+  f = plain();
+  for i in 0..3 {
+    x = [R { n: 20 + i }];
+    if i == 1 { g = fn(q: integer) -> integer { q + x[0]!.n }; f = g; }
+    note("e{i}");
+  }
+  f(10)
+}
+
+#test
+fn a_captured_records_hook_runs_once() {
+  assert_eq(traced(hook_kept_once), "e0 D0 e1 e2 D2 t D1 = 11", "kept once");
+  assert_eq(traced(hook_kept_every_pass), "e0 D10 e1 D11 e2 D12 = 22", "kept every pass");
+  assert_eq(traced(hook_built_on_one_pass), "e0 D20 e1 e2 D22 D21 = 31", "built on one pass");
+}

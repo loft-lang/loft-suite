@@ -1,0 +1,102 @@
+// @FR-L-CapOwn — a closure a call makes for another call has no name in the frame, so the callee
+// that may hand it back owns it: it answers it or releases it, and the answer is the caller's.
+// Where the inner call was itself lent a closure (`either(c, copy(f))`), the closure it made was
+// taken for the one it was lent, and the answer was released by nobody.
+//
+// Axes it VARIES: what makes the closure (a call that only calls what it is lent, two of them
+//   nested, a branch with such a call in every arm); what the callee does with it (hands it back,
+//   answers its own, calls it first, hands it on to another function, to itself, in one arm); one
+//   parameter or two; what holds the answer (nothing, a local rebound in a loop, the caller's own
+//   answer, another closure); a struct or a vector captured.  Beside them, arguments that DO have
+//   a name, whose owner keeps them.
+// Axes it HOLDS FIXED: closures of no argument answering an integer; plain functions.
+// Values are worked out by hand.
+//
+// @catches: LOFT_NO_CALLED_ARGUMENT_ANSWER — the unnamed answers and what they captured are released by nobody.
+// @falsified-at: f5688e67f3 — interpret exit 1 -> 0, interpret leaked kt=102 P×4, kt=103 __closure_made_0×3, kt=106 __closure_copy_0×1 -> clean, native exit 1 -> 0, native leaked kt=102 P×4, kt=103 __closure_made_0×3, kt=106 __closure_copy_0×1 -> clean
+//   CHANNEL: the leak check, on both backends.
+//   WITNESS: each unnamed answer leaves its closure record and the struct it captured; bound in a loop, one is freed twice.
+//   ARMED: LOFT_LEAK_CHECK=1 LOFT_NATIVE_LEAK_CHECK=1 LOFT_POISON=1.
+//   HOLDS: every assertion passes on both backends, nothing leaks, nothing is freed twice.
+struct P { a: integer }
+fn made(j: integer) -> fn() -> integer { p = P { a: j }; fn() -> integer { p.a } }
+fn copy(f: fn() -> integer) -> fn() -> integer { q = P { a: f() }; fn() -> integer { q.a } }
+fn listed(f: fn() -> integer) -> fn() -> integer { v = [f(), 5]; fn() -> integer { v[0] ?? 0 } }
+fn either(c: boolean, f: fn() -> integer) -> fn() -> integer { if c { made(9) } else { f } }
+fn pick(n: integer, f: fn() -> integer, g: fn() -> integer) -> fn() -> integer {
+  if n == 0 { return f; }
+  if n == 1 { return g; }
+  made(9)
+}
+
+fn test_the_callee_answers_it_or_releases_it() {
+  f = made(4);
+  assert_eq(either(false, copy(f))(), 4, "handed back");
+  assert_eq(either(true, copy(f))(), 9, "released, and one of its own answered");
+  assert_eq(either(true, copy(copy(f)))() * 10 + either(false, copy(copy(f)))(), 94, "one made from another");
+  assert_eq(either(true, listed(f))() * 10 + either(false, listed(f))(), 94, "over a vector");
+  assert_eq(f(), 4, "the one lent is untouched");
+}
+
+fn test_every_arm_makes_one() {
+  f = made(4);
+  s = 0;
+  for i in 0..3 {
+    s = s * 10 + either(i == 1, if i == 0 { copy(f) } else { made(2) })();
+  }
+  assert_eq(s * 10 + f(), 4924, "copied, its own, made");
+}
+
+fn test_two_parameters() {
+  f = made(4);
+  s = pick(0, copy(f), made(5))() * 100 + pick(1, copy(f), made(5))() * 10 + pick(2, copy(f), copy(f))();
+  assert_eq(s * 10 + f(), 4594, "the first, the second, neither");
+}
+
+fn on(c: boolean, f: fn() -> integer) -> fn() -> integer { either(c, f) }
+fn seen(c: boolean, f: fn() -> integer) -> fn() -> integer { if f() > 100 { return made(0); } either(c, f) }
+fn one_arm(c: boolean, f: fn() -> integer) -> fn() -> integer { if c { either(c, f) } else { made(1) } }
+fn down(n: integer, f: fn() -> integer) -> fn() -> integer { if n == 0 { f } else { down(n - 1, copy(f)) } }
+fn leaf(c: boolean, f: fn() -> integer) -> fn() -> integer { if c { made(9) } else { copy(f) } }
+
+fn test_the_callee_hands_it_on() {
+  f = made(4);
+  assert_eq(on(false, copy(f))() * 10 + on(true, copy(f))(), 49, "to another function");
+  assert_eq(seen(false, copy(f))() * 10 + seen(true, copy(f))(), 49, "after a call of it");
+  assert_eq(one_arm(false, copy(f))() * 10 + one_arm(true, copy(f))(), 19, "in one arm");
+  assert_eq(down(0, copy(f))() * 10 + down(3, copy(f))(), 44, "to itself, a new one each time");
+  assert_eq(leaf(false, copy(f))() * 10 + leaf(true, copy(f))(), 49, "only calls it");
+  assert_eq(f(), 4, "the one lent is untouched");
+}
+
+fn from(c: boolean) -> fn() -> integer { f = made(4); either(c, copy(f)) }
+
+fn test_what_holds_the_answer() {
+  a = from(false);
+  b = from(true);
+  q = P { a: 77 };
+  assert_eq((a() * 10 + b()) * 100 + q.a, 4977, "past the frame of the one lent");
+  f = made(4);
+  s = 0;
+  for i in 0..3 {
+    a = either(i == 1, copy(f));
+    s = s * 10 + a();
+  }
+  assert_eq(s, 494, "each displaces the last");
+  k = either(true, copy(f));
+  g = fn() -> integer { k() + f() };
+  assert_eq(g() * 100 + f(), 1304, "captured");
+}
+
+fn same(f: fn() -> integer) -> fn() -> integer { f }
+
+fn test_a_named_one_stays_with_its_owner() {
+  f = made(4);
+  a = either(false, f);
+  b = either(true, f);
+  assert_eq(a() * 10 + b(), 49, "lent, and answered under another name");
+  c = pick(0, f, copy(f));
+  assert_eq(c() * 10 + f(), 44, "beside one with no name");
+  d = either(false, same(f));
+  assert_eq(d() * 10 + f(), 44, "handed back on the way");
+}

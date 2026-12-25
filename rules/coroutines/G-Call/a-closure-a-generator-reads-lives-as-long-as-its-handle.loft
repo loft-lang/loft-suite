@@ -1,0 +1,224 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-G-Call` — `f = mk(1); h = f(5); f = mk(9); h#next`: a generator's body runs after its call
+// returned, and it reads the closure it was called through and each closure it was handed.  So
+// that closure, with what it captured, lives until the handle ends, whatever becomes of the name
+// it was called through: bound again, ended with its block or its function, or never there.
+//
+// Axes it MOVES: how the closure reaches the frame (called through a local, a parameter, a call's
+//   answer; handed as one argument, as two, the same one twice); what becomes of the name (bound
+//   again before, between and after the steps, on one path, in a loop, ended while the handle is
+//   returned in a struct, kept by a second name); what is captured (a scalar, a text, a vector, a
+//   struct, a parameter; a record with a drop hook is the cell under `G-Hold`); how many handles are live at once.
+// Axes it HOLDS FIXED: the handle is kept in a local, a struct field or a vector; the name and the
+//   captures are not read again after a handle that leaves its function was made.
+// Values are worked out by hand: `mk(k)(m)` yields `k * m`, `(k + 1) * m`, `(k + 2) * m`, and
+// `line(a, b)(q)` is `q * a + b`.
+//
+// @falsified-at: 4f8ea80fb8 — interpret exit 1 -> 0, interpret 10 assertion failures -> 0, native exit 1 -> 0,
+//   native 20 assertion failures -> 0
+// CHANNEL: the assertions, on both backends; the store records report it with the cure off
+//   (`LOFT_NO_CLOSURE_OUTLIVES`).
+// ARMED: `LOFT_LEAK_CHECK=1` and `LOFT_NATIVE_LEAK_CHECK=1` (the suite arms both).
+// HOLDS: every assertion passes, nothing leaks and nothing is freed twice.
+struct S { g: iterator<integer> }
+
+fn mk(k: integer) -> fn(integer) -> iterator<integer> {
+  big = [k, k + 1, k + 2];
+  fn(m: integer) -> iterator<integer> { for b in big { yield b * m; } }
+}
+fn line(a: integer, b: integer) -> fn(integer) -> integer {
+  x = [a, b];
+  fn(q: integer) -> integer { q * x[0]! + x[1]! }
+}
+fn each(f: fn(integer) -> integer) -> iterator<integer> { for i in 1..4 { yield f(i); } }
+fn both(a: fn(integer) -> integer, b: fn(integer) -> integer) -> iterator<integer> {
+  for i in 1..4 { yield a(i) * 100 + b(i); }
+}
+
+// ── the name is bound again while the handle lives ──
+#test
+fn test_bound_again_before_the_first_step() {
+  f = mk(1); h = f(5); f = mk(9);
+  assert("{h#next} {h#next} {h#next}" == "5 10 15", "the first closure is read");
+}
+#test
+fn test_bound_again_between_two_steps() {
+  f = mk(1); h = f(5); a = h#next; f = mk(9);
+  assert("{a} {h#next} {h#next}" == "5 10 15", "both sides of the bind");
+}
+#test
+fn test_two_handles_each_with_its_own() {
+  f = mk(1); h = f(5); f = mk(2); j = f(5); f = mk(3);
+  assert("{h#next} {j#next} {h#next} {j#next}" == "5 10 10 15", "two closures, two handles");
+}
+#test
+fn test_two_handles_of_one_closure() {
+  f = mk(1); a = f(1); b = f(2); f = mk(5); c = f(1);
+  assert("{a#next} {b#next} {a#next} {b#next} {c#next}" == "1 2 2 4 5", "one closure, two handles");
+}
+#test
+fn test_bound_again_in_a_loop_after_the_call() {
+  f = mk(1); h = f(5);
+  for i in 0..3 { f = mk(10 * i); }
+  c = f(1);
+  assert("{h#next} {h#next} {c#next}" == "5 10 20", "a loop of binds");
+}
+#test
+fn test_called_and_bound_again_in_each_pass() {
+  f = mk(1); s = 0;
+  for i in 0..3 { h = f(1); f = mk(10 * i); s += h#next! + h#next!; }
+  assert(s == 25, "each pass reads the closure of its call: {s}");
+}
+fn on_one_path(c: boolean) -> integer {
+  f = mk(1); h = f(5);
+  if c { f = mk(9); }
+  a = h#next!; b = h#next!; j = f(1); d = j#next!;
+  a + b + d
+}
+#test
+fn test_bound_again_on_one_path() {
+  assert("{on_one_path(true)} {on_one_path(false)}" == "24 16", "taken and not taken");
+}
+#test
+fn test_a_second_name_keeps_it() {
+  f = mk(1); h = f(1); k = f; f = mk(5); c = f(1); d = k(3);
+  assert("{h#next} {d#next} {c#next}" == "1 3 5", "the second name still calls it");
+}
+fn words(k: text) -> fn(integer) -> iterator<text> {
+  fn(m: integer) -> iterator<text> { for i in 0..3 { yield "{k}{m + i}"; } }
+}
+#test
+fn test_a_captured_text() {
+  f = words("ab"); h = f(5); f = words("zz");
+  assert("{h#next} {h#next}" == "ab5 ab6", "the text of the first");
+}
+#test
+fn test_the_name_ends_with_a_block() {
+  h = mk(7)(1);
+  { f = mk(1); h = f(5); }
+  x = [8, 8, 8];
+  assert("{h#next} {h#next} {len(x)}" == "5 10 3", "the block of the name is over");
+}
+#test
+fn test_a_handed_closure_bound_again() {
+  f = line(3, 4); h = each(f); f = line(9, 10);
+  assert("{h#next} {h#next} {f(1)}" == "7 10 19", "an argument is read as long");
+}
+
+// ── nothing in the caller names the closure ──
+#test
+fn test_called_through_an_answer() {
+  h = mk(1)(5);
+  s = 0;
+  #ends "the generator yields a fixed count"
+  for x in mk(1)(5) { s += x; }
+  assert("{h#next} {h#next} {s}" == "5 10 30", "a handle kept and a loop");
+}
+#test
+fn test_handed_an_answer() {
+  h = each(line(3, 4));
+  s = 0;
+  #ends "the generator yields a fixed count"
+  for x in each(line(3, 4)) { s += x; }
+  assert("{h#next} {h#next} {s}" == "7 10 30", "a handle kept and a loop");
+}
+
+// ── the handle leaves the function its closure was made in ──
+fn leaves() -> S { f = mk(1); S { g: f(5) } }
+fn leaves_bound_on_one_path(c: boolean) -> S { f = mk(5); if c { f = mk(8); } S { g: f(1) } }
+fn leaves_with_an_argument() -> S { f = line(3, 4); S { g: each(f) } }
+fn leaves_with_two() -> S { a = line(1, 2); b = line(2, 3); S { g: both(a, b) } }
+fn leaves_with_one_twice() -> S { a = line(1, 2); S { g: both(a, a) } }
+fn leaves_with_a_lambda(k: integer) -> S { x = [k]; S { g: each(fn(q: integer) -> integer { q + x[0]! }) } }
+fn leaves_through_a_parameter(f: fn(integer) -> iterator<integer>) -> S { S { g: f(5) } }
+#test
+fn test_a_handle_in_a_struct() {
+  s = leaves();
+  y = [1, 1];
+  assert("{s.g#next} {s.g#next} {len(y)}" == "5 10 2", "called through a local");
+  t = leaves_bound_on_one_path(true); u = leaves_bound_on_one_path(false);
+  assert("{t.g#next} {u.g#next} {t.g#next} {u.g#next}" == "8 5 9 6", "bound on one path");
+  a = leaves_with_an_argument();
+  assert("{a.g#next} {a.g#next} {len(y)}" == "7 10 2", "handed on");
+  b = leaves_with_two();
+  assert("{b.g#next} {b.g#next}" == "305 407", "two closures, one frame");
+  c = leaves_with_one_twice();
+  assert("{c.g#next} {c.g#next}" == "303 404", "one closure, twice");
+  d = leaves_with_a_lambda(5);
+  assert("{d.g#next} {d.g#next} {len(y)}" == "6 7 2", "a lambda written in the call");
+}
+#test
+fn test_a_handle_through_a_parameter() {
+  q = mk(1);
+  s = leaves_through_a_parameter(q);
+  t = leaves_through_a_parameter(mk(2));
+  assert("{s.g#next} {t.g#next} {s.g#next} {t.g#next}" == "5 10 10 15", "the caller's closure");
+}
+#test
+fn test_a_handle_run_to_its_end() {
+  s = leaves(); n = 0;
+  for v in s.g { n += v; }
+  y = [7];
+  assert("{n} {len(y)}" == "30 1", "released at the end of the run");
+}
+#test
+fn test_a_handle_of_each_pass_in_a_vector() {
+  v: vector<iterator<integer>> = [];
+  for i in 0..3 { f = mk(i); v += [f(1)]; }
+  t = 0;
+  for j in 0..3 { g = v[j]; a = g#next!; b = g#next!; t = t * 100 + a * 10 + b; }
+  assert(t == 11223, "a closure for each: {t}");
+}
+
+// ── a lambda built where its handle is made: what it captured goes with it ──
+struct D { n: integer }
+fn lambda_over_a_vector(k: integer) -> S {
+  x = [k, k + 1];
+  f = fn(m: integer) -> iterator<integer> { for b in x { yield b * m; } };
+  S { g: f(5) }
+}
+fn lambda_over_a_struct(k: integer) -> S {
+  d = D { n: k };
+  f = fn(m: integer) -> iterator<integer> { for i in 1..4 { yield i * m * d.n; } };
+  S { g: f(2) }
+}
+fn lambda_over_a_text(k: integer) -> S {
+  d = "abc{k}";
+  f = fn(m: integer) -> iterator<integer> { for i in 1..4 { yield i * m * len(d); } };
+  S { g: f(2) }
+}
+fn lambda_over_a_parameter(d: vector<integer>) -> S {
+  f = fn(m: integer) -> iterator<integer> { for b in d { yield b * m; } };
+  S { g: f(2) }
+}
+fn a_lambda_on_each_path(c: boolean) -> S {
+  x = [1, 2]; z = [3, 4];
+  f = fn(m: integer) -> iterator<integer> { for b in x { yield b * m; } };
+  if c { f = fn(m: integer) -> iterator<integer> { for b in z { yield b * m; } }; }
+  S { g: f(5) }
+}
+#test
+fn test_a_lambda_and_its_captures() {
+  s = lambda_over_a_vector(1);
+  y = [7, 7, 7];
+  assert("{s.g#next} {s.g#next} {len(y)}" == "5 10 3", "a vector");
+  t = lambda_over_a_struct(4);
+  assert("{t.g#next} {t.g#next} {len(y)}" == "8 16 3", "a struct");
+  u = lambda_over_a_text(4);
+  assert("{u.g#next} {u.g#next}" == "8 16", "a text");
+  v = [4, 8];
+  w = lambda_over_a_parameter(v);
+  assert("{w.g#next} {w.g#next} {len(v)}" == "8 16 2", "a parameter stays the caller's");
+  a = a_lambda_on_each_path(true); b = a_lambda_on_each_path(false);
+  assert("{a.g#next} {b.g#next} {a.g#next} {b.g#next}" == "15 5 20 10", "one of two");
+}
+#test
+fn test_the_captures_read_on_by_the_caller() {
+  x = [1, 2];
+  f = fn(m: integer) -> iterator<integer> { for b in x { yield b * m; } };
+  h = f(5);
+  x += [3];
+  assert("{h#next} {h#next} {h#next} {len(x)}" == "5 10 15 3", "one vector, read by both");
+}

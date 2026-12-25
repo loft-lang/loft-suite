@@ -1,0 +1,149 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// loft#2961, `@FR-L-CapOwn` — A CLOSURE RETURNED FROM INSIDE A LOOP TAKES WHAT IT CAPTURED ALONG,
+// ON THE PATH THAT BUILT IT AND ON NO OTHER.
+//
+// The closure comes through a branch or a `match`: a lambda over a vector of the pass on one path, and
+// a call's answer or another lambda on the other.  What the lambda captured leaves with it, and where
+// the call's answer leaves the vector is the frame's to release.
+//
+// Each answer is worked out by hand and stands beside its assert.
+//
+// @catches: LOFT_NO_PASS_HANDOVER — the frame frees the vector the closure left with
+// @falsified-at: f5688e67f3 — interpret exit 101 -> 0, interpret panicked -> clean, native exit 139 -> 0
+// CHANNEL: the store check (a freed store read, a store left at exit), then the asserts.
+// WITNESS: main reports a freed store; each assert prints the value it got.
+// HOLDS: every shape compiles and answers its hand-computed value on both backends.
+struct P { a: integer }
+struct H { f: fn(integer) -> integer }
+
+fn zero() -> H { H { f: fn(q: integer) -> integer { q } } }
+fn made(k: integer) -> fn(integer) -> integer { p = P { a: k }; fn(q: integer) -> integer { q + p.a } }
+fn vec(k: integer, i: integer) -> vector<integer> { [k, i] }
+fn same(v: vector<integer>) -> vector<integer> { v }
+
+fn s_both_lambdas(k: integer) -> fn(integer) -> integer { for i in 0..3 { x = [k, i]; g = if i == 1 { fn(q: integer) -> integer { q + x[0]! } } else { fn(q: integer) -> integer { q + x[0]! + x[1]! } }; if i == 2 { return g; } } made(0) }
+
+fn s_call_returned(k: integer) -> fn(integer) -> integer { for i in 0..3 { x = [k, i]; g = if i == 1 { made(i) } else { fn(q: integer) -> integer { q + x[0]! + x[1]! } }; if i == 1 { return g; } } made(0) }
+
+fn s_return_in_arm(k: integer) -> fn(integer) -> integer { for i in 0..3 { x = [k, i]; if i == 2 { return if k == 1 { made(i) } else { fn(q: integer) -> integer { q + x[0]! + x[1]! } }; } } made(0) }
+
+fn s_kept_break(k: integer) -> fn(integer) -> integer { r = made(0); for i in 0..3 { x = [k, i]; g = if i == 1 { made(i) } else { fn(q: integer) -> integer { q + x[0]! + x[1]! } }; if i == 2 { r = g; break; } } r }
+
+fn s_x_read_after(k: integer) -> fn(integer) -> integer { for i in 0..3 { x = [k, i]; g = if i == 1 { made(i) } else { fn(q: integer) -> integer { q + x[0]! + x[1]! } }; if i == 2 { assert_eq(len(x), 2, "x"); return g; } } made(0) }
+
+fn s_tail_lambda(k: integer) -> fn(integer) -> integer { for i in 0..3 { x = [k, i]; g = if i == 1 { made(i) } else { fn(q: integer) -> integer { q + x[0]! + x[1]! } }; if i == 2 { return g; } } fn(q: integer) -> integer { q } }
+
+fn s_match(k: integer) -> fn(integer) -> integer { for i in 0..3 { x = [k, i]; g = match i { 0 => made(9), 1 => made(8), _ => fn(q: integer) -> integer { q + x[0]! + x[1]! } }; if i == 2 { return g; } } made(0) }
+
+fn s_nested(k: integer) -> fn(integer) -> integer { for i in 0..3 { x = [k, i]; g = if i == 1 { made(i) } else { if k == 5 { fn(q: integer) -> integer { q + x[0]! + x[1]! } } else { made(3) } }; if i == 2 { return g; } } made(0) }
+
+fn s_inner(k: integer) -> fn(integer) -> integer { for i in 0..3 { for j in 0..2 { x = [k, j]; g = if j == 0 { made(i) } else { fn(q: integer) -> integer { q + x[0]! + x[1]! } }; if i == 1 && j == 1 { return g; } } } made(0) }
+
+fn s_outer_vec(k: integer) -> fn(integer) -> integer { for i in 0..3 { x = [k, i]; for j in 0..2 { g = if j == 0 { made(i) } else { fn(q: integer) -> integer { q + x[0]! + x[1]! } }; if i == 1 && j == 1 { return g; } } } made(0) }
+
+fn s_struct(k: integer) -> fn(integer) -> integer { for i in 0..3 { p = P { a: k + i }; g = if i == 1 { made(i) } else { fn(q: integer) -> integer { q + p.a } }; if i == 2 { return g; } } made(0) }
+
+fn s_two_vecs(k: integer) -> fn(integer) -> integer { for i in 0..3 { x = [k, i]; y = [i, i]; g = if i == 1 { fn(q: integer) -> integer { q + y[0]! } } else { fn(q: integer) -> integer { q + x[0]! + x[1]! } }; if i == 2 { return g; } } made(0) }
+
+fn s_two_vecs_other(k: integer) -> fn(integer) -> integer { for i in 0..3 { x = [k, i]; y = [i, i]; g = if i == 1 { fn(q: integer) -> integer { q + y[0]! } } else { fn(q: integer) -> integer { q + x[0]! + x[1]! } }; if i == 1 { return g; } } made(0) }
+
+fn s_two_returns(k: integer) -> fn(integer) -> integer { for i in 0..3 { x = [k, i]; g = if i == 0 { made(i) } else { fn(q: integer) -> integer { q + x[0]! + x[1]! } }; if k == 4 { return g; } if i == 1 { return g; } } made(0) }
+
+fn s_both_captured(k: integer) -> fn(integer) -> integer { for i in 0..3 { x = [k, i]; y = [i, 1]; g = if i == 1 { made(i) } else { fn(q: integer) -> integer { q + x[0]! + y[1]! } }; if i == 2 { return g; } } made(0) }
+
+fn s_while(k: integer) -> fn(integer) -> integer { i = 0; while i < 3 { x = [k, i]; g = if i == 1 { made(i) } else { fn(q: integer) -> integer { q + x[0]! + x[1]! } }; if i == 2 { return g; } i += 1; } made(0) }
+
+fn s_never(k: integer) -> fn(integer) -> integer { for i in 0..3 { x = [k, i]; g = if i == 1 { made(i) } else { fn(q: integer) -> integer { q + x[0]! + x[1]! } }; if i == 7 { return g; } } made(0) }
+
+fn s_first_pass(k: integer) -> fn(integer) -> integer { for i in 0..3 { x = [k, i]; g = if i == 1 { made(i) } else { fn(q: integer) -> integer { q + x[0]! + x[1]! } }; if i == 0 { return g; } } made(0) }
+
+fn s_called_first(k: integer) -> fn(integer) -> integer { t = 0; for i in 0..3 { x = [k, i]; g = if i == 1 { made(i) } else { fn(q: integer) -> integer { q + x[0]! + x[1]! } }; t += g(0); if t > 10 { return g; } } made(0) }
+
+fn s_returned(k: integer) -> fn(integer) -> integer { for i in 0..3 { x = [i, k]; if i == 2 { x = [k, i]; } g = if i == 1 { made(i) } else { fn(q: integer) -> integer { q + x[1]! } }; if i == 2 { return g; } } made(0) }
+
+// A closure's store is freed and another vector takes its place before the answer is checked.
+fn main() {
+  for z in 0..3 {
+    a_s_both_lambdas = s_both_lambdas(5)(1);
+    n_s_both_lambdas = [z, z, z];
+    assert_eq(len(n_s_both_lambdas), 3, "room");
+    assert_eq(a_s_both_lambdas, 8, "both_lambdas");
+    a_s_call_returned = s_call_returned(5)(1);
+    n_s_call_returned = [z, z, z];
+    assert_eq(len(n_s_call_returned), 3, "room");
+    assert_eq(a_s_call_returned, 2, "call_returned");
+    a_s_return_in_arm = s_return_in_arm(5)(1);
+    n_s_return_in_arm = [z, z, z];
+    assert_eq(len(n_s_return_in_arm), 3, "room");
+    assert_eq(a_s_return_in_arm, 8, "return_in_arm");
+    a_s_kept_break = s_kept_break(5)(1);
+    n_s_kept_break = [z, z, z];
+    assert_eq(len(n_s_kept_break), 3, "room");
+    assert_eq(a_s_kept_break, 8, "kept_break");
+    a_s_x_read_after = s_x_read_after(5)(1);
+    n_s_x_read_after = [z, z, z];
+    assert_eq(len(n_s_x_read_after), 3, "room");
+    assert_eq(a_s_x_read_after, 8, "x_read_after");
+    a_s_tail_lambda = s_tail_lambda(5)(1);
+    n_s_tail_lambda = [z, z, z];
+    assert_eq(len(n_s_tail_lambda), 3, "room");
+    assert_eq(a_s_tail_lambda, 8, "tail_lambda");
+    a_s_match = s_match(5)(1);
+    n_s_match = [z, z, z];
+    assert_eq(len(n_s_match), 3, "room");
+    assert_eq(a_s_match, 8, "match");
+    a_s_nested = s_nested(5)(1);
+    n_s_nested = [z, z, z];
+    assert_eq(len(n_s_nested), 3, "room");
+    assert_eq(a_s_nested, 8, "nested");
+    a_s_inner = s_inner(5)(1);
+    n_s_inner = [z, z, z];
+    assert_eq(len(n_s_inner), 3, "room");
+    assert_eq(a_s_inner, 7, "inner");
+    a_s_outer_vec = s_outer_vec(5)(1);
+    n_s_outer_vec = [z, z, z];
+    assert_eq(len(n_s_outer_vec), 3, "room");
+    assert_eq(a_s_outer_vec, 7, "outer_vec");
+    a_s_struct = s_struct(5)(1);
+    n_s_struct = [z, z, z];
+    assert_eq(len(n_s_struct), 3, "room");
+    assert_eq(a_s_struct, 8, "struct");
+    a_s_two_vecs = s_two_vecs(5)(1);
+    n_s_two_vecs = [z, z, z];
+    assert_eq(len(n_s_two_vecs), 3, "room");
+    assert_eq(a_s_two_vecs, 8, "two_vecs");
+    a_s_two_vecs_other = s_two_vecs_other(5)(1);
+    n_s_two_vecs_other = [z, z, z];
+    assert_eq(len(n_s_two_vecs_other), 3, "room");
+    assert_eq(a_s_two_vecs_other, 2, "two_vecs_other");
+    a_s_two_returns = s_two_returns(5)(1);
+    n_s_two_returns = [z, z, z];
+    assert_eq(len(n_s_two_returns), 3, "room");
+    assert_eq(a_s_two_returns, 7, "two_returns");
+    a_s_both_captured = s_both_captured(5)(1);
+    n_s_both_captured = [z, z, z];
+    assert_eq(len(n_s_both_captured), 3, "room");
+    assert_eq(a_s_both_captured, 7, "both_captured");
+    a_s_while = s_while(5)(1);
+    n_s_while = [z, z, z];
+    assert_eq(len(n_s_while), 3, "room");
+    assert_eq(a_s_while, 8, "while");
+    a_s_never = s_never(5)(1);
+    n_s_never = [z, z, z];
+    assert_eq(len(n_s_never), 3, "room");
+    assert_eq(a_s_never, 1, "never");
+    a_s_first_pass = s_first_pass(5)(1);
+    n_s_first_pass = [z, z, z];
+    assert_eq(len(n_s_first_pass), 3, "room");
+    assert_eq(a_s_first_pass, 6, "first_pass");
+    a_s_called_first = s_called_first(5)(1);
+    n_s_called_first = [z, z, z];
+    assert_eq(len(n_s_called_first), 3, "room");
+    assert_eq(a_s_called_first, 8, "called_first");
+    a_s_returned = s_returned(5)(1);
+    n_s_returned = [z, z, z];
+    assert_eq(len(n_s_returned), 3, "room");
+    assert_eq(a_s_returned, 3, "returned");
+  }
+}
