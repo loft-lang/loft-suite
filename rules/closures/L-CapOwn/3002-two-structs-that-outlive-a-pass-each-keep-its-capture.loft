@@ -1,0 +1,166 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @catches: LOFT_NO_PASS_SETTLE — what the two closures captured is released early, or never.
+//
+// loft#3002, `@FR-L-CapOwn` — TWO STRUCTS THAT OUTLIVE A LOOP PASS EACH KEEP WHAT THEIR CLOSURE
+// CAPTURED IN IT.
+//
+// `h = H { f: … }; if c { j = H { f: … } }`, both closures over the pass's `x`: which struct reads
+// that `x` last is the run's to say.  Each reads the `x` of the pass that built it, however many
+// passes run after, and nothing is left behind.
+//
+// Axes this file MOVES: which build is under a condition; the capture (a vector, a struct, a vector
+// of records with text); a write by the pass after the builds; the pass that keeps a struct (each,
+// one, none); how the pass ends (goes on, `continue`, `break`, a `break` out of two loops, `return`).
+// Axes it HOLDS FIXED: the closures only read `x`, and both structs stay in their frame.
+//
+// In every function pass `i` makes `x = [i, 30 + i]` (or a record of the two): the closure in `h`
+// answers `30 + i` and the one in `j` answers `i`, so the answer is `h * 100 + j`.  Before any build
+// each answers 7.
+//
+// @falsified-at: f5688e67f3 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 1 assertion failures -> 0
+// CHANNEL: the asserts; with the switch above, the store check too.
+// WITNESS: main and the switch both read a released store in `structs`, then answer 3303 for
+//   `skips(4)`; with the switch `one_if(5)` and `other_if(5)` leave a vector behind.
+// HOLDS: `one_if` and `other_if` on main; `both_plain`, `written_after`, `stops`, `stops_outer`, `returns` and `texts`, right on both.
+struct H { f: fn(integer) -> integer }
+struct S { a: integer, b: integer }
+struct T { a: integer, b: text }
+
+fn one_if(n: integer) -> integer {
+  h = H { f: fn(q: integer) -> integer { q + 7 } };
+  j = H { f: fn(q: integer) -> integer { q + 7 } };
+  for i in 0..n {
+    x = [i, 30 + i];
+    h = H { f: fn(q: integer) -> integer { q + x[1]! } };
+    if i == 1 { j = H { f: fn(q: integer) -> integer { q + x[0]! } }; }
+  }
+  h.f(0) * 100 + j.f(0)
+}
+
+fn other_if(n: integer) -> integer {
+  h = H { f: fn(q: integer) -> integer { q + 7 } };
+  j = H { f: fn(q: integer) -> integer { q + 7 } };
+  for i in 0..n {
+    x = [i, 30 + i];
+    if i == 1 { h = H { f: fn(q: integer) -> integer { q + x[1]! } }; }
+    j = H { f: fn(q: integer) -> integer { q + x[0]! } };
+  }
+  h.f(0) * 100 + j.f(0)
+}
+
+fn both_plain(n: integer) -> integer {
+  h = H { f: fn(q: integer) -> integer { q + 7 } };
+  j = H { f: fn(q: integer) -> integer { q + 7 } };
+  for i in 0..n {
+    x = [i, 30 + i];
+    h = H { f: fn(q: integer) -> integer { q + x[1]! } };
+    j = H { f: fn(q: integer) -> integer { q + x[0]! } };
+  }
+  h.f(0) * 100 + j.f(0)
+}
+
+fn written_after(n: integer) -> integer {
+  h = H { f: fn(q: integer) -> integer { q + 7 } };
+  j = H { f: fn(q: integer) -> integer { q + 7 } };
+  for i in 0..n {
+    x = [i, 30 + i];
+    h = H { f: fn(q: integer) -> integer { q + x[1]! } };
+    j = H { f: fn(q: integer) -> integer { q + x[0]! } };
+    x[0] = 50;
+    x[1] = 70;
+  }
+  h.f(0) * 100 + j.f(0)
+}
+
+fn skips(n: integer) -> integer {
+  h = H { f: fn(q: integer) -> integer { q + 7 } };
+  j = H { f: fn(q: integer) -> integer { q + 7 } };
+  for i in 0..n {
+    x = [i, 30 + i];
+    if i == 3 { continue; }
+    h = H { f: fn(q: integer) -> integer { q + x[1]! } };
+    if i == 2 { continue; }
+    j = H { f: fn(q: integer) -> integer { q + x[0]! } };
+  }
+  h.f(0) * 100 + j.f(0)
+}
+
+fn stops(n: integer) -> integer {
+  h = H { f: fn(q: integer) -> integer { q + 7 } };
+  j = H { f: fn(q: integer) -> integer { q + 7 } };
+  for i in 0..n {
+    x = [i, 30 + i];
+    h = H { f: fn(q: integer) -> integer { q + x[1]! } };
+    j = H { f: fn(q: integer) -> integer { q + x[0]! } };
+    if i == 2 { break; }
+  }
+  h.f(0) * 100 + j.f(0)
+}
+
+fn stops_outer(n: integer) -> integer {
+  h = H { f: fn(q: integer) -> integer { q + 7 } };
+  j = H { f: fn(q: integer) -> integer { q + 7 } };
+  for i in 0..n {
+    x = [i, 30 + i];
+    h = H { f: fn(q: integer) -> integer { q + x[1]! } };
+    j = H { f: fn(q: integer) -> integer { q + x[0]! } };
+    for k in 0..3 { if i == 2 && k == 1 { i#break; } }
+  }
+  h.f(0) * 100 + j.f(0)
+}
+
+fn returns(n: integer) -> integer {
+  h = H { f: fn(q: integer) -> integer { q + 7 } };
+  j = H { f: fn(q: integer) -> integer { q + 7 } };
+  for i in 0..n {
+    x = [i, 30 + i];
+    h = H { f: fn(q: integer) -> integer { q + x[1]! } };
+    j = H { f: fn(q: integer) -> integer { q + x[0]! } };
+    if i == 2 { return h.f(0) * 100 + j.f(0); }
+  }
+  h.f(0) * 100 + j.f(0) + 9000
+}
+
+fn structs(n: integer) -> integer {
+  h = H { f: fn(q: integer) -> integer { q + 7 } };
+  j = H { f: fn(q: integer) -> integer { q + 7 } };
+  for i in 0..n {
+    x = S { a: i, b: 30 + i };
+    h = H { f: fn(q: integer) -> integer { q + x.b } };
+    if i != 3 { j = H { f: fn(q: integer) -> integer { q + x.a } }; }
+  }
+  h.f(0) * 100 + j.f(0)
+}
+
+fn texts(n: integer) -> integer {
+  h = H { f: fn(q: integer) -> integer { q + 7 } };
+  j = H { f: fn(q: integer) -> integer { q + 7 } };
+  for i in 0..n {
+    x = [T { a: i, b: "s{i}s" }, T { a: 30 + i, b: "tttt" }];
+    h = H { f: fn(q: integer) -> integer { q + x[1]!.a + len(x[1]!.b) } };
+    j = H { f: fn(q: integer) -> integer { q + x[0]!.a + len(x[0]!.b) } };
+  }
+  h.f(0) * 100 + j.f(0)
+}
+
+fn main() {
+  assert(structs(4) == 3302, "structs(4): {structs(4)}");
+  // No pass, then the last pass builds `h` and pass 1 builds `j`.
+  assert(one_if(0) == 707, "one_if(0): {one_if(0)}");
+  assert(one_if(1) == 3007, "one_if(1): {one_if(1)}");
+  assert(one_if(5) == 3401, "one_if(5): {one_if(5)}");
+  assert(other_if(5) == 3104, "other_if(5): {other_if(5)}");
+  assert(both_plain(4) == 3303, "both_plain(4): {both_plain(4)}");
+  // Both closures read the pass's own `x`, written after they were built.
+  assert(written_after(4) == 7050, "written_after(4): {written_after(4)}");
+  // `h` is last built in pass 4 and so is `j`; without that pass, in passes 2 and 1.
+  assert(skips(5) == 3404, "skips(5): {skips(5)}");
+  assert(skips(4) == 3201, "skips(4): {skips(4)}");
+  assert(stops(5) == 3202, "stops(5): {stops(5)}");
+  assert(stops_outer(5) == 3202, "stops_outer(5): {stops_outer(5)}");
+  assert(returns(5) == 3202, "returns(5): {returns(5)}");
+  assert(returns(2) == 12101, "returns(2): {returns(2)}");
+  // 33 + 4 and 3 + 3.
+  assert(texts(4) == 3706, "texts(4): {texts(4)}");
+}
