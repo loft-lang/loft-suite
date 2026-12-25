@@ -1,0 +1,143 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// loft#3040, `@FR-B-Scope` with `@FR-O-Complete` — a name whose type runs a hook is a local apart per
+// block, and each views what its own binds view: a loop variable, a `&` link or a hidden cursor whose
+// name is bound again further down never releases the record it only looks at.
+//
+// Every expected sequence is worked out by hand: `D<id>` a release, any other letter a read.
+//
+// @falsified-at: 47c7f67182 — interpret exit 3 -> 0, native exit 3 -> 0
+// CHANNEL: the hook order each test asserts, and a read of a released store, which ends the run.
+// ARMED: no instrument — each release is written to this guard's own trace file.
+//   `LOFT_NO_BLOCK_HOOK_VIEWS=1` brings the defect back.
+// WITNESS: `a_loop_then_a_link` releases each element the loop visits.
+// HOLDS: `another_name`, whose link has a name of its own.
+// @catches: LOFT_NO_BLOCK_HOOK_VIEWS
+
+fn trace_path() -> text { return "loft_view_bound_again_trace.tmp"; }
+
+fn note(s: text) {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  if cur != "" { cur += ","; }
+  cur += s;
+  bytes: vector<u8> = [];
+  for c in cur { bytes += [c as u8 ?? 0]; }
+  if !write_bytes(trace_path(), bytes) { println("trace write failed"); }
+}
+
+fn drain() -> text {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  empty: vector<u8> = [];
+  if !write_bytes(trace_path(), empty) { println("trace clear failed"); }
+  return cur;
+}
+
+struct Res { id: integer }
+operator drop(self: Res) { note("D{self.id}"); }
+struct Kit { into: integer, r: Res }
+struct Win { kits: vector<Kit>, one: Kit }
+fn kit(into: integer, id: integer) -> Kit { Kit { into: into, r: Res { id: id } } }
+fn win(b: integer) -> Win { Win { kits: [kit(1, b + 1), kit(2, b + 2)], one: kit(3, b + 3) } }
+
+fn another_name(w: Win) { for k in w.kits { note("k{k.r.id}"); } j = &w.kits[0]!; note("e{j.r.id}"); }
+fn a_loop_then_a_link(w: Win) { for k in w.kits { note("k{k.r.id}"); } k = &w.kits[0]!; note("e{k.r.id}"); }
+fn found_at(w: Win, into: integer) -> integer {
+  found = -1;
+  for k in w.kits { if k.into == into { found = k#index; } }
+  k = &w.kits[found];
+  if k == null { return -1; }
+  k.into = 5;
+  found
+}
+#test
+fn test_a_loop_then_a_link() {
+  _ = drain();
+  { w = win(0); another_name(w); }
+  assert_eq(drain(), "k1,k2,e1,D1,D2,D3", "a link with a name of its own");
+  { w = win(0); a_loop_then_a_link(w); }
+  assert_eq(drain(), "k1,k2,e1,D1,D2,D3", "a link with the loop variable's name");
+  { w = win(0); note("f{found_at(w, 2)}"); note("f{found_at(w, 7)}"); note("i{w.kits[1]!.into}"); }
+  assert_eq(drain(), "f1,f-1,i5,D1,D2,D3", "a loop that searches, and a write through the link");
+}
+
+fn two_owners(w: Win, x: Win) {
+  if len(w.kits) == 2 { k = &w.one; note("a{k.r.id}"); }
+  if len(x.kits) == 2 { k = &x.kits[1]!; note("b{k.r.id}"); }
+}
+fn loop_over_one_owner(w: Win, x: Win) {
+  for k in w.kits { if k.into == 2 { break; } note("k{k.r.id}"); }
+  k = &x.one;
+  note("e{k.r.id}");
+}
+#test
+fn test_views_of_two_owners() {
+  _ = drain();
+  { w = win(0); x = win(10); two_owners(w, x); }
+  assert_eq(drain(), "a3,b12,D11,D12,D13,D1,D2,D3", "a block each");
+  { w = win(0); x = win(10); loop_over_one_owner(w, x); }
+  assert_eq(drain(), "k1,e13,D11,D12,D13,D1,D2,D3", "a loop left early, then a link");
+}
+
+fn through_a_view(w: Win) {
+  if len(w.kits) == 2 { v = &w.kits; k = &v[0]!; note("a{k.r.id}"); }
+  if len(w.kits) == 2 { k = &w.one; note("b{k.r.id}"); }
+}
+fn in_a_loop(w: Win) {
+  for q in 0..2 { for k in w.kits { note("k{k.r.id}"); } k = &w.kits[q]!; note("e{k.r.id}"); }
+}
+fn returned_early(w: Win, into: integer) -> integer {
+  for k in w.kits { if k.into == into { return k.r.id; } }
+  k = &w.one;
+  k.r.id
+}
+#test
+fn test_the_way_to_the_view() {
+  _ = drain();
+  { w = win(0); through_a_view(w); }
+  assert_eq(drain(), "a1,b3,D1,D2,D3", "a view of a view");
+  { w = win(0); in_a_loop(w); }
+  assert_eq(drain(), "k1,k2,e1,k1,k2,e2,D1,D2,D3", "both in a loop");
+  { w = win(0); note("r{returned_early(w, 2)}"); note("r{returned_early(w, 9)}"); }
+  assert_eq(drain(), "r2,r3,D1,D2,D3", "a return from the loop");
+}
+
+fn a_captured_loop_variable(w: Win, x: Win) {
+  for k in w.kits { f = fn() -> integer { k.r.id }; note("c{f()}"); }
+  k = &x.one;
+  note("e{k.r.id}");
+}
+#test
+fn test_a_captured_loop_variable() {
+  _ = drain();
+  { w = win(0); x = win(10); a_captured_loop_variable(w, x); }
+  assert_eq(drain(), "c1,c2,e13,D11,D12,D13,D1,D2,D3", "a closure that reads it");
+}
+
+fn a_view_then_a_value(w: Win) {
+  if len(w.kits) == 2 { k = &w.one; note("a{k.r.id}"); }
+  if len(w.kits) == 2 { k = kit(9, 90); note("b{k.r.id}"); }
+  note("z");
+}
+fn a_value_then_a_view(w: Win) {
+  if len(w.kits) == 2 { k = kit(9, 90); note("b{k.r.id}"); }
+  if len(w.kits) == 2 { k = &w.one; note("a{k.r.id}"); }
+  note("z");
+}
+fn between_two_loops(w: Win) {
+  for k in w.kits { note("k{k.r.id}"); }
+  if len(w.kits) == 2 { k = kit(9, 90); note("b{k.r.id}"); }
+  k = &w.one;
+  note("a{k.r.id}");
+}
+#test
+fn test_a_view_beside_a_value() {
+  _ = drain();
+  { w = win(0); a_view_then_a_value(w); }
+  assert_eq(drain(), "a3,b90,D90,z,D1,D2,D3", "a view first");
+  { w = win(0); a_value_then_a_view(w); }
+  assert_eq(drain(), "b90,D90,a3,z,D1,D2,D3", "a value first");
+  { w = win(0); between_two_loops(w); }
+  assert_eq(drain(), "k1,k2,b90,D90,a3,D1,D2,D3", "a value between two views");
+}
