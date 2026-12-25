@@ -1,0 +1,89 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// @FR-B-Copy — A CLOSURE THAT OUTLIVES A PLAIN BIND KEEPS THE BIND'S OWN COPY (loft#3007).
+//
+// `c = o.i; d = o.j` are two copies, so two closure fields may capture one each: they share
+// nothing, and releasing one leaves the other whole.  With `&` they are places in one value, and
+// the two fields are refused (`L-CapFields/3007-…`).
+//
+// Axes this file MOVES: what is bound (a field, an element, a vector, the whole value, a chosen
+// arm, a fresh value on one arm and a place on the other); who writes, and where (the bind, the
+// closure, the source, before the capture or after it); a link to a plain bind; a bind in a loop.
+// Axes it HOLDS FIXED: the value is a local of the function that builds the closures and has no
+// drop hook; the closures are two fields of one struct that leaves the function.
+//
+// `lets_go` calls both closures, replaces the first, fills memory again and calls the second once
+// more: the digits are first, second, second again.  Worked out by hand.
+//
+// @catches: LOFT_NO_VIEWED_VALUE_CAPTURE — each bind stays a view, and both closures release `o`.
+// @falsified-at: f5688e67f3 — interpret exit 1 -> 0, interpret 2 assertion failures -> 0, native exit 1 -> 0, native 4 assertion failures -> 0
+// CHANNEL: the answers, and the use-after-free check, on both backends.
+// WITNESS: `written_by_a_closure` answers 6 for the source there, which nothing wrote.
+// HOLDS: `written_before` and `whole`, whose binds were copies already.
+struct R { n: integer }
+struct O { i: R, j: R, v: vector<R> }
+struct H { a: fn() -> integer, b: fn() -> integer }
+
+fn made() -> O { O { i: R { n: 1 }, j: R { n: 2 }, v: [R { n: 3 }, R { n: 4 }] } }
+fn fresh() -> R { R { n: 9 } }
+
+fn lets_go(h: H) -> integer {
+  x = h.a() * 100 + h.b() * 10;
+  h.a = fn() -> integer { 0 };
+  again = [R { n: 8 }, R { n: 8 }, R { n: 8 }];
+  assert_eq(len(again), 3, "memory is filled again");
+  x + h.b()
+}
+
+fn fields() -> H { o = made(); c = o.i; d = o.j; h = H { a: fn() -> integer { c.n }, b: fn() -> integer { d.n } }; h }
+fn elements() -> H { o = made(); c = o.v[0]!; d = o.v[1]!; h = H { a: fn() -> integer { c.n }, b: fn() -> integer { d.n } }; h }
+fn vectors() -> H { o = made(); c = o.v; d = o.v; h = H { a: fn() -> integer { len(c) }, b: fn() -> integer { d[1]!.n } }; h }
+fn whole() -> H { o = made(); c = o; d = o; c.i.n = 5; h = H { a: fn() -> integer { c.i.n }, b: fn() -> integer { d.i.n } }; h }
+fn chosen(k: integer) -> H {
+  o = made();
+  c = if k == 1 { o.i } else { o.j };
+  d = if k == 1 { fresh() } else { o.i };
+  h = H { a: fn() -> integer { c.n }, b: fn() -> integer { d.n } };
+  h
+}
+fn written_before() -> H { o = made(); c = o.i; d = o.j; c.n = 5; h = H { a: fn() -> integer { c.n }, b: fn() -> integer { d.n } }; assert_eq(o.i.n, 1, "the source keeps its value"); h }
+fn written_after() -> H { o = made(); c = o.i; d = o.j; h = H { a: fn() -> integer { c.n }, b: fn() -> integer { d.n } }; d.n = 7; assert_eq(o.j.n, 2, "the source keeps its value"); h }
+fn source_written() -> H { o = made(); c = o.i; d = o.j; h = H { a: fn() -> integer { c.n }, b: fn() -> integer { d.n } }; o.j.n = 6; h }
+fn a_link_to_a_bind() -> H { o = made(); p = o.i; c = &p; d = o.j; c.n = 8; h = H { a: fn() -> integer { c.n }, b: fn() -> integer { d.n } }; assert_eq(o.i.n * 10 + p.n, 18, "the link wrote the bind"); h }
+fn from_a_loop() -> H {
+  o = made();
+  c = fresh();
+  d = fresh();
+  for e in o.v { if e.n == 3 { c = e; } else { d = e; } }
+  h = H { a: fn() -> integer { c.n }, b: fn() -> integer { d.n } };
+  h
+}
+
+#test
+fn test_two_binds_of_one_value_are_two_values() {
+  assert_eq(lets_go(fields()), 122, "two fields");
+  assert_eq(lets_go(elements()), 344, "two elements");
+  assert_eq(lets_go(vectors()), 244, "one vector, bound twice");
+  assert_eq(lets_go(whole()), 511, "the whole value, bound twice");
+  assert_eq(lets_go(chosen(1)), 199, "a place, and a fresh value");
+  assert_eq(lets_go(chosen(2)), 211, "two chosen places");
+  assert_eq(lets_go(from_a_loop()), 344, "two passes of a loop");
+}
+
+#test
+fn test_a_write_reaches_its_own_side_only() {
+  assert_eq(lets_go(written_before()), 522, "the bind, before the capture");
+  assert_eq(lets_go(written_after()), 177, "the bind, after the capture");
+  assert_eq(lets_go(source_written()), 122, "the source, after the capture");
+  assert_eq(lets_go(a_link_to_a_bind()), 822, "the bind, through a link");
+}
+
+#test
+fn test_written_by_a_closure() {
+  o = made();
+  c = o.i;
+  h = H { a: fn() -> integer { c.n += 5; c.n }, b: fn() -> integer { 3 } };
+  x = h.a();
+  assert_eq(x * 10 + o.i.n, 61, "the closure wrote its copy");
+}
