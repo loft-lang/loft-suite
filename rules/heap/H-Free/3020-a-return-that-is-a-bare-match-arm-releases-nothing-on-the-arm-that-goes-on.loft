@@ -1,0 +1,131 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3020, @FR-H-Free — A `return` THAT IS A BARE MATCH ARM RELEASES NOTHING ON THE ARM THAT GOES ON.
+//
+// `A => return if c { E { .. } } else { null }` binds its answer to a temp while the frame's
+// values are released, and hands it out.  The arm that goes on never writes that temp, so the
+// end of the scope around the match has nothing to release for it.
+//
+// Axes this file MOVES: the scope around the match (a function body, a loop body); the type
+// answered (a record, a struct-enum, a record or null); what the arms of the `if` build (a
+// literal, a local, a chosen local); how many such arms one match has.
+// Axes it HOLDS FIXED: no type has a drop hook, and the functions run in one thread.
+//
+// @catches: LOFT_NO_RETURN_TEMP_LEAVES — the temp is released at the scope's end as well.
+// @falsified-at: f5688e67f3 — interpret exit 1 -> 0, interpret 1 stack-store free refusal(s) (BUG #306) -> 0; native INERT (C starts the temp at null)
+// CHANNEL: the store check (a store freed twice, or the stack's own), then the answers.
+// WITNESS: main reports `refused to free the stack store` and `a store was freed twice`.
+// HOLDS: `braced`, whose return has a scope of its own, answers the same with the switch.
+struct E { a: integer }
+enum K { Stop, Skip, Go { n: integer, next: vector<K> } }
+
+fn mk(n: integer) -> E { E { a: n } }
+fn go(n: integer, k: K) -> K { Go { n: n, next: [k] } }
+fn next_of(k: K) -> K { match k { Go { next } => next[0]!, _ => k } }
+fn num(e: E?) -> integer { if e == null { -1 } else { e!.a } }
+fn kind(k: K?) -> integer {
+  if k == null { return -1; }
+  match k! { Go { n } => n, Skip => 0, Stop => 100 }
+}
+
+fn in_body(k: K, c: boolean) -> E? {
+  y = mk(5);
+  match k {
+    Stop => return if c { E { a: y.a } } else { null },
+    Go { n } => { x = mk(n); y.a += x.a; },
+    Skip => {},
+  }
+  if y.a > 6 { y } else { null }
+}
+
+fn in_loop(from: K, c: boolean) -> E? {
+  cur = from;
+  for i in 0..9 {
+    n = next_of(cur);
+    t = mk(i);
+    match n {
+      Stop => return if c { E { a: t.a * 10 + i } } else { null },
+      _ => { cur = n; },
+    }
+  }
+  null
+}
+
+fn two_arms(from: K, c: boolean) -> E? {
+  cur = from;
+  for i in 0..9 {
+    t = mk(i);
+    n = next_of(cur);
+    match n {
+      Stop => return if c { t } else { null },
+      Skip => return if c { null } else { E { a: 70 + t.a } },
+      _ => { cur = n; },
+    }
+  }
+  null
+}
+
+fn chosen(from: K, c: boolean) -> E {
+  cur = from;
+  for i in 0..9 {
+    p = mk(i);
+    q = mk(i + 50);
+    n = next_of(cur);
+    match n {
+      Stop => return if c { p } else { q },
+      _ => { cur = n; },
+    }
+  }
+  mk(-9)
+}
+
+fn an_enum(from: K, c: boolean) -> K? {
+  cur = from;
+  for i in 0..9 {
+    n = next_of(cur);
+    match n {
+      Stop => return if c { Go { n: 30 + i, next: [] } } else { null },
+      _ => { cur = n; },
+    }
+  }
+  null
+}
+
+fn braced(from: K, c: boolean) -> E? {
+  cur = from;
+  for i in 0..9 {
+    n = next_of(cur);
+    match n {
+      Stop => { return if c { E { a: i } } else { null }; },
+      _ => { cur = n; },
+    }
+  }
+  null
+}
+
+#test
+fn a_match_in_a_function_body() {
+  got = "";
+  for i in 0..4 {
+    k = if i == 2 { Stop } else { go(i, Stop) };
+    got += "{num(in_body(k, true))} {num(in_body(k, false))};";
+  }
+  assert(got == "-1 -1;-1 -1;5 -1;8 8;", "in_body: {got}");
+}
+
+#test
+fn a_match_in_a_loop() {
+  k = go(1, go(2, go(3, Stop)));
+  s = go(1, go(2, Skip));
+  for _ in 0..3 {
+    assert(num(in_loop(k, true)) == 22, "in_loop: {num(in_loop(k, true))}");
+    assert(num(in_loop(k, false)) == -1, "in_loop, null");
+    assert(num(two_arms(k, true)) == 2 && num(two_arms(k, false)) == -1, "two_arms on Stop");
+    assert(num(two_arms(s, true)) == -1 && num(two_arms(s, false)) == 71, "two_arms on Skip");
+    assert(chosen(k, true).a == 2 && chosen(k, false).a == 52, "chosen");
+    assert(kind(an_enum(k, true)) == 32 && kind(an_enum(k, false)) == -1, "an_enum");
+    assert(num(braced(k, true)) == 2 && num(braced(k, false)) == -1, "braced");
+  }
+  assert(kind(next_of(k)) == 2, "what was walked is whole");
+}
