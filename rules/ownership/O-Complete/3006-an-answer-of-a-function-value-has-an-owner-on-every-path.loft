@@ -1,0 +1,152 @@
+// @FR-O-Complete — `{ …; f() }`, `if c { f() } else { w }`: a call through a function value makes
+// its answer, and on every path to it some binding owns that answer, holds it and frees it once.
+//
+// Axes it VARIES: where the call stands (a block's tail, an arm of an `if` or a `match`, a later
+//   arm); where the value goes (an argument, a dropped statement, a local first bound or bound
+//   again, an append, a closure's capture); the function (a local, a parameter, a field, one of two
+//   lambdas); what it answers (a fresh value, its argument, a capture, null); a loop.
+// Axes it HOLDS FIXED: the answer is a record, a vector or a hash of records; the block has one
+//   statement ahead of the call; the function value is called where it is named.
+// Values are worked out by hand.
+//
+// @catches: LOFT_NO_FN_VALUE_TAIL_LIFT — the answers leak, an append drops what the local held.
+// @falsified-at: f5688e67f3 — interpret exit 1 -> 0, interpret 2 assertion failures -> 0, native exit 1 -> 0, native 4 assertion failures -> 0, native leaked kt=102 R×7, kt=20 main_vector<integer>×1, kt=104 hash<R[x]>×1
+//   CHANNEL: the values of the appended locals; the leak check and the double-free check, on both backends.
+//   WITNESS: a local rebound to a branch loses what it held; two such arms free one store twice;
+//     a closure over such a local reads a freed store; an answer nothing names stays allocated.
+//   ARMED: LOFT_LEAK_CHECK=1 LOFT_NATIVE_LEAK_CHECK=1 LOFT_POISON=1.
+//   HOLDS: every assertion passes on both backends, nothing leaks, nothing is freed twice.
+struct R { x: integer, v: vector<integer> }
+struct K { recs: hash<R[x]> }
+struct Op { run: fn() -> R }
+fn siz(v: vector<integer>) -> integer { len(v) }
+fn rx(r: R) -> integer { r.x }
+fn rxo(r: R?) -> integer { r.x ?? 0 }
+fn cnt(h: hash<R[x]>) -> integer { len(h) }
+fn pair() -> hash<R[x]> { k = K { recs: [R { x: 1, v: [] }, R { x: 2, v: [] }] }; k.recs }
+fn n_of(v: vector<integer>) -> integer { len(v) }
+fn same(v: vector<integer>) -> vector<integer> { v }
+
+fn block_rec(f: fn() -> R) -> integer { rx({ n = 1; f() }) }
+fn block_vec(f: fn() -> vector<integer>) -> integer { siz({ n = 1; f() }) }
+fn block_hash(f: fn() -> hash<R[x]>) -> integer { cnt({ n = 1; f() }) }
+fn block_given(f: fn(R) -> R, r: R) -> integer { rx({ n = 1; f(r) }) }
+fn block_null(f: fn(integer) -> R?, n: integer) -> integer { rxo({ m = n; f(m) }) }
+fn arm_rec(f: fn() -> R, c: boolean) -> integer { rx(if c { f() } else { R { x: 9, v: [] } }) }
+fn leaves(f: fn() -> R, n: integer) -> integer { rx({ if n > 1 { return 0; } f() }) }
+
+fn test_an_argument() {
+  q = [4, 5];
+  r = R { x: 3, v: [1] };
+  assert_eq(block_rec(fn() -> R { R { x: 3, v: [1] } }), 3, "a record");
+  assert_eq(block_rec(fn() -> R { r }), 3, "a captured record");
+  assert_eq(block_vec(fn() -> vector<integer> { q }), 2, "a captured vector");
+  assert_eq(block_hash(pair), 2, "a hash, of a named function");
+  assert_eq(block_given(fn(z: R) -> R { z }, r), 3, "the argument handed back");
+  maybe = fn(n: integer) -> R? { if n > 1 { return null; } R { x: 3, v: [1] } };
+  assert_eq(block_null(maybe, 1) * 10 + block_null(maybe, 2), 30, "a record or null");
+  make = fn() -> R { r };
+  assert_eq(arm_rec(make, true) * 10 + arm_rec(make, false), 39, "an arm");
+  assert_eq(leaves(make, 1) * 10 + leaves(make, 2), 30, "a block that may leave first");
+  o = Op { run: fn() -> R { R { x: 6, v: [1] } } };
+  assert_eq(rx({ n = 1; o.run() }), 6, "a function in a field");
+  assert_eq("{q} {r.x} {r.v}", "[4,5] 3 [1]", "what the functions captured stands");
+}
+
+fn dropped(f: fn() -> R, c: boolean) {
+  { n = 1; f() };
+  if c { f() } else { f() };
+  match c { true => f(), _ => f() };
+}
+
+fn test_a_dropped_value() {
+  r = R { x: 3, v: [1] };
+  for i in 0..3 { dropped(fn() -> R { R { x: i, v: [i] } }, i == 1); }
+  dropped(fn() -> R { r }, true);
+  assert_eq("{r.x} {r.v}", "3 [1]", "the captured record stands");
+}
+
+fn rebound(f: fn() -> vector<integer>, c: boolean) -> text {
+  w = [5];
+  w = if c { f() } else { w };
+  w += [0];
+  "{w}"
+}
+fn by_match(f: fn() -> vector<integer>, c: boolean) -> text {
+  w = [5];
+  w = match c { true => f(), _ => w };
+  w += [0];
+  "{w}"
+}
+fn first_bound(f: fn() -> vector<integer>, g: fn() -> vector<integer>, n: integer) -> text {
+  w = if n == 1 { f() } else if n == 2 { g() } else { f() };
+  w += [0];
+  "{w}"
+}
+fn by_block(f: fn() -> vector<integer>) -> text {
+  w = [5];
+  for i in 0..3 { w = { n = i; f() }; w += [i]; }
+  "{w}"
+}
+
+fn test_a_local_that_is_appended_to() {
+  q = [4];
+  seven = fn() -> vector<integer> { [7] };
+  held = fn() -> vector<integer> { q };
+  assert_eq(rebound(seven, true) + rebound(seven, false), "[7,0][5,0]", "the arm, and the local kept");
+  assert_eq(rebound(held, true), "[4,0]", "a captured vector");
+  assert_eq(by_match(seven, true) + by_match(seven, false), "[7,0][5,0]", "a match");
+  assert_eq(by_block(seven), "[7,2]", "a block, in a loop");
+  assert_eq("{q}", "[4]", "the captured vector stands");
+}
+
+fn test_a_local_first_bound_to_two_functions() {
+  q = [4];
+  seven = fn() -> vector<integer> { [7] };
+  held = fn() -> vector<integer> { q };
+  assert_eq(first_bound(seven, held, 1) + first_bound(seven, held, 2) + first_bound(seven, held, 3), "[7,0][4,0][7,0]", "two parameters");
+  for n in 0..3 {
+    w = if n == 1 { seven() } else { held() };
+    w += [0];
+    assert_eq("{w}", if n == 1 { "[7,0]" } else { "[4,0]" }, "two locals");
+  }
+  once = if len(q) == 1 { seven() } else { held() };
+  once += [n_of(once)];
+  assert_eq("{once}", "[7,1]", "two locals, bound once");
+  assert_eq("{q}", "[4]", "the captured vector stands");
+}
+
+fn grown(f: fn(vector<integer>) -> vector<integer>, c: boolean) -> text {
+  w = [5];
+  for i in 0..3 { w = if c { f(w) } else { w }; w += [i]; }
+  "{w}"
+}
+
+fn test_a_call_that_reads_the_local_it_replaces() {
+  assert_eq(grown(fn(v: vector<integer>) -> vector<integer> { v }, true), "[5,0,1,2]", "handed back");
+  assert_eq(grown(fn(v: vector<integer>) -> vector<integer> { v + [9] }, true), "[5,9,0,9,1,9,2]", "a new one");
+  assert_eq(grown(fn(v: vector<integer>) -> vector<integer> { v }, false), "[5,0,1,2]", "never called");
+  c = siz([1]) == 1;
+  w = [5];
+  for i in 0..3 { w = if c { same(w) } else { w }; w += [i]; }
+  assert_eq("{w}", "[5,0,1,2]", "a named function, in an arm");
+  u = [5];
+  for i in 0..3 { u = { n = i; same(u) }; u += [i]; }
+  assert_eq("{u}", "[5,0,1,2]", "a named function, in a block");
+}
+
+fn keeps(f: fn() -> vector<integer>, c: boolean) -> fn() -> vector<integer> {
+  u = [1];
+  w = if c { f() } else { u };
+  fn() -> vector<integer> { w }
+}
+fn keeps_either(f: fn() -> vector<integer>, c: boolean) -> fn() -> vector<integer> {
+  w = if c { f() } else { f() };
+  fn() -> vector<integer> { w }
+}
+
+fn test_a_closure_takes_the_answer() {
+  seven = fn() -> vector<integer> { [7] };
+  assert_eq("{keeps(seven, true)()}{keeps(seven, false)()}", "[7][1]", "the arm that ran");
+  assert_eq("{keeps_either(seven, true)()}", "[7]", "a call in each arm");
+}
