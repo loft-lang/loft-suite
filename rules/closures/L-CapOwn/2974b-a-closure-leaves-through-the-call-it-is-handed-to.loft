@@ -1,0 +1,130 @@
+// `@FR-L-CapOwn` — `f = build(k, 2); same(f)`: the exit hands `f`'s closure to a call that may hand it back.
+// Where `f` is the closure's one name, the call owns it from there: it answers it or releases it.  Where
+// another name may hold it too, the answer gets a name, and each release stands down for the others.
+//
+// Axes it MOVES: how the call stands at the exit (the last value, a `return`, an arm of an `if` or a
+//   `match`, in a loop, in another call); what the callee answers (that closure, one of two, one of its
+//   own); what else holds the closure (nothing, a second local, a local kept from a loop, the record of a
+//   lambda built here); how the callee is named (a function, a local); whether an argument has a name.
+// Axes it HOLDS FIXED: closures of one argument over one vector of two integers; no lambda captures the
+//   closure that is handed over (loft#2961).
+// @catches: LOFT_NO_HAND_BACK_NAME — the frame frees a closure that another name, or the answer, still holds.
+// Values are worked out by hand: `build(5, i)(1)` is 6 + i, `build(1, 1)(1)` is 3, `build(9, 9)(1)` is 19.
+//
+// @falsified-at: 83d5a7669a — interpret exit 1 -> 0, native exit 1 -> 0
+//   CHANNEL: the closure called after it was freed, on both backends.
+//   ARMED: LOFT_LEAK_CHECK=1 LOFT_NATIVE_LEAK_CHECK=1 LOFT_POISON=1.
+//   HOLDS: every assertion passes on both backends, nothing leaks, nothing is freed twice.
+struct Kept { n: integer }
+fn build(k: integer, i: integer) -> fn(integer) -> integer { x = [k, i]; fn(q: integer) -> integer { q + x[0]! + x[1]! } }
+fn same(f: fn(integer) -> integer) -> fn(integer) -> integer { f }
+fn pick(c: boolean, f: fn(integer) -> integer) -> fn(integer) -> integer { if c { f } else { build(1, 1) } }
+fn larger(a: fn(integer) -> integer, b: fn(integer) -> integer) -> fn(integer) -> integer { if a(0) > b(0) { a } else { b } }
+fn down(n: integer, f: fn(integer) -> integer) -> fn(integer) -> integer { if n == 0 { f } else { down(n - 1, f) } }
+
+fn last_value(k: integer) -> fn(integer) -> integer { f = build(k, 2); same(f) }
+fn returned(k: integer) -> fn(integer) -> integer { f = build(k, 2); return same(f); }
+fn early(k: integer, c: boolean) -> fn(integer) -> integer { f = build(k, 2); if c { return same(f); } f }
+fn in_an_arm(k: integer, c: boolean) -> fn(integer) -> integer { f = build(k, 2); if c { same(f) } else { build(1, 1) } }
+fn in_a_match(k: integer) -> fn(integer) -> integer { f = build(k, 2); match k { 5 => same(f), _ => build(1, 1) } }
+fn picked(k: integer, c: boolean) -> fn(integer) -> integer { f = build(k, 2); pick(c, f) }
+fn in_another_call(k: integer) -> fn(integer) -> integer { f = build(k, 2); same(same(f)) }
+fn recursed(k: integer) -> fn(integer) -> integer { f = build(k, 2); down(3, f) }
+fn of_two(k: integer) -> fn(integer) -> integer { f = build(k, 2); g = build(0, 0); larger(g, f) }
+fn bound_again(k: integer) -> fn(integer) -> integer { f = build(0, 0); f = build(k, 2); same(f) }
+fn out_of_a_loop(k: integer) -> fn(integer) -> integer {
+  f = build(0, 0);
+  for i in 0..4 { f = build(k, i); if i == 1 { return same(f); } }
+  f
+}
+
+fn two_names(k: integer) -> fn(integer) -> integer { f = build(k, 2); g = f; s = g(0); assert_eq(s, 7, "called"); same(f) }
+fn handed_twice(k: integer) -> fn(integer) -> integer { f = build(k, 2); larger(f, f) }
+fn kept_from_a_loop(k: integer) -> fn(integer) -> integer { f = build(0, 0); for i in 0..3 { g = build(k, i); if i == 1 { f = g; } } same(f) }
+fn built_here(k: integer, c: boolean) -> fn(integer) -> integer { x = [k, 2]; f = fn(q: integer) -> integer { q + x[0]! + x[1]! }; pick(c, f) }
+fn through_a_local(k: integer) -> fn(integer) -> integer { f = build(k, 2); p = same; p(f) }
+fn a_choice(k: integer, c: boolean) -> fn(integer) -> integer { f = build(k, 2); same(if c { f } else { build(1, 1) }) }
+
+fn beside_an_unnamed(k: integer, i: integer) -> fn(integer) -> integer { f = build(k, 2); larger(f, build(i, i)) }
+fn beside_an_unnamed_held(k: integer, i: integer) -> fn(integer) -> integer { f = build(k, 2); r = larger(f, build(i, i)); s = r(0); assert(s > 0, "called"); r }
+fn beside_an_unnamed_used(k: integer, i: integer) -> integer { f = build(k, 2); r = larger(f, build(i, i)); r(1) }
+fn either_one(c: boolean, a: fn(integer) -> integer, b: fn(integer) -> integer) -> fn(integer) -> integer { if c { a } else { b } }
+fn beside_a_parameter(p: fn(integer) -> integer, i: integer) -> fn(integer) -> integer { larger(p, build(i, i)) }
+
+// Another store takes the place of one freed too early before the closure is called again.
+fn twice(f: fn(integer) -> integer, z: integer) -> integer {
+  noise = [Kept { n: z }, Kept { n: z }];
+  a = f(1);
+  assert_eq(f(1), a, "a second call answers the same");
+  assert_eq(len(noise), 2, "the other store");
+  a
+}
+
+#test
+fn the_local_is_the_one_name() {
+  for z in 0..3 {
+    f = last_value(5);
+    assert_eq(twice(f, z), 8, "the last value");
+    f = returned(5);
+    assert_eq(twice(f, z), 8, "returned");
+    for c in [true, false] {
+      f = early(5, c);
+      assert_eq(twice(f, z), 8, "early {c}");
+      f = in_an_arm(5, c);
+      assert_eq(twice(f, z), if c { 8 } else { 3 }, "in an arm {c}");
+      f = picked(5, c);
+      assert_eq(twice(f, z), if c { 8 } else { 3 }, "picked {c}");
+    }
+    f = in_a_match(5);
+    assert_eq(twice(f, z), 8, "in a match");
+    f = in_another_call(5);
+    assert_eq(twice(f, z), 8, "in another call");
+    f = recursed(5);
+    assert_eq(twice(f, z), 8, "through a recursion");
+    f = of_two(5);
+    assert_eq(twice(f, z), 8, "one of two");
+    f = bound_again(5);
+    assert_eq(twice(f, z), 8, "bound again");
+    f = out_of_a_loop(5);
+    assert_eq(twice(f, z), 7, "out of a loop");
+  }
+}
+
+#test
+fn another_name_may_hold_it() {
+  for z in 0..3 {
+    f = two_names(5);
+    assert_eq(twice(f, z), 8, "two names");
+    f = handed_twice(5);
+    assert_eq(twice(f, z), 8, "handed twice");
+    f = kept_from_a_loop(5);
+    assert_eq(twice(f, z), 7, "kept from a loop");
+    f = through_a_local(5);
+    assert_eq(twice(f, z), 8, "through a local");
+    for c in [true, false] {
+      f = built_here(5, c);
+      assert_eq(twice(f, z), if c { 8 } else { 3 }, "built here {c}");
+      f = a_choice(5, c);
+      assert_eq(twice(f, z), if c { 8 } else { 3 }, "a choice {c}");
+    }
+  }
+}
+
+#test
+fn an_argument_has_no_name() {
+  for z in 0..3 {
+    for i in [0, 9] {
+      want = if i == 0 { 8 } else { 19 };
+      f = beside_an_unnamed(5, i);
+      assert_eq(twice(f, z), want, "beside an unnamed one {i}");
+      f = beside_an_unnamed_held(5, i);
+      assert_eq(twice(f, z), want, "held {i}");
+      assert_eq(beside_an_unnamed_used(5, i), want, "used here {i}");
+      g = build(5, 2);
+      f = beside_a_parameter(g, i);
+      assert_eq(twice(f, z), want, "beside a parameter {i}");
+      assert_eq(either_one(i == 0, g, build(9, 9))(1), want, "called where it stands {i}");
+      assert_eq(g(1), 8, "the named one is still the frame's {i}");
+    }
+  }
+}

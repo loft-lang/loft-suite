@@ -1,0 +1,141 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-G-Hold`, `@FR-G-Call` — a generator stopped before its end releases the closure a local of
+// its holds, with what that closure captured, as the end of its body does; and a closure its
+// frame reads is released with the frame, once, however the frame ends.
+//
+// Axes it MOVES: where the local's closure comes from (a call's answer, a lambda, one of each
+//   pass, a second name's); where the generator stops (never stepped, after a step, after a pass
+//   that has not bound the local yet, at its end); who ends it (the caller's local, a `break`).
+// Axes it HOLDS FIXED: the closure captures a vector or a record with a drop hook.
+// Values are worked out by hand; the leak gate is the other half of each case.
+//
+// @falsified-at: 4f8ea80fb8 — interpret exit 1 -> 0, interpret leaked closure and vector stores -> clean,
+//   native exit 1 -> 0, native leaked closure and vector stores -> clean
+// CHANNEL: the leak gate, on both backends; the store records report it with the cure off
+//   (`LOFT_NO_STOP_FN_LOCALS`).
+// ARMED: `LOFT_LEAK_CHECK=1` and `LOFT_NATIVE_LEAK_CHECK=1` (the suite arms both).
+// HOLDS: every assertion passes, each captured hook runs once.
+struct D { n: integer }
+struct S { g: iterator<integer> }
+
+fn trace_path() -> text { return "loft_stopped_closure_trace.tmp"; }
+
+fn note(s: text) {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  if cur != "" { cur += ","; }
+  cur += s;
+  bytes: vector<u8> = [];
+  for c in cur { bytes += [c as u8 ?? 0]; }
+  if !write_bytes(trace_path(), bytes) { println("trace write failed"); }
+}
+
+fn drain() -> text {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  empty: vector<u8> = [];
+  if !write_bytes(trace_path(), empty) { println("trace clear failed"); }
+  return cur;
+}
+
+operator drop(self: D) { note("d{self.n}"); }
+
+fn line(a: integer, b: integer) -> fn(integer) -> integer {
+  x = [a, b];
+  fn(q: integer) -> integer { q * x[0]! + x[1]! }
+}
+fn each(f: fn(integer) -> integer) -> iterator<integer> { for i in 1..4 { yield f(i); } }
+
+fn from_a_call() -> iterator<integer> { f = line(3, 4); for i in 1..5 { yield f(i); } }
+fn handed_on() -> iterator<integer> {
+  f = line(3, 4);
+  #ends "the generator yields a fixed count"
+  for x in each(f) { yield x; }
+}
+fn from_a_lambda() -> iterator<integer> {
+  x = [3, 4];
+  f = fn(q: integer) -> integer { q * x[0]! };
+  for i in 1..5 { yield f(i); }
+}
+fn a_lambda_of_each_pass() -> iterator<integer> {
+  for i in 1..5 { x = [i, 4]; f = fn(q: integer) -> integer { q * x[0]! + x[1]! }; yield f(10); yield f(20); }
+}
+fn stops_ahead_of_the_bind() -> iterator<integer> {
+  for i in 0..4 { if i > 0 { yield 100 + i; } f = line(i, i + 1); yield f(1); }
+}
+fn two_names() -> iterator<integer> {
+  f = line(3, 4); k = f; f = line(5, 6);
+  for i in 1..5 { yield f(i) * 100 + k(i); }
+}
+fn one_pass_kept() -> iterator<integer> {
+  k = fn(q: integer) -> integer { q };
+  for i in 1..5 {
+    x = [i, 4];
+    f = fn(q: integer) -> integer { q * x[0]! + x[1]! };
+    yield f(10);
+    if i == 1 { k = f; }
+    yield k(100);
+  }
+}
+
+#test
+fn test_stopped_after_some_steps() {
+  a = from_a_call();
+  assert("{a#next} {a#next}" == "7 10", "a call's answer");
+  b = handed_on();
+  assert("{b#next} {b#next}" == "7 10", "handed to a second generator");
+  c = from_a_lambda();
+  assert("{c#next} {c#next}" == "3 6", "a lambda");
+  d = a_lambda_of_each_pass();
+  assert("{d#next} {d#next} {d#next}" == "14 24 24", "a lambda of each pass");
+  e = two_names();
+  assert("{e#next} {e#next}" == "1107 1610", "two names, two closures");
+}
+#test
+fn test_stopped_where_the_local_ended_with_its_pass() {
+  h = stops_ahead_of_the_bind();
+  assert("{h#next} {h#next} {h#next}" == "1 101 3", "the pass before released its own");
+  j = stops_ahead_of_the_bind();
+  assert("{j#next} {j#next}" == "1 101", "stopped ahead of the bind");
+}
+#test
+fn test_stopped_while_a_second_name_keeps_one() {
+  h = one_pass_kept();
+  assert("{h#next} {h#next} {h#next} {h#next}" == "14 104 24 104", "the first pass's is kept");
+}
+#test
+fn test_never_stepped_and_run_out() {
+  h = from_a_call();
+  s = 0;
+  #ends "the generator yields a fixed count"
+  for x in from_a_call() { s += x; }
+  t = 0;
+  #ends "the generator yields a fixed count"
+  for x in from_a_call() { t += x; if t > 7 { break; } }
+  assert("{s} {t} {h#next}" == "46 17 7", "run out, broken off");
+}
+
+fn holds_a_hook(k: integer) -> S {
+  d = D { n: k };
+  f = fn(m: integer) -> iterator<integer> { for i in 1..4 { yield i * m * d.n; } };
+  S { g: f(2) }
+}
+fn steps(k: integer, n: integer) -> integer {
+  s = holds_a_hook(k); t = 0; g = s.g;
+  for _ in 0..n { t += g#next!; }
+  t
+}
+#test
+fn test_the_frame_runs_a_captured_hook_once() {
+  _ = drain();
+  a = steps(4, 2);
+  assert(a == 24, "8 and 16: {a}");
+  assert(drain() == "d4", "stopped after two");
+  b = steps(5, 0);
+  assert(b == 0 && drain() == "d5", "never stepped");
+  s = holds_a_hook(6); t = 0;
+  for x in s.g { t += x; }
+  assert(t == 72 && drain() == "d6", "run to its end");
+}

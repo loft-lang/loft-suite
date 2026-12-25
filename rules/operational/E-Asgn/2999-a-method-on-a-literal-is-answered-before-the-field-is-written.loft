@@ -1,0 +1,101 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// loft#2999, `@FR-E-Asgn` / `@FR-E-Asgn-Compound` — A METHOD ON A LITERAL IS ANSWERED BEFORE
+// THE FIELD IS WRITTEN.
+//
+// The right side of a write is a value before the place takes it, and only a literal that IS
+// that value may be built in the place.  In `b.ints = [1, 2].map(f)` the literal is the
+// method's receiver: built in the field, it answered nothing for the method to walk, and the
+// field was then cleared, so it ended empty.
+//
+// The cases vary the method (`map`, `filter`, a chain, a plain call), the form (`=`, `+=`, a
+// `+` behind it), the element types of receiver and field, the place (a field, a field of a
+// field, of an element, a narrow element, a scalar), and what the callback reads.  A
+// variable that already has a type is a place too: its type was asked of the receiver, and
+// `n = 0; n = [7, 8].len()` was refused.  The controls are the literal that is the whole
+// value, and a receiver inside an item.
+//
+// @falsified-at: f5688e67f3 — interpret exit 3 -> 0, native exit 3 -> 0
+// CHANNEL: exit code, both backends: the build without the fix refuses the file as a whole.
+
+struct Box { n: integer, ints: vector<integer>, ts: vector<text>, bs: vector<u8> }
+struct Out { b: Box }
+
+fn mk() -> Box { Box { n: 5, ints: [1, 2, 3], ts: ["q"], bs: [9] } }
+fn two() -> vector<integer> { [2] }
+fn check(name: text, got: text, want: text) { assert(got == want, "{name}: got {got}, want {want}"); }
+
+#test
+fn test_the_method() {
+  a = mk(); a.ints = [1, 2].map(|x| { x + 1 });
+  check("map", "{a.ints}", "[2,3]");
+  b = mk(); b.ints = [1, 2].filter(|x| { x > 1 });
+  check("filter", "{b.ints}", "[2]");
+  c = mk(); c.ts = [1, 2].map(|x| { "{x + 1}" }).filter(|t| { t == "3" });
+  check("a chain", "{c.ts}", "[\"3\"]");
+  d = mk(); d.n = [1, 2, 4].len();
+  check("a count", "{d.n}", "3");
+  e = mk(); e.n += [1, 2].len();
+  check("a count added", "{e.n}", "7");
+}
+
+#test
+fn test_the_form() {
+  a = mk(); a.ints += [1, 2].map(|x| { x + 1 });
+  check("append", "{a.ints}", "[1,2,3,2,3]");
+  b = mk(); b.ints = [1, 2].map(|x| { x + 1 }) + two();
+  check("a chain of +", "{b.ints}", "[2,3,2]");
+  c = Box { n: [1, 2].len(), ints: [1, 2].map(|x| { x + 1 }), ts: [], bs: [] };
+  check("a constructor's field", "{c.n}{c.ints}", "2[2,3]");
+  d = mk(); d.ints = if d.n > 1 { [1].map(|x| { x + 1 }) } else { [3] };
+  check("a branch", "{d.ints}", "[2]");
+}
+
+#test
+fn test_the_elements() {
+  a = mk(); a.ts = [1, 2].map(|x| { "n{x}" });
+  check("integers to texts", "{a.ts}", "[\"n1\",\"n2\"]");
+  b = mk(); b.ints = ["a", "bb"].map(|t| { len(t) });
+  check("texts to integers", "{b.ints}", "[1,2]");
+  c = mk(); c.ints = [1, 2].map(|x| { x + len(c.ints) });
+  check("the callback reads the field", "{c.ints}", "[4,5]");
+}
+
+#test
+fn test_the_place() {
+  o = Out { b: mk() }; o.b.ints = [1, 2].map(|x| { x + 1 });
+  check("a field of a field", "{o.b.ints}", "[2,3]");
+  v = [mk()]; v[0]!.ints = [1, 2].map(|x| { x + 2 });
+  check("a field of an element", "{v[0]!.ints}", "[3,4]");
+  w = [[1], [4]]; w[0] = [1, 2].map(|x| { x + 1 });
+  check("an element", "{w}", "[[2,3],[4]]");
+  u = mk(); u.ints[1] = [0, 0, 0, 0, 0].len();
+  check("a scalar element", "{u.ints}", "[1,5,3]");
+}
+
+#test
+fn test_a_variable_that_has_a_type() {
+  n = 0; was = "{n}"; n = [7, 8].len();
+  check("a count", "{was}{n}", "02");
+  m = 1; was += "{m}"; m = [7, 2].map(|x| { x + 1 })[0];
+  check("an element of the answer", "{m}", "8");
+  g = 2; was += "{g}"; g = -[7].len();
+  check("behind a sign", "{g}", "-1");
+  t = ["a"]; was += t[0]!; t = [1, 2].map(|x| { "n{x}" });
+  check("texts from integers", "{t}", "[\"n1\",\"n2\"]");
+  w = [5]; w = [1, 2].map(|x| { x + w[0] });
+  check("the callback reads the variable", "{w}", "[6,7]");
+  check("what each held before", was, "012a");
+}
+
+#test
+fn test_the_controls() {
+  a = mk(); a.ints = [1, 2];
+  check("the literal itself", "{a.ints}", "[1,2]");
+  b = mk(); b.bs = [200, 7];
+  check("a narrow literal", "{b.bs}", "[200,7]");
+  c = mk(); c.ints = [[1, 2, 3].len(), 8];
+  check("a receiver in an item", "{c.ints}", "[3,8]");
+  d = mk(); d.ints = [1, 2, 3][1..2];
+  check("a slice of a literal", "{d.ints}", "[2]");
+}

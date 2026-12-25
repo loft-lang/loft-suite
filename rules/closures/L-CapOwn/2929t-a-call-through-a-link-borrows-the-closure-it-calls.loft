@@ -1,0 +1,74 @@
+// @FR-L-CapOwn — a call through a link to a closure (`f()` with `f: &fn() -> integer`) borrows
+// it: the link's owner holds the closure before, during and after the call.  The value read for
+// the call was released after it, so a second call read freed memory, and another name of the
+// closure answered what a later closure had been built over.
+//
+// Axes it VARIES: a link parameter or a local link; one call or two; a loop; a closure of an
+//   argument; a write to the link on a path the run does not take; another name for the closure,
+//   made by a bind or by a lambda's capture; a text answer.
+// Axes it HOLDS FIXED: closures that own one captured value; a write, where it runs, displaces a
+//   closure another name still holds.
+// Values are worked out by hand.
+//
+// @catches: LOFT_NO_FN_LINK_BORROW — the closure is released after the call through the link.
+// @falsified-at: f5688e67f3 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 2 assertion failures -> 0
+//   CHANNEL: the exit code and the assertions, on both backends.
+//   WITNESS: the second call through the link reads a released closure; another name answers what a later closure holds.
+//   ARMED: LOFT_LEAK_CHECK=1 LOFT_NATIVE_LEAK_CHECK=1 LOFT_POISON=1.
+//   HOLDS: every assertion passes on both backends, nothing leaks, nothing is freed twice.
+struct P { a: integer }
+fn made(j: integer) -> fn() -> integer { p = P { a: j }; fn() -> integer { p.a } }
+fn plus(j: integer) -> fn(integer) -> integer { p = P { a: j }; fn(k: integer) -> integer { p.a + k } }
+
+fn seen(c: boolean, f: &fn() -> integer) -> integer {
+  a = f() * 10 + f();
+  if c { f = made(a); }
+  a
+}
+
+fn test_the_owner_keeps_what_a_link_calls() {
+  f = made(4);
+  assert_eq(seen(false, f), 44, "called twice");
+  assert_eq(seen(false, f) + f(), 48, "and again, and by its owner");
+  l = &f;
+  assert_eq(l() * 10 + l(), 44, "through a local link");
+  assert_eq(f(), 4, "the owner still has it");
+}
+
+fn summed(c: boolean, f: &fn() -> integer) -> integer {
+  s = 0;
+  for i in 0..3 {
+    s += f();
+    if c { f = made(i); }
+  }
+  s
+}
+
+fn with_argument(c: boolean, f: &fn(integer) -> integer) -> integer {
+  a = f(1) * 10 + f(2);
+  if c { f = plus(a); }
+  a
+}
+
+fn test_a_loop_and_an_argument() {
+  f = made(3);
+  assert_eq(summed(false, f) * 10 + f(), 93, "three passes");
+  g = plus(3);
+  assert_eq(with_argument(false, g), 45, "4 and 5");
+  assert_eq(g(0), 3, "the owner still has it");
+}
+
+fn grown(f: &fn() -> integer) { f = made(f() + 1); }
+fn spelled(s: text) -> fn() -> text { p = [s]; fn() -> text { p[0] ?? "" } }
+fn longer(f: &fn() -> text) { f = spelled(f() + "x"); }
+
+fn test_another_name_keeps_its_closure() {
+  f = made(3);
+  h = f;
+  grown(f);
+  assert_eq(f() * 10 + h(), 43, "h holds the closure f was");
+  t = spelled("a");
+  u = t;
+  longer(t);
+  assert_eq(t() + " " + u(), "ax a", "a text answer");
+}

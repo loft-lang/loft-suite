@@ -1,0 +1,76 @@
+// @FR-L-CapOwn — a closure a call answers is the caller's to release where no parameter can be
+// it: the callee calls the closure it was lent and hands back another.  Unnamed
+// (`either(c, f)()`), or captured in a loop and displaced by the next pass, it was released by
+// nobody, since the caller took it for the closure it had lent.
+//
+// Axes it VARIES: where the callee stands (above, below its caller, itself); whether the answer
+//   has a name, is captured, or is called at once; one pass or several; a closure lent by name or
+//   written in the argument.  Beside them the callees that DO hand back what they were lent:
+//   directly, through another function, through themselves, inside a wrapper, or out of the
+//   closure they were given to call.
+// Axes it HOLDS FIXED: closures of no argument over one struct; plain functions.
+// Values are worked out by hand.
+//
+// @catches: LOFT_NO_CALLED_ARGUMENT_ANSWER — each unnamed answer and the struct it captured are released by nobody.
+// @falsified-at: f5688e67f3 — interpret exit 1 -> 0, interpret leaked kt=102 P×4, kt=103 __closure_made_0×2, kt=106 __closure_copy_0×2 -> clean, native exit 1 -> 0, native leaked kt=102 P×4, kt=103 __closure_made_0×2, kt=106 __closure_copy_0×2 -> clean
+//   CHANNEL: the leak check, on both backends.
+//   WITNESS: each unnamed or displaced answer leaves its closure record and the struct it captured.
+//   ARMED: LOFT_LEAK_CHECK=1 LOFT_NATIVE_LEAK_CHECK=1 LOFT_POISON=1.
+//   HOLDS: every assertion passes on both backends, nothing leaks, nothing is freed twice.
+struct P { a: integer }
+fn made(j: integer) -> fn() -> integer { p = P { a: j }; fn() -> integer { p.a } }
+fn copy(f: fn() -> integer) -> fn() -> integer { q = P { a: f() }; fn() -> integer { q.a } }
+fn either(c: boolean, f: fn() -> integer) -> fn() -> integer { if c { made(9) } else { copy(f) } }
+fn down(n: integer, f: fn() -> integer) -> fn() -> integer { if n == 0 { made(f()) } else { down(n - 1, f) } }
+
+fn test_an_unnamed_answer_is_released() {
+  f = made(4);
+  assert_eq(either(false, f)(), 4, "a copy of what it was lent");
+  assert_eq(either(true, f)(), 9, "one of its own");
+  assert_eq(below(false, f)(), 4, "a callee below its caller");
+  assert_eq(down(3, f)(), 4, "a callee that calls itself");
+  assert_eq(either(false, made(6))(), 6, "a closure written in the argument");
+  assert_eq(f(), 4, "the one lent is untouched");
+}
+
+fn test_each_pass_releases_its_own() {
+  s = 0;
+  for i in 0..3 {
+    n = made(i);
+    s = s * 100 + either(i == 1, n)() * 10 + n();
+  }
+  assert_eq(s, 9122, "0 0, 9 1, 2 2");
+  s = 0;
+  f = made(1);
+  for i in 0..3 {
+    c = copy(f);
+    g = fn() -> integer { c() };
+    f = made(i + 5);
+    s = s * 10 + g();
+  }
+  assert_eq(s * 10 + f(), 1567, "a captured answer, displaced by the next pass");
+}
+
+fn test_a_lambda_calls_an_unnamed_answer() {
+  f = made(4);
+  g = fn() -> integer { either(false, f)() };
+  assert_eq(g() * 10 + g(), 44, "twice");
+}
+
+fn same(f: fn() -> integer) -> fn() -> integer { f }
+fn hop(f: fn() -> integer) -> fn() -> integer { same(f) }
+fn back(n: integer, f: fn() -> integer) -> fn() -> integer { if n == 0 { f } else { back(n - 1, f) } }
+fn wrap(f: fn() -> integer) -> fn() -> integer { fn() -> integer { f() + 1 } }
+fn holding(j: integer) -> fn() -> fn() -> integer { k = made(j); fn() -> fn() -> integer { k } }
+fn called(h: fn() -> fn() -> integer) -> fn() -> integer { h() }
+
+fn test_what_was_lent_stays_with_its_owner() {
+  f = made(4);
+  assert_eq(same(f)() + hop(f)() + back(3, f)(), 12, "handed back");
+  assert_eq(wrap(f)(), 5, "captured by the answer");
+  assert_eq(f(), 4, "still there");
+  h = holding(5);
+  assert_eq(called(h)() * 10 + called(h)(), 55, "only called, and its answer is one it holds");
+}
+
+fn below(c: boolean, f: fn() -> integer) -> fn() -> integer { if c { made(9) } else { copy(f) } }

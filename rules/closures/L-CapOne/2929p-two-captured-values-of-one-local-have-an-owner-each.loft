@@ -1,0 +1,100 @@
+// loft#2929, `@FR-L-CapOne`, `@FR-L-CapRebind` — a captured fn local bound again is a second value.
+// `f = made(1); g = fn() { f() }; f = made(2); h = fn() { f() }` leaves two closures behind one name:
+// each record owns the one it captured, whichever of the two lambdas leaves the function.
+//
+// Axes it MOVES: how many values are captured (one, two, three); which record leaves; what the
+//   rebind is under (nothing, an arm, a loop left by `break`); whether a read can see two values;
+//   what the second value is (a call's closure, a function that captures nothing); a capture
+//   inside a lambda inside the lambda.
+// Axes it HOLDS FIXED: closures of no argument over one struct, answered by a plain function.
+// Values are worked out by hand.
+//
+// @catches: LOFT_NO_VALUE_NAMES — the two records adopt one name, and the closure of the one that stays is released twice.
+// @falsified-at: 4f8ea80fb8 — interpret exit 1 -> 0, native exit 1 -> 0
+//   CHANNEL: the exit code, on both backends.
+//   WITNESS: `each_lambda_calls_the_value_it_captured` ends in a store released twice.
+//   ARMED: LOFT_LEAK_CHECK=1 LOFT_NATIVE_LEAK_CHECK=1 LOFT_POISON=1.
+//   HOLDS: every assertion passes on both backends, nothing leaks, nothing is freed twice.
+struct P { a: integer }
+fn made(j: integer) -> fn() -> integer { p = P { a: j }; fn() -> integer { p.a } }
+
+fn either(c: boolean) -> fn() -> integer {
+  f = made(1);
+  g = fn() -> integer { f() };
+  f = made(2);
+  h = fn() -> integer { f() };
+  if c { g } else { h }
+}
+fn one_of_three(k: integer) -> fn() -> integer {
+  f = made(1);
+  a = fn() -> integer { f() };
+  f = made(2);
+  b = fn() -> integer { f() };
+  f = made(3);
+  d = fn() -> integer { f() };
+  if k == 0 { a } else if k == 1 { b } else { d }
+}
+fn both_stay() -> integer {
+  f = made(1);
+  g = fn() -> integer { f() };
+  f = made(2);
+  h = fn() -> integer { f() };
+  g() * 10 + h()
+}
+// The first capture may see either of the first two values: they are one, the third another.
+fn a_read_sees_two(c: boolean) -> integer {
+  f = made(1);
+  if c { f = made(2); }
+  g = fn() -> integer { f() };
+  f = made(3);
+  h = fn() -> integer { f() };
+  g() * 10 + h()
+}
+fn left_early(c: boolean) -> fn() -> integer {
+  f = made(1);
+  g = fn() -> integer { f() };
+  if c { return g; }
+  f = made(2);
+  fn() -> integer { f() + g() }
+}
+fn out_of_a_loop(n: integer) -> integer {
+  f = made(1);
+  for i in 0..3 {
+    if i == n { f = made(40 + i); break; }
+    f = made(i + 5);
+  }
+  g = fn() -> integer { f() };
+  f = made(2);
+  g() * 10 + f()
+}
+fn a_plain_one_second(c: boolean) -> fn() -> integer {
+  f = made(1);
+  g = fn() -> integer { f() };
+  f = fn() -> integer { 7 };
+  h = fn() -> integer { f() };
+  if c { g } else { h }
+}
+fn two_deep() -> integer {
+  f = made(1);
+  g = fn() -> integer { h = fn() -> integer { f() }; h() };
+  f = made(2);
+  k = fn() -> integer { f() * g() };
+  k()
+}
+#test
+fn each_lambda_calls_the_value_it_captured() {
+  assert_eq("{either(true)()} {either(false)()}", "1 2", "one of two leaves");
+  assert_eq("{one_of_three(0)()} {one_of_three(1)()} {one_of_three(2)()}", "1 2 3", "one of three leaves");
+  assert_eq(both_stay(), 12, "both stay");
+}
+#test
+fn values_one_read_can_see_stay_one() {
+  assert_eq("{a_read_sees_two(true)} {a_read_sees_two(false)}", "23 13", "under a condition");
+  assert_eq("{left_early(true)()} {left_early(false)()}", "1 3", "an early return");
+  assert_eq("{out_of_a_loop(1)} {out_of_a_loop(9)}", "412 72", "a loop, left by `break` or run out");
+}
+#test
+fn the_second_value_may_be_any_function() {
+  assert_eq("{a_plain_one_second(true)()} {a_plain_one_second(false)()}", "1 7", "one that captures nothing");
+  assert_eq(two_deep(), 2, "a lambda in the lambda");
+}

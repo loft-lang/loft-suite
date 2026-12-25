@@ -1,0 +1,83 @@
+// loft#2929, `@FR-L-CapOwn` — a lambda built in a pass of a loop only borrows what it captured.  Where
+// `f` is given its next closure and nothing calls that lambda any more, `f` held the last name of the
+// one before, which is released there.
+//
+// Axes it MOVES: where the local is first bound (before the loop, in the pass); what stands around
+//   the assignment (nothing, an `if`, a `continue`); whether the lambda is called before it, or is
+//   an argument written in place; no loop at all.
+// Axes it HOLDS FIXED: closures of no argument over one struct, answered by a plain function; the
+//   lambda is dead at every assignment.
+// Values are worked out by hand.
+//
+// @catches: LOFT_NO_DISPLACED_CLOSURE_RELEASE — each displaced closure and the struct it captured are released by nobody.
+// @falsified-at: 4f8ea80fb8 — interpret exit 1 -> 0, interpret leaked kt=102 P×7, kt=103 __closure_made_0×7 -> clean, native exit 1 -> 0, native leaked kt=102 P×7, kt=103 __closure_made_0×7 -> clean
+//   CHANNEL: the leak check, on both backends.
+//   WITNESS: `each_pass_releases_the_one_before` leaves 7 structs and their 7 closure records.
+//   ARMED: LOFT_LEAK_CHECK=1 LOFT_NATIVE_LEAK_CHECK=1 LOFT_POISON=1.
+//   HOLDS: every assertion passes on both backends, nothing leaks, nothing is freed twice.
+struct P { a: integer }
+fn made(j: integer) -> fn() -> integer { p = P { a: j }; fn() -> integer { p.a } }
+fn call(f: fn() -> integer) -> integer { f() }
+
+fn carried() -> integer {
+  f = made(1);
+  s = 0;
+  for i in 0..3 {
+    g = fn() -> integer { f() };
+    s = s * 10 + g();
+    f = made(i + 5);
+  }
+  s * 10 + f()
+}
+fn past_a_continue() -> integer {
+  f = made(1);
+  s = 0;
+  for i in 0..4 {
+    g = fn() -> integer { f() };
+    s = s * 10 + g();
+    if i == 1 { f = made(8); continue; }
+    f = made(3);
+  }
+  s
+}
+fn bound_in_the_pass(c: boolean) -> integer {
+  s = 0;
+  for i in 0..3 {
+    f = made(i);
+    g = fn() -> integer { f() };
+    s += g();
+    if c { f = made(10); s += f(); }
+  }
+  s
+}
+fn in_place() -> integer {
+  f = made(1);
+  s = 0;
+  for i in 0..3 {
+    s = s * 10 + call(fn() -> integer { f() });
+    f = made(i + 5);
+  }
+  s
+}
+fn no_loop(c: boolean) -> integer {
+  f = made(1);
+  g = fn() -> integer { f() };
+  s = g();
+  f = made(2);
+  if c { f = made(3); }
+  s * 10 + f()
+}
+#test
+fn each_pass_releases_the_one_before() {
+  assert_eq(carried(), 1567, "carried from pass to pass");
+  assert_eq(past_a_continue(), 1383, "past a `continue`");
+}
+#test
+fn under_a_condition() {
+  assert_eq("{bound_in_the_pass(true)} {bound_in_the_pass(false)}", "33 3", "bound in the pass");
+  assert_eq("{no_loop(true)} {no_loop(false)}", "13 12", "no loop");
+}
+#test
+fn a_lambda_written_in_place() {
+  assert_eq(in_place(), 156, "an argument");
+}
