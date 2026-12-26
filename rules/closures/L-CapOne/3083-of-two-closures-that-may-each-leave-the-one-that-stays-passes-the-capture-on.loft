@@ -1,0 +1,132 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3083, `@FR-L-CapOne` — two closures capture one local that was bound twice, and each of them
+// may be the one the function answers.  The one that stays passes what it owns to the one that
+// leaves, and releases nothing the answer still reads.
+//
+// Values by hand: the answer is `i` for the second closure and `i + 100` for the first, which
+// leaves for `i == 3` alone.  Between the call and the read other records are built (90, 91).
+//
+// Axes this file MOVES:  the value of the second bind (a call, a literal, a field, an element, a
+//                        `??`); which closure leaves; a third closure; a second bind on a path;
+//                        the first closure called before it goes.
+// Axes it HOLDS FIXED:   the captured value is a record; the closures only read it.
+//
+// @falsified-at: b37561e8f0 — interpret exit 1 -> 0, native exit 1 -> 0
+//   CHANNEL: the closure's answer after other records were built; leaked stores.
+//   ARMED: none.
+//   HOLDS: the first closure as the answer.
+
+struct Lf { n: integer }
+struct Md { f: Lf, o: Lf? }
+
+fn lf(n: integer) -> Lf { Lf { n: n } }
+fn md(n: integer) -> Md { Md { f: Lf { n: n }, o: Lf { n: n } } }
+
+fn reused(f: fn() -> integer) -> integer {
+  a = lf(90);
+  b = Lf { n: 91 };
+  c = md(92);
+  f() + (a.n - 90) + (b.n - 91) + (c.f.n - 92)
+}
+
+fn a_call(i: integer) -> fn() -> integer {
+  k = lf(7);
+  assert(k.n == 7, "first");
+  k = lf(i);
+  g = fn() -> integer { k.n + 100 };
+  if i == 3 { return g; }
+  fn() -> integer { k.n }
+}
+fn a_literal(i: integer) -> fn() -> integer {
+  k = lf(7);
+  assert(k.n == 7, "first");
+  k = Lf { n: i };
+  g = fn() -> integer { k.n + 100 };
+  if i == 3 { return g; }
+  fn() -> integer { k.n }
+}
+fn a_field(i: integer) -> fn() -> integer {
+  b = md(i);
+  k = lf(7);
+  assert(k.n == 7, "first");
+  k = b.f;
+  g = fn() -> integer { k.n + 100 };
+  if i == 3 { return g; }
+  fn() -> integer { k.n }
+}
+fn an_element(i: integer) -> fn() -> integer {
+  b = [lf(i)];
+  k = lf(7);
+  assert(k.n == 7, "first");
+  k = b[0]!;
+  g = fn() -> integer { k.n + 100 };
+  if i == 3 { return g; }
+  fn() -> integer { k.n }
+}
+fn a_default(i: integer) -> fn() -> integer {
+  b = md(i);
+  k = lf(7);
+  assert(k.n == 7, "first");
+  k = b.o ?? lf(9);
+  g = fn() -> integer { k.n + 100 };
+  if i == 3 { return g; }
+  fn() -> integer { k.n }
+}
+fn on_a_path(i: integer) -> fn() -> integer {
+  k = lf(1);
+  if i > 1 { k = lf(i); }
+  g = fn() -> integer { k.n + 100 };
+  if i == 3 { return g; }
+  fn() -> integer { k.n }
+}
+fn of_three(i: integer) -> fn() -> integer {
+  k = lf(7);
+  assert(k.n == 7, "first");
+  k = lf(i);
+  g = fn() -> integer { k.n + 100 };
+  if i == 3 { return g; }
+  h = fn() -> integer { k.n };
+  if i == 2 { return h; }
+  fn() -> integer { k.n }
+}
+fn called_first(i: integer) -> fn() -> integer {
+  k = lf(7);
+  assert(k.n == 7, "first");
+  k = lf(i);
+  g = fn() -> integer { k.n + 100 };
+  assert(g() == i + 100, "before it goes");
+  if i == 3 { return g; }
+  fn() -> integer { k.n }
+}
+
+fn want(i: integer) -> integer { if i == 3 { 103 } else { i } }
+
+#test
+fn test_a_fresh_value() {
+  for i in 1..4 {
+    g = a_call(i); assert(reused(g) == want(i), "a call: {g()} for {i}");
+    h = a_literal(i); assert(reused(h) == want(i), "a literal: {h()} for {i}");
+  }
+}
+#test
+fn test_a_copied_place() {
+  for i in 1..4 {
+    g = a_field(i); assert(reused(g) == want(i), "a field: {g()} for {i}");
+    h = an_element(i); assert(reused(h) == want(i), "an element: {h()} for {i}");
+    d = a_default(i); assert(reused(d) == want(i), "or a call: {d()} for {i}");
+  }
+}
+#test
+fn test_a_bind_on_a_path() {
+  for i in 1..4 { g = on_a_path(i); assert(reused(g) == want(i), "on a path: {g()} for {i}"); }
+}
+#test
+fn test_three_closures() {
+  for i in 1..4 { g = of_three(i); assert(reused(g) == want(i), "of three: {g()} for {i}"); }
+}
+#test
+fn test_the_one_that_stays_was_called() {
+  for i in 1..4 { g = called_first(i); assert(reused(g) == want(i), "called: {g()} for {i}"); }
+}
