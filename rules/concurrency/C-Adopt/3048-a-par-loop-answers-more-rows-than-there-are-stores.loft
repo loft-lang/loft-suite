@@ -1,0 +1,193 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3048, `@FR-C-Adopt` / `@FR-C-Det` — a `par` loop whose worker answers a record or a vector
+// runs over any number of rows: each worker hands its rows over in one store of its own, and what
+// it makes on the way takes a freed store again.  It stopped at the store table's end, for every
+// row kept a store and every temporary of a row used one up.
+//
+// The ceiling is lowered so that a loop crosses it in a few hundred rows; every loop below has
+// more rows than there are stores.  The suite runner lowers it for the interpreter alone, so one
+// loop has more rows than a store can have numbers.
+// @STORE_LIMIT: 90
+//
+// Axes it MOVES: the result's type (record, record with a text, a vector and a nested record,
+// struct enum, vector of numbers, of records and of texts, a keyed collection's owner, nullable
+// with nulls among the rows, a type parameter's), what the worker makes on the way (nothing, two
+// records, a vector it drops), whether it answers its own argument, the number of workers (one to
+// four), and what the body does with a row (reads it, keeps it, binds it, grows it, gives it
+// another value, leaves early, runs a second `par` over it).
+//
+// Every sum is worked out by hand: 0 + 1 + … + 299 = 44850.
+//
+// Cross-backend; `main` runs every cell so the leak gate reads the file.
+//
+// @catches: LOFT_NO_PAR_PACK — the switch hands over a store per row.
+// @falsified-at: 54be50fcee — interpret exit 101 -> 0, native exit 2 -> 0
+//   CHANNEL: a halt of the run: the store table is exhausted (on the control's native backend a
+//            refusal, an `OpDatabase` its C writer does not carry).
+//   WITNESS: with LOFT_NO_PAR_PACK=1 this tree stops too: the interpreter at the lowered
+//            ceiling, the C program in the loop of 70,000 rows.
+//   HOLDS: a run that halts reads no leak; on this tree the leak gate is clean.
+
+struct P { n: integer }
+struct D { n: integer, t: text, v: vector<integer>, p: P }
+enum Sh { Dot { at: P }, Line { to: vector<P> } }
+struct Bag { n: integer, h: hash<K[id]> }
+struct K { id: integer, w: integer }
+
+fn rows() -> vector<integer> { return [for i in 0..300 { i }]; }
+
+fn one(n: integer) -> P { return P { n: n }; }
+fn helped(n: integer) -> P {
+  a = P { n: n };
+  w = [P { n: a.n + 1 }, P { n: a.n + 2 }];
+  return P { n: w[1]!.n - 2 };
+}
+fn deep(n: integer) -> D { return D { n: n, t: "t{n}", v: [n, n + 1], p: P { n: n * 2 } }; }
+fn shape(n: integer) -> Sh {
+  if n % 2 == 0 { return Dot { at: P { n: n } }; }
+  return Line { to: [P { n: n }, P { n: 1 }] };
+}
+fn numbers(n: integer) -> vector<integer> { return [n, 1]; }
+fn records(n: integer) -> vector<P> { return [P { n: n }, P { n: 1 }]; }
+fn texts(n: integer) -> vector<text> { return ["a{n}", "b"]; }
+fn bag(n: integer) -> Bag { return Bag { n: n, h: [K { id: n, w: n + 1 }, K { id: n + 1, w: 5 }] }; }
+fn odd(n: integer) -> P? {
+  if n % 2 == 0 { return null; }
+  return P { n: n };
+}
+fn same(p: P) -> P { return p; }
+fn wrap<T>(x: T) -> vector<T> { return [x]; }
+
+fn weight(s: Sh) -> integer {
+  return match s { Dot { at } => at.n, Line { to } => to[0]!.n + to[1]!.n - 1 };
+}
+
+fn test_a_record() {
+  t = 0;
+  for x in rows() par(r = one(x), 4) { t += r.n; }
+  assert(t == 44850, "four workers: {t}");
+  t = 0;
+  for x in rows() par(r = one(x), 1) { t += r.n; }
+  assert(t == 44850, "one worker: {t}");
+  t = 0;
+  for x in rows() par(r = helped(x), 3) { t += r.n; }
+  assert(t == 44850, "a worker with temporaries: {t}");
+}
+
+fn test_a_record_that_owns_more() {
+  t = 0;
+  l = 0;
+  for x in rows() par(r = deep(x), 4) {
+    t += r.n + r.v[1]! + r.p.n;
+    l += len(r.t);
+    if x == 299 { assert("{r}" == "{{n:299,t:\"t299\",v:[299,300],p:{{n:598}}}}", "the last row: {r}"); }
+  }
+  // n + (n + 1) + 2n summed: 4 * 44850 + 300; the texts: 10 * 2 + 90 * 3 + 200 * 4.
+  assert(t == 179700, "its parts: {t}");
+  assert(l == 1090, "its texts: {l}");
+}
+
+fn test_an_enum_and_a_vector() {
+  t = 0;
+  for x in rows() par(r = shape(x), 4) { t += weight(r); }
+  assert(t == 44850, "an enum: {t}");
+  t = 0;
+  for x in rows() par(r = numbers(x), 4) { t += r[0]! + len(r); }
+  assert(t == 45450, "numbers: {t}");
+  t = 0;
+  for x in rows() par(r = records(x), 4) { t += r[0]!.n + r[1]!.n; }
+  assert(t == 45150, "records: {t}");
+  t = 0;
+  for x in rows() par(r = texts(x), 4) { t += len(r[0]!) + len(r[1]!); }
+  assert(t == 1390, "texts: {t}");
+}
+
+fn test_a_keyed_member_and_a_type_parameter() {
+  t = 0;
+  for x in rows() par(r = bag(x), 4) { t += r.h[x]!.w + r.h[x + 1]!.w; }
+  assert(t == 46650, "a hash in the record: {t}");
+  t = 0;
+  for x in rows() par(r = wrap(x), 4) { t += r[0]!; }
+  assert(t == 44850, "a type parameter: {t}");
+}
+
+fn test_null_rows() {
+  t = 0;
+  k = 0;
+  for x in rows() par(r = odd(x), 4) {
+    if r == null { k += 1; } else { t += r!.n; }
+  }
+  assert(k == 150, "null rows: {k}");
+  assert(t == 22500, "the others: {t}");
+}
+
+fn test_the_argument_itself() {
+  ps = [for i in 0..300 { P { n: i } }];
+  t = 0;
+  for p in ps par(r = same(p), 4) {
+    t += r.n;
+    r.n = 7;
+  }
+  assert(t == 44850, "the elements: {t}");
+  assert(ps[299]!.n == 299, "a row is a copy: {ps[299]}");
+}
+
+fn test_what_the_body_does_with_a_row() {
+  kept: vector<D> = [];
+  for x in rows() par(r = deep(x), 4) {
+    r.v += [x];
+    r.t += "!";
+    kept += [r];
+  }
+  assert(len(kept) == 300, "kept: {len(kept)}");
+  assert("{kept[7]}" == "{{n:7,t:\"t7!\",v:[7,8,7],p:{{n:14}}}}", "row 7: {kept[7]}");
+  assert("{kept[299]}" == "{{n:299,t:\"t299!\",v:[299,300,299],p:{{n:598}}}}", "row 299: {kept[299]}");
+  t = 0;
+  for x in rows() par(r = one(x), 4) {
+    q = r;
+    q.n += 1;
+    t += q.n;
+    r = P { n: 2 };
+    t += r.n;
+  }
+  assert(t == 45750, "bound and given another value: {t}");
+  t = 0;
+  for x in rows() par(r = numbers(x), 4) {
+    if x == 200 { break; }
+    r = [x, x, x];
+    t += len(r);
+  }
+  assert(t == 600, "left early: {t}");
+}
+
+fn test_a_second_loop_over_a_row() {
+  t = 0;
+  for x in rows() par(r = numbers(x), 4) {
+    for y in r par(q = one(y), 2) { t += q.n + r[1]!; }
+  }
+  assert(t == 45750, "a loop over the row: {t}");
+}
+
+fn big3048(n: integer) -> P { a = P { n: n }; P { n: a.n * 2 } }
+
+#test
+fn test_more_rows_than_a_store_has_numbers() {
+  // 2 * (0 + 1 + … + 69999), past the 65535 of the real table: the C runtime reads no lowered one.
+  s = 0;
+  for x in 0..70000 par(r = big3048(x), 4) { s += r.n; }
+  assert_eq(s, 4899930000, "the rows' sum");
+}
+
+fn main() {
+  test_a_record();
+  test_a_record_that_owns_more();
+  test_an_enum_and_a_vector();
+  test_a_keyed_member_and_a_type_parameter();
+  test_null_rows();
+  test_the_argument_itself();
+  test_what_the_body_does_with_a_row();
+  test_a_second_loop_over_a_row();
+  test_more_rows_than_a_store_has_numbers();
+}
