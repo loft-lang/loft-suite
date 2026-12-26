@@ -1,0 +1,178 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A CLOSURE KEPT OVER A LOOP VARIABLE OWNS THE VECTOR THE LOOP WALKS (`@FR-L-CapOne`, loft#3055).
+//
+// `x` in `for x in v` is a place in `v`, as in `x = &v[i]`, so a closure over `x` captures `v` as
+// well: its release runs the hook of every element, once.  A vector with no name (`for x in made()`)
+// is held as the same loop over a local would hold it.
+// Axes it MOVES: what is walked (a local, a call's answer, a field of one, a literal, a choice);
+// the loop (`for`, a filter, `rev`, a comprehension, one in a text, a loop in a loop); how the
+// closure ends (returned, called behind the loop, returned from inside it, never built); a value
+// made in an arm of a value `if`.
+// Axes it HOLDS FIXED: the elements are records with a hook; one closure is kept.
+// Values and traces by hand: the elements are 1, 2, 3, and the hooks run in that order.
+//
+// @catches: LOFT_NO_VIEWED_VALUE_CAPTURE — the record owns the element, not the vector around it.
+// @catches: LOFT_NO_VIEWED_VALUE_CAPTURE — the closure owns one element, and the hooks of the others never run.
+// @falsified-at: f5688e67f3 — interpret exit 1 -> 0, interpret 2 assertion failures -> 0, native exit 1 -> 0, native 4 assertion failures -> 0
+// CHANNEL: the trace of the hooks and the double-free check, on both backends.
+// WITNESS: `returned` traces `3 ` there: the hooks of the other two never ran.
+// HOLDS: `never_built`, where no closure is made.
+
+struct Dr { n: integer }
+struct O { items: vector<Dr>, k: integer }
+
+fn trace() -> text { "loft_3055_trace.tmp" }
+fn put(s: text) {
+  bytes: vector<u8> = [];
+  for c in s { bytes += [c as u8 ?? 0]; }
+  assert(write_bytes(trace(), bytes), "the trace is written");
+}
+fn drain() -> text {
+  s = file(trace()).content() ?? "";
+  put("");
+  s
+}
+operator drop(self: Dr) { put("{file(trace()).content() ?? ""}{self.n} "); }
+
+fn three() -> vector<Dr> { [Dr { n: 1 }, Dr { n: 2 }, Dr { n: 3 }] }
+fn made() -> O { O { items: three(), k: 5 } }
+
+fn returned() -> fn() -> integer {
+  f = fn() -> integer { 0 };
+  v = three();
+  for x in v { f = fn() -> integer { x.n }; }
+  f
+}
+fn no_name() -> fn() -> integer {
+  f = fn() -> integer { 0 };
+  for x in three() { f = fn() -> integer { x.n }; }
+  f
+}
+fn a_field() -> fn() -> integer {
+  f = fn() -> integer { 0 };
+  for x in made().items { f = fn() -> integer { x.n }; }
+  f
+}
+fn a_literal() -> fn() -> integer {
+  f = fn() -> integer { 0 };
+  for x in [Dr { n: 1 }, Dr { n: 2 }] { f = fn() -> integer { x.n }; }
+  f
+}
+fn a_choice(c: boolean) -> fn() -> integer {
+  f = fn() -> integer { 0 };
+  for x in if c { three() } else { [Dr { n: 9 }] } { f = fn() -> integer { x.n }; }
+  f
+}
+fn filtered() -> fn() -> integer {
+  f = fn() -> integer { 0 };
+  for x in three() if x.n < 3 { f = fn() -> integer { x.n }; }
+  f
+}
+fn reversed() -> fn() -> integer {
+  f = fn() -> integer { 0 };
+  for x in rev(three()) { f = fn() -> integer { x.n }; }
+  f
+}
+fn in_a_comprehension() -> fn() -> integer {
+  f = fn() -> integer { 0 };
+  l = [for x in three() { f = fn() -> integer { x.n }; x.n }];
+  assert_eq(len(l), 3, "the list");
+  f
+}
+fn in_a_text() -> fn() -> integer {
+  f = fn() -> integer { 0 };
+  s = "{for x in three() { f = fn() -> integer { x.n }; x.n }}";
+  assert_eq(s, "[1,2,3]", "the text");
+  f
+}
+fn from_inside() -> fn() -> integer {
+  for x in three() { if x.n == 2 { return fn() -> integer { x.n }; } }
+  fn() -> integer { 0 }
+}
+fn a_loop_in_a_loop() -> fn() -> integer {
+  f = fn() -> integer { 0 };
+  for x in three() { for y in three() { if y.n == 2 { f = fn() -> integer { x.n * 10 + y.n }; } } }
+  f
+}
+fn made_in_the_pass() -> fn() -> integer {
+  f = fn() -> integer { 0 };
+  for j in 0..2 {
+    v = [Dr { n: j * 10 + 1 }, Dr { n: j * 10 + 2 }];
+    for x in v { f = fn() -> integer { x.n }; }
+  }
+  f
+}
+fn never_built() -> fn() -> integer {
+  f = fn() -> integer { 0 };
+  for x in three() if x.n > 9 { f = fn() -> integer { x.n }; }
+  f
+}
+fn in_a_value(c: boolean) -> fn() -> integer {
+  f = fn() -> integer { 0 };
+  k = if c { v = three(); f = fn() -> integer { len(v) + v[0].n }; 1 } else { 0 };
+  assert_eq(k, 1, "the value of the if");
+  f
+}
+fn stays() -> integer {
+  f = fn() -> integer { 0 };
+  for x in three() { f = fn() -> integer { x.n }; }
+  f()
+}
+
+fn check(got: integer, want: integer, hooks: text, what: text) {
+  assert_eq(got, want, what);
+  assert_eq(drain(), hooks, "the hooks of {what}");
+}
+
+fn run_returned() -> integer { f = returned(); f() }
+fn run_no_name() -> integer { f = no_name(); f() }
+fn run_field() -> integer { f = a_field(); f() }
+fn run_literal() -> integer { f = a_literal(); f() }
+fn run_choice(c: boolean) -> integer { f = a_choice(c); f() }
+fn run_filtered() -> integer { f = filtered(); f() }
+fn run_reversed() -> integer { f = reversed(); f() }
+fn run_comprehension() -> integer { f = in_a_comprehension(); f() }
+fn run_text() -> integer { f = in_a_text(); f() }
+fn run_inside() -> integer { f = from_inside(); f() }
+fn run_nested() -> integer { f = a_loop_in_a_loop(); f() }
+fn run_pass() -> integer { f = made_in_the_pass(); f() }
+fn run_never() -> integer { f = never_built(); f() }
+fn run_value() -> integer { f = in_a_value(true); f() }
+
+#test
+fn test_the_walked_vector_is_the_closures() {
+  put("");
+  check(run_returned(), 3, "1 2 3 ", "returned");
+  check(run_no_name(), 3, "1 2 3 ", "no_name");
+  check(run_field(), 3, "1 2 3 ", "a_field");
+  check(run_literal(), 2, "1 2 ", "a_literal");
+  check(run_choice(true), 3, "1 2 3 ", "a_choice(true)");
+  check(run_choice(false), 9, "9 ", "a_choice(false)");
+  check(run_value(), 4, "1 2 3 ", "in_a_value");
+  check(stays(), 3, "1 2 3 ", "stays");
+  if !delete(trace()) { println("the trace stays"); }
+}
+
+#test
+fn test_every_form_of_the_loop() {
+  put("");
+  check(run_filtered(), 2, "1 2 3 ", "filtered");
+  check(run_reversed(), 1, "1 2 3 ", "reversed");
+  check(run_comprehension(), 3, "1 2 3 ", "in_a_comprehension");
+  check(run_text(), 3, "1 2 3 ", "in_a_text");
+  check(run_inside(), 2, "1 2 3 ", "from_inside");
+  check(run_never(), 0, "1 2 3 ", "never_built");
+  if !delete(trace()) { println("the trace stays"); }
+}
+
+// A vector a later pass replaces in the closure runs its hooks there: three passes, and the walked
+// outer vector, make twelve.
+#test
+fn test_a_vector_a_later_pass_replaces_runs_its_hooks() {
+  put("");
+  check(run_pass(), 12, "1 2 11 12 ", "made_in_the_pass");
+  check(run_nested(), 32, "1 2 3 1 2 3 1 2 3 1 2 3 ", "a_loop_in_a_loop");
+  if !delete(trace()) { println("the trace stays"); }
+}
