@@ -1,0 +1,110 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-B-Disturb`, `@FR-O-Owner`, `@FR-I-Replace` — a view ends where the store it reads is
+// released, and holds its own value from its bind on.  Three releases, each of a store the program
+// does not name: the walk's own copy, at the end of the walk (`for k in x.sub { x = k.sub[0] }`,
+// then `x`); the store of a variable that holds a copy, at its next bind (`k = x.sub[1]!;
+// x = k.sub[0]; x.n = 5`, then `k`); and that store again, at the end of the variable's block.
+//
+// Every value by hand: `mk(9)` numbers its children 28 and 29; the first holds 46 and 47, the
+// second 64.  Each answer is read after other values were made, which take a store released early.
+//
+// Axes this file MOVES:  which store is released (a walk's copy, an outer and an inner walk's, a
+//                        rebound variable's, a block's), how the view is chosen (a place, `??`, an
+//                        `if`, a `match`), what reads or writes it after, the walk's direction,
+//                        a loop or none, backends.
+// Axes it HOLDS FIXED:   a record holding a text and a vector of its own type, bound by name.
+//
+// @falsified-at: the cure switched off — `LOFT_NO_COPY_OWNER_ENDS=1` fails seven of the nine on
+// both backends (`17 l17 0` for `64 l64 0`); the two others read the released store before it is
+// taken again, which the static checker reports.
+// @CHANNEL: value
+// @WITNESS: LOFT_NO_COPY_OWNER_ENDS=1
+// @HOLDS: silent-wrong
+// @catches: LOFT_NO_COPY_OWNER_ENDS
+// @ARMED: LOFT_LEAK_CHECK=1
+
+struct Node { n: integer, t: text, sub: vector<Node> }
+
+fn leaf(n: integer) -> Node { Node { n: n, t: "l{n}", sub: [] } }
+fn mk(n: integer) -> Node {
+  Node { n: n, t: "m{n}", sub: [
+    Node { n: n * 3 + 1, t: "k", sub: [leaf(n * 5 + 1), leaf(n * 5 + 2)] },
+    Node { n: n * 3 + 2, t: "j", sub: [leaf(n * 7 + 1)] }
+  ] }
+}
+fn show(x: const Node) -> text { "{x.n} {x.t} {len(x.sub)}" }
+
+#test
+fn the_walk_rebinds_what_it_walks() {
+  x = mk(9);
+  for k in x.sub { x = k.sub[0]; }
+  y = mk(3); z = mk(4);
+  assert("{show(x)} {y.n} {z.n}" == "64 l64 0 3 4", "{show(x)} {y.n} {z.n}");
+}
+
+#test
+fn walked_from_the_end() {
+  x = mk(9);
+  for k in rev(x.sub) { x = k.sub[0]; }
+  y = mk(3); z = mk(4);
+  assert("{show(x)} {y.n} {z.n}" == "46 l46 0 3 4", "{show(x)} {y.n} {z.n}");
+}
+
+#test
+fn a_default_beside_the_place() {
+  x = mk(9);
+  for k in x.sub { x = k.sub[0] ?? leaf(5); }
+  y = mk(3); z = mk(4);
+  assert("{show(x)} {y.n} {z.n}" == "64 l64 0 3 4", "{show(x)} {y.n} {z.n}");
+}
+
+#test
+fn a_chosen_place() {
+  x = mk(9);
+  for k in x.sub { x = match k.n { 28 => k.sub[1], _ => k.sub[0] }; }
+  y = mk(3); z = mk(4);
+  assert("{show(x)} {y.n} {z.n}" == "64 l64 0 3 4", "{show(x)} {y.n} {z.n}");
+}
+
+#test
+fn another_variable_keeps_the_place() {
+  w = mk(9); u = leaf(1);
+  for k in w.sub { w.sub = []; u = k.sub[0]; }
+  y = mk(3); z = mk(4);
+  assert("{show(u)} {len(w.sub)} {y.n} {z.n}" == "64 l64 0 0 3 4", "{show(u)} {len(w.sub)} {y.n} {z.n}");
+}
+
+#test
+fn a_walk_inside_a_walk() {
+  x = mk(9); u = leaf(1);
+  for k in x.sub { x = mk(5); for m in k.sub { k.sub = []; u = m; } }
+  y = mk(3); z = mk(4);
+  assert("{show(u)} {x.n} {y.n} {z.n}" == "64 l64 0 5 3 4", "{show(u)} {x.n} {y.n} {z.n}");
+}
+
+#test
+fn the_element_is_written_after_the_rebind() {
+  x = mk(9); s = 0;
+  for k in x.sub { x = k.sub[0]; h = mk(7); k.n += 1; s += k.n + h.n; }
+  y = mk(3); z = mk(4);
+  // 29 + 7 + 30 + 7
+  assert("{s} {show(x)} {y.n} {z.n}" == "73 64 l64 0 3 4", "{s} {show(x)} {y.n} {z.n}");
+}
+
+#test
+fn a_rebind_without_a_walk() {
+  x = mk(9); k = x.sub[1]!;
+  x = k.sub[0];
+  x.n = 5; h = mk(7); y = mk(3);
+  assert("{k.n} {k.t} {show(x)} {h.n} {y.n}" == "29 j 5 l64 0 7 3", "{k.n} {k.t} {show(x)} {h.n} {y.n}");
+}
+
+#test
+fn the_block_of_the_copied_variable_ends() {
+  w = mk(9); u = leaf(1);
+  for i in 0..2 { k = w.sub[i]!; k.n = 5; u = k.sub[0]; }
+  y = mk(3); z = mk(4);
+  assert("{show(u)} {w.sub[1]!.n} {y.n} {z.n}" == "64 l64 0 29 3 4", "{show(u)} {w.sub[1]!.n} {y.n} {z.n}");
+}
