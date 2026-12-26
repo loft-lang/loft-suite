@@ -1,0 +1,108 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// @FR-H-FreeTwice, @FR-L-CapOwn: `x = made(n)!` hands the record to `x`, and the closure that
+// captures `x` releases it.  The temporary the discharge checks releases nothing.
+//
+// Axes this file MOVES:  the discharge (`!`, `?? return`, `?? continue`, `?? default`); where it
+//                        stands (bound by itself, at the end of a block); who captures (one
+//                        closure, two, a function value); what the call answers (a record, a
+//                        struct enum, a record that holds a hash, a vector, a text); whether the
+//                        local is also returned.
+// Axes it HOLDS FIXED:   the local is bound once, outside any `match` or `if` arm; no drop hook.
+//
+// @ARMED: LOFT_STRICT_STORES=1 LOFT_REFREE_FAILS=1 LOFT_DOUBLE_FREE=1
+// @falsified-at: b8ec2c1738 — by hand: three of the four tests stop with "a store was freed twice"
+//   on the interpreter, and the suite reports the cell on both backends.  With the cure all four
+//   pass and no store is left.  The checker names it on the control (`own_sweep.py`: CAUGHT).
+// CHANNEL: the double-free gate; the values (hand-computed) hold on both sides.
+// WITNESS: interpreted, `test_checked`: "a store was freed twice: store #3", freed by
+//   `test_checked` and again by the closure's record.
+// HOLDS: `test_in_a_loop` on the control (`?? continue`, `?? default` and the vector and text
+//   answers never had the second release); all four with the cure.
+
+struct R { n: integer, t: text }
+enum E { A { n: integer, t: text }, B { m: integer } }
+struct H { h: hash<R[t]>, n: integer }
+
+fn made(n: integer) -> R? { if n < 0 { null } else { R { n: n, t: "r{n}" } } }
+fn chosen(n: integer) -> E? { if n < 0 { null } else { A { n: n, t: "e{n}" } } }
+fn held(n: integer) -> H? { if n < 0 { null } else { H { h: [R { n: n * 2, t: "h{n}" }], n: n } } }
+fn listed(n: integer) -> vector<R>? { if n < 0 { null } else { [R { n: n, t: "a" }, R { n: n + 5, t: "b" }] } }
+fn said(n: integer) -> text? { if n < 0 { null } else { "t{n}{n}" } }
+
+fn each(v: vector<integer>, f: fn(integer)) { for i in v { f(i); } }
+fn number(e: E) -> integer { match e { A { n: q, t: s } => q * 10 + len(s), B { m } => 0 - m } }
+
+// What a store freed too early would be given to.
+fn fill() -> integer { z = R { n: 77, t: "zz" }; y = R { n: 3, t: "" }; z.n + y.n }
+
+#test
+fn test_checked() {
+  r = made(3)!;
+  e = chosen(4)!;
+  h = held(5)!;
+  v = listed(6)!;
+  t = said(7)!;
+  got = [0];
+  each([1, 2], fn(i: integer) { got[0] += i * r.n + len(r.t); });
+  assert(got[0] == 13, "record {got}");
+  each([1, 2], fn(i: integer) { got[0] += i * number(e); });
+  assert(got[0] == 139, "enum {got}");
+  each([1, 2], fn(i: integer) { got[0] += i * h.h["h5"]!.n + h.n; });
+  assert(got[0] == 179, "hash {got}");
+  each([1, 2], fn(i: integer) { got[0] += i * v[1]!.n; });
+  assert(got[0] == 212, "vector {got}");
+  each([1, 2], fn(i: integer) { got[0] += i * len(t); });
+  assert(got[0] == 221 && fill() == 80, "text {got}");
+  assert(r.t == "r3" && number(e) == 42 && h.n == 5 && len(v) == 2 && t == "t77", "{r} {h} {v} {t}");
+}
+
+fn or_left(n: integer) -> integer {
+  r = made(n) ?? return -1;
+  e = chosen(n + 1) ?? return -2;
+  h = held(n + 2) ?? return -3;
+  f = fn() -> integer { r.n * 100 + number(e) };
+  g = fn() -> integer { h.h["h{n + 2}"]!.n + r.n };
+  if fill() == 80 { f() * 100 + g() } else { 0 }
+}
+
+#test
+fn test_or_left() {
+  // f: 1 * 100 + 22 = 122; g: 3 * 2 + 1 = 7
+  assert(or_left(1) == 12207, "{or_left(1)}");
+  assert(or_left(-1) == -1 && or_left(-2) == -1, "{or_left(-1)}");
+}
+
+fn kept(n: integer, got: &vector<integer>) -> R? {
+  r = made(n) ?? return null;
+  seen = [0];
+  each([1, 2], fn(i: integer) { seen[0] += i * r.n; });
+  each([4], fn(i: integer) { seen[0] += i + len(r.t); });
+  got += [seen[0]];
+  r
+}
+
+#test
+fn test_captured_twice_and_answered() {
+  got: vector<integer> = [];
+  a = kept(5, got);
+  b = kept(-5, got);
+  c = kept(12, got);
+  assert(fill() == 80 && a!.t == "r5" && b == null && c!.n == 12, "{a} {c}");
+  assert(got == [21, 43], "{got}");
+}
+
+#test
+fn test_in_a_loop() {
+  got = [0];
+  for n in [1, -1, 2, 3] {
+    r = made(n) ?? continue;
+    e = chosen(n - 2) ?? B { m: 50 };
+    d = { k = n * 2; made(k)! };
+    each([1], fn(i: integer) { got[0] += i * r.n * 1000 + number(e); });
+    each([1], fn(i: integer) { got[0] += i * d.n * 100 + len(d.t); });
+  }
+  // r: 6000; e: -50 + 2 + 12; d: 1200 + 3 * 2
+  assert(fill() == 80 && got[0] == 7170, "{got}");
+}

@@ -1,0 +1,91 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// THE HOOK OF WHAT A CALL ANSWERS IN A TUPLE INSIDE A TUPLE RUNS ONCE (`@FR-H-Drop`, loft#3086).
+//
+// `t = ((md(5), 2), 1)` runs the record's hook when `t` ends, as `k = md(5); t = ((k, 2), 1)`
+// does, and a write into the inner tuple costs neither record its hook.  So does what a branch or
+// `!` hands a member of a flat tuple.
+// Axes it MOVES: the depth; bound, written again (the inner tuple, in a loop); a loop; a branch;
+// a `!`.
+// Axes it HOLDS FIXED: the member is a record with a hook, answered by a call.
+// Traces by hand: `x ` is written behind the binds, so what stands before it ran too early.
+//
+// @catches: LOFT_NO_TUPLE_MEMBER_HOLD — the record has no owner and its hook never runs.
+// @falsified-at: f5688e67f3 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 2 assertion failures -> 0, native leaked kt=103 Dr×1 -> clean
+// CHANNEL: the trace of the hooks and the leak check, on both backends.
+// WITNESS: `bound` traces `x ` alone there.
+// ARMED: LOFT_LEAK_CHECK=1 for the leaks; the values and the double-free report need nothing.
+// HOLDS: `named`, whose local ran it already.
+
+struct Dr { n: integer }
+
+fn trace() -> text { "loft_3086_trace.tmp" }
+fn put(s: text) {
+  bytes: vector<u8> = [];
+  for c in s { bytes += [c as u8 ?? 0]; }
+  assert(write_bytes(trace(), bytes), "the trace is written");
+}
+fn add(s: text) { put("{file(trace()).content() ?? ""}{s} "); }
+fn drain() -> text {
+  s = file(trace()).content() ?? "";
+  put("");
+  s
+}
+operator drop(self: Dr) { add("{self.n}"); }
+
+fn md(n: integer) -> Dr { Dr { n: n } }
+fn maybe(n: integer) -> Dr? { if n > 1 { return Dr { n: n }; } null }
+
+fn bound() -> integer { t = ((md(5), 2), 1); add("x"); t.0.0.n }
+fn named() -> integer { k = md(5); t = ((k, 2), 1); add("x"); t.0.0.n }
+fn deeper() -> integer { t = (1, (2, (md(5), 3))); add("x"); t.1.1.0.n }
+fn written() -> integer { t = ((md(5), 2), 1); t.0 = (md(7), 3); add("x"); t.0.0.n }
+fn in_a_loop() -> integer {
+  s = 0;
+  for i in 1..4 { t = ((md(i), 2), 1); s += t.0.0.n; }
+  add("x");
+  s
+}
+fn branch(c: boolean) -> integer {
+  t = ((if c { md(4) } else { md(5) }, 2), 1);
+  add("x");
+  t.0.0.n
+}
+fn unwrapped() -> integer { t = ((maybe(6)!, 2), 1); add("x"); t.0.0.n }
+
+fn flat_branch(c: boolean) -> integer {
+  t = (if c { md(4) } else { md(5) }, 2);
+  add("x");
+  t.0.n
+}
+fn flat_literal_arm(c: boolean) -> integer {
+  t = (if c { Dr { n: 4 } } else { md(5) }, 2);
+  add("x");
+  t.0.n
+}
+fn flat_unwrapped() -> integer { t = (maybe(6)!, 2); add("x"); t.0.n }
+
+fn check(got: integer, want: integer, hooks: text, what: text) {
+  ran = drain();
+  assert(got == want, "{what}: {got}");
+  assert(ran == hooks, "{what} ran: {ran}");
+}
+
+fn test_each_hook_runs_once() {
+  put("");
+  check(bound(), 5, "x 5 ", "bound");
+  check(named(), 5, "x 5 ", "named");
+  check(deeper(), 5, "x 5 ", "deeper");
+  check(written(), 7, "x 5 7 ", "written");
+  check(in_a_loop(), 6, "1 2 3 x ", "in a loop");
+  check(branch(true), 4, "x 4 ", "one arm");
+  check(branch(false), 5, "x 5 ", "the other arm");
+  check(unwrapped(), 6, "x 6 ", "unwrapped");
+  check(flat_branch(true), 4, "x 4 ", "one arm, a flat tuple");
+  check(flat_branch(false), 5, "x 5 ", "the other arm, a flat tuple");
+  check(flat_literal_arm(true), 4, "x 4 ", "a literal in one arm");
+  check(flat_literal_arm(false), 5, "x 5 ", "the call in the other");
+  check(flat_unwrapped(), 6, "x 6 ", "unwrapped, a flat tuple");
+  if !delete(trace()) { println("the trace stays"); }
+}
