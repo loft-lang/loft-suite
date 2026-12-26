@@ -1,0 +1,133 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3082, `@FR-L-CapOwn` — a local bound a second time to a place read through `!` or `??`, and captured
+// by a closure that leaves the function: the closure takes the value along, and the function
+// releases nothing the closure still reads.
+//
+// Values by hand: every function is called with `i`, and the closure answers `i` unless a comment
+// says otherwise.  Between the call and the read, `reused` builds records of its own (90, 91),
+// which take the place of one that was released.
+//
+// Axes this file MOVES:  where the value is read from (a field, an element, a hash entry, a field
+//                        of an element, a tuple member, a parameter, a call's answer); `!`, `??`
+//                        with a call, a literal and a local; the second bind on a path or in a
+//                        loop; the closure returned, or in a field of the answer.
+// Axes it HOLDS FIXED:   the captured value is a record; one closure captures it.
+//
+// @falsified-at: b37561e8f0 — interpret exit 1 -> 0, native exit 1 -> 0
+//   CHANNEL: the closure's answer after other records were built; leaked stores.
+//   ARMED: none.
+//   HOLDS: a parameter (the caller's record is still there), and a second bind to a plain field.
+
+struct Lf { n: integer }
+struct Md { f: Lf, o: Lf? }
+struct Ke { kk: integer, l: Lf? }
+struct Ho { f: fn() -> integer, z: integer }
+
+fn lf(n: integer) -> Lf { Lf { n: n } }
+fn md(n: integer) -> Md { Md { f: Lf { n: n }, o: Lf { n: n } } }
+fn none(n: integer) -> Md { Md { f: Lf { n: n }, o: null } }
+fn may(n: integer) -> Lf? { if n > 0 { Lf { n: n } } else { null } }
+
+fn reused(f: fn() -> integer) -> integer {
+  a = lf(90);
+  b = Lf { n: 91 };
+  c = md(92);
+  f() + (a.n - 90) + (b.n - 91) + (c.f.n - 92)
+}
+
+fn field_set(i: integer) -> fn() -> integer { b = md(i); k = lf(7); assert(k.n == 7, "first"); k = b.o!; fn() -> integer { k.n } }
+fn field_call(i: integer) -> fn() -> integer { b = md(i); k = lf(7); assert(k.n == 7, "first"); k = b.o ?? lf(9); fn() -> integer { k.n } }
+fn field_literal(i: integer) -> fn() -> integer { b = none(i); k = lf(7); assert(k.n == 7, "first"); k = b.o ?? Lf { n: i }; fn() -> integer { k.n } }
+fn field_local(i: integer) -> fn() -> integer { b = none(i); d = lf(i); k = lf(7); assert(k.n == 7, "first"); k = b.o ?? d; fn() -> integer { k.n } }
+fn field_plain(i: integer) -> fn() -> integer { b = md(i); k = lf(7); assert(k.n == 7, "first"); k = b.f; fn() -> integer { k.n } }
+fn element(i: integer) -> fn() -> integer { b = [lf(i)]; k = lf(7); assert(k.n == 7, "first"); k = b[0]!; fn() -> integer { k.n } }
+fn element_or(i: integer) -> fn() -> integer { b = [lf(8)]; k = lf(7); assert(k.n == 7, "first"); k = b[3] ?? lf(i); fn() -> integer { k.n } }
+fn element_field(i: integer) -> fn() -> integer { b = [md(i)]; k = lf(7); assert(k.n == 7, "first"); k = b[0]!.o!; fn() -> integer { k.n } }
+fn entry(i: integer) -> fn() -> integer {
+  b: hash<Ke[kk]> = [Ke { kk: 3, l: Lf { n: i } }];
+  k = lf(7);
+  assert(k.n == 7, "first");
+  k = b[3]!.l!;
+  fn() -> integer { k.n }
+}
+fn member(i: integer) -> fn() -> integer { t = (md(i), 1); k = lf(7); assert(k.n == 7, "first"); k = t.0.o!; fn() -> integer { k.n } }
+fn member_or(i: integer) -> fn() -> integer { t = (md(i), 1); k = lf(7); assert(k.n == 7, "first"); k = t.0.o ?? lf(9); fn() -> integer { k.n } }
+fn parameter(p: Md) -> fn() -> integer { k = lf(7); assert(k.n == 7, "first"); k = p.o!; fn() -> integer { k.n } }
+fn of_a_call(i: integer) -> fn() -> integer { k = lf(7); assert(k.n == 7, "first"); k = md(i).o!; fn() -> integer { k.n } }
+fn a_call_or(i: integer) -> fn() -> integer { d = lf(5); k = lf(7); assert(k.n == 7, "first"); k = may(i) ?? d; fn() -> integer { k.n } }
+fn on_a_path(i: integer) -> fn() -> integer { b = md(i); k = lf(7); assert(k.n == 7, "first"); if i > 1 { k = b.o!; } fn() -> integer { k.n } }
+fn in_a_loop(i: integer) -> fn() -> integer {
+  b = [lf(1), lf(2), lf(i)];
+  k = lf(7);
+  assert(k.n == 7, "first");
+  for j in 0..3 { k = b[j]!; }
+  fn() -> integer { k.n }
+}
+fn in_a_field(i: integer) -> Ho { b = md(i); k = lf(7); assert(k.n == 7, "first"); k = b.o!; Ho { f: fn() -> integer { k.n }, z: 1 } }
+fn written(i: integer) -> fn() -> integer { b = md(i); k = lf(7); assert(k.n == 7, "first"); k = b.o!; fn() -> integer { k.n += 1; k.n } }
+
+#test
+fn test_a_field() {
+  for i in 1..4 {
+    g = field_set(i); assert(reused(g) == i, "!: {g()} for {i}");
+    h = field_call(i); assert(reused(h) == i, "?? a call: {h()} for {i}");
+    l = field_literal(i); assert(reused(l) == i, "?? a literal: {l()} for {i}");
+    d = field_local(i); assert(reused(d) == i, "?? a local: {d()} for {i}");
+    p = field_plain(i); assert(reused(p) == i, "a plain field: {p()} for {i}");
+  }
+}
+#test
+fn test_an_element_and_an_entry() {
+  for i in 1..4 {
+    g = element(i); assert(reused(g) == i, "an element: {g()} for {i}");
+    h = element_or(i); assert(reused(h) == i, "past the end: {h()} for {i}");
+    f = element_field(i); assert(reused(f) == i, "its field: {f()} for {i}");
+    e = entry(i); assert(reused(e) == i, "a hash entry: {e()} for {i}");
+  }
+}
+#test
+fn test_a_tuple_member() {
+  for i in 1..4 {
+    g = member(i); assert(reused(g) == i, "!: {g()} for {i}");
+    h = member_or(i); assert(reused(h) == i, "??: {h()} for {i}");
+  }
+}
+#test
+fn test_a_parameter_keeps_its_record() {
+  for i in 1..4 {
+    p = md(i);
+    g = parameter(p);
+    assert(reused(g) == i, "a parameter: {g()} for {i}");
+    assert((p.o!).n == i, "the caller's own: {(p.o!).n}");
+  }
+}
+#test
+fn test_a_calls_answer() {
+  for i in 0..3 {
+    g = of_a_call(i); assert(reused(g) == i, "its field: {g()} for {i}");
+    h = a_call_or(i);
+    want = if i == 0 { 5 } else { i };
+    assert(reused(h) == want, "or a local: {h()} for {want}");
+  }
+}
+#test
+fn test_a_bind_on_a_path_and_in_a_loop() {
+  for i in 1..4 {
+    g = on_a_path(i);
+    want = if i > 1 { i } else { 7 };
+    assert(reused(g) == want, "on a path: {g()} for {want}");
+    h = in_a_loop(i); assert(reused(h) == i, "in a loop: {h()} for {i}");
+  }
+}
+#test
+fn test_a_closure_in_a_field_and_one_that_writes() {
+  for i in 1..4 {
+    o = in_a_field(i); a = lf(90); b = lf(91);
+    assert(o.f() + a.n + b.n == i + 181, "in a field: {o.f()} for {i}");
+    w = written(i);
+    assert(reused(w) == i + 1, "written once");
+    assert(w() == i + 2, "written twice");
+  }
+}
