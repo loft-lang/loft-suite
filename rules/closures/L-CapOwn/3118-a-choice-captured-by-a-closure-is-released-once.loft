@@ -1,0 +1,120 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// @FR-L-CapOwn, @FR-O-Latest: a vector that a CHOICE delivers (`listed(n) ?? plain(20)`, an `if`,
+// a `match`) comes out of the store of the arm that ran.  The closure that captures it releases
+// that one store where it was built and owns it; the frame releases every other arm's, the one a
+// skipped build leaves behind, and the one a second bind behind the build makes.
+//
+// Axes this file MOVES:  the choice (`??` over a call, over a literal, `if`, a `match` whose arms
+//                        are bare calls beside a `??`); which arm runs; the build (always, in a
+//                        branch); the second bind (none, behind the build); the closure (stays,
+//                        is returned, sits in a struct that is returned, is left behind by an
+//                        exit that returns another closure).
+// Axes it HOLDS FIXED:   a vector of records; one closure; no drop hook; no loop around the build.
+//
+// @ARMED: LOFT_STRICT_STORES=1 LOFT_REFREE_FAILS=1 LOFT_DOUBLE_FREE=1
+// @falsified-at: 7a55ad76c6 — by hand: no test passes on either backend.  With the cure all six
+//   pass and no store is left.  The checker names it on the control (`own_sweep.py`: CAUGHT).
+// CHANNEL: the double-free gate, the leak count at the exit and the strict-store check.
+// WITNESS: `test_bound_again` frees a `main_vector<R>` twice; `test_built_on_a_branch` leaves two;
+//   `test_a_literal_default_leaves_with_the_closure` reads a store after its release.
+// HOLDS: nothing on the control; all six with the cure.
+
+struct R { n: integer, t: text }
+struct Holder { f: fn() -> integer }
+
+fn plain(n: integer) -> vector<R> { [R { n: n, t: "p{n}" }, R { n: n + 5, t: "q" }] }
+fn listed(n: integer) -> vector<R>? { if n < 0 { null } else { plain(n) } }
+
+// What a store freed too early would be given to.
+fn fill() -> integer { z = [R { n: 77, t: "zz" }]; y = [3]; z[0]!.n + y[0]! }
+
+fn bound_again(n: integer) -> integer {
+  v = listed(n) ?? plain(20);
+  f = fn() -> integer { v[1]!.n };
+  v = listed(n + 1) ?? plain(30);
+  if fill() == 80 { f() * 100 + v[1]!.n } else { 0 }
+}
+
+#test
+fn test_bound_again() {
+  // 3: 8 and 9; -1: 25 and 5; -4: 25 and 35
+  assert(bound_again(3) == 809 && bound_again(-1) == 2505 && bound_again(-4) == 2535, "{bound_again(-4)}");
+}
+
+fn built_on_a_branch(n: integer) -> integer {
+  v = if n > 0 { plain(n) } else { plain(20) };
+  if n == 3 {
+    f = fn() -> integer { v[1]!.n };
+    return f() + 1000;
+  }
+  if fill() == 80 { v[1]!.n } else { 0 }
+}
+
+#test
+fn test_built_on_a_branch() {
+  assert(built_on_a_branch(3) == 1008 && built_on_a_branch(7) == 12, "{built_on_a_branch(7)}");
+  assert(built_on_a_branch(-4) == 25, "{built_on_a_branch(-4)}");
+}
+
+fn branch_then_bound_again(n: integer) -> integer {
+  v = listed(n) ?? plain(20);
+  a = 0;
+  if n != 7 {
+    f = fn() -> integer { v[1]!.n };
+    a = f();
+  }
+  v = plain(n + 30);
+  if fill() == 80 { a * 100 + v[1]!.n } else { 0 }
+}
+
+#test
+fn test_branch_then_bound_again() {
+  assert(branch_then_bound_again(3) == 838 && branch_then_bound_again(7) == 42, "{branch_then_bound_again(7)}");
+  assert(branch_then_bound_again(-4) == 2531, "{branch_then_bound_again(-4)}");
+}
+
+fn literal_default(n: integer) -> fn() -> integer {
+  v = listed(n) ?? [R { n: 1, t: "a" }, R { n: 2, t: "b" }];
+  fn() -> integer { v[1]!.n * 10 + len(v[1]!.t) }
+}
+
+#test
+fn test_a_literal_default_leaves_with_the_closure() {
+  f = literal_default(3);
+  g = literal_default(-4);
+  assert(fill() == 80 && f() == 81 && g() == 21, "{f()} {g()}");
+}
+
+fn matched(n: integer) -> fn() -> integer {
+  v = match n { 3 => plain(3), 4 => listed(4) ?? plain(7), _ => plain(20) };
+  f = fn() -> integer { v[1]!.n };
+  v = match n { 3 => plain(4), 4 => listed(-4) ?? plain(8), _ => plain(21) };
+  if n == 6 { return fn() -> integer { 7 }; }
+  f
+}
+
+#test
+fn test_an_arm_that_is_a_bare_call() {
+  f = matched(3);
+  g = matched(4);
+  h = matched(5);
+  other = matched(6);
+  assert(fill() == 80 && f() == 8 && g() == 9 && h() == 25 && other() == 7, "{f()} {g()} {h()}");
+}
+
+fn held(n: integer) -> Holder {
+  v = listed(n) ?? plain(20);
+  h = Holder { f: fn() -> integer { v[1]!.n } };
+  v = listed(n + 1) ?? plain(30);
+  if v[1]!.n > 1000 { v = plain(1); }
+  h
+}
+
+#test
+fn test_the_closure_in_a_returned_struct() {
+  a = held(3);
+  b = held(-4);
+  assert(fill() == 80 && a.f() == 8 && b.f() == 25, "{a.f()} {b.f()}");
+}

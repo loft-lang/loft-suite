@@ -1,0 +1,132 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// @FR-L-CapOwn, @FR-O-Latest: a closure captures the vector its local names AT THE BUILD.  Where
+// the local is bound again and a second closure captures it, each closure holds a store of its
+// own: the one that leaves takes its store along, and the one left behind releases its own.
+//
+// Axes this file MOVES:  what the local is bound to (one call, a choice between two), first and
+//                        second; the closures over one name (two, three); which of them leaves;
+//                        whether any leaves; the second bind (straight on, inside the arm); a
+//                        second capture beside it that is never bound again.
+// Axes it HOLDS FIXED:   a vector of records; closures in fn locals; no drop hook; no loop.
+//
+// @ARMED: LOFT_STRICT_STORES=1 LOFT_REFREE_FAILS=1 LOFT_DOUBLE_FREE=1
+// @falsified-at: 7a55ad76c6 — by hand: five of the six fail on the interpreter, all six on the C
+//   backend.  With the cure all six pass and no store is left.  The checker names it on the
+//   control (`own_sweep.py`: CAUGHT).
+// CHANNEL: the strict-store check, the double-free gate and the leak count at the exit.
+// WITNESS: `test_bound_again_inside_the_arm_beside_a_steady_capture` reads a `main_vector<R>` that
+//   `in_the_arm` freed under the closure it returned.
+// HOLDS: `test_none_leaves` on the interpreter; all six with the cure.
+
+struct R { n: integer, t: text }
+
+fn plain(n: integer) -> vector<R> { [R { n: n, t: "p{n}" }, R { n: n + 5, t: "q" }] }
+fn listed(n: integer) -> vector<R>? { if n < 0 { null } else { plain(n) } }
+
+// What a store freed too early would be given to.
+fn fill() -> integer { z = [R { n: 77, t: "zz" }]; y = [3]; z[0]!.n + y[0]! }
+fn run(f: fn() -> integer) -> integer { k = fill(); f() + k - 80 }
+
+fn two(n: integer) -> fn() -> integer {
+  v = plain(n);
+  f = fn() -> integer { v[0]!.n };
+  v = plain(n + 1);
+  if n == 3 { return fn() -> integer { v[0]!.n * 100 + len(v) }; }
+  f
+}
+
+fn test_the_one_that_leaves_owns_its_own() {
+  assert(run(two(3)) == 402, "the second: {run(two(3))}");
+  assert(run(two(4)) == 4, "the first: {run(two(4))}");
+}
+
+fn three(n: integer) -> fn() -> integer {
+  v = plain(n);
+  f = fn() -> integer { v[0]!.n };
+  v = plain(n + 1);
+  if n == 3 { return fn() -> integer { v[0]!.n }; }
+  v = plain(n + 2);
+  if n == 4 { return fn() -> integer { v[0]!.n }; }
+  f
+}
+
+fn test_three_closures_over_one_name() {
+  assert(run(three(3)) == 4, "the second: {run(three(3))}");
+  assert(run(three(4)) == 6, "the third: {run(three(4))}");
+  assert(run(three(5)) == 5, "the first: {run(three(5))}");
+}
+
+fn choice_first(n: integer) -> fn() -> integer {
+  v = listed(n) ?? plain(20);
+  f = fn() -> integer { v[0]!.n };
+  v = plain(n + 1);
+  if n == 3 || n == -3 { return fn() -> integer { v[0]!.n }; }
+  f
+}
+
+fn choice_second(n: integer) -> fn() -> integer {
+  v = plain(n);
+  f = fn() -> integer { v[0]!.n };
+  v = listed(n + 1) ?? plain(20);
+  if n == 3 || n == -3 { return fn() -> integer { v[0]!.n }; }
+  f
+}
+
+fn test_a_choice_is_one_of_the_binds() {
+  assert(run(choice_first(3)) == 4, "bound again: {run(choice_first(3))}");
+  assert(run(choice_first(-3)) == -2, "bound again, default: {run(choice_first(-3))}");
+  assert(run(choice_first(5)) == 5, "the choice: {run(choice_first(5))}");
+  assert(run(choice_first(-5)) == 20, "its default: {run(choice_first(-5))}");
+  assert(run(choice_second(3)) == 4, "the choice second: {run(choice_second(3))}");
+  assert(run(choice_second(-3)) == 20, "its default second: {run(choice_second(-3))}");
+  assert(run(choice_second(5)) == 5, "the first: {run(choice_second(5))}");
+}
+
+fn both_choices(n: integer) -> fn() -> integer {
+  v = listed(n) ?? plain(20);
+  f = fn() -> integer { v[0]!.n };
+  v = listed(n - 4) ?? plain(30);
+  if n % 2 == 1 { return fn() -> integer { v[0]!.n }; }
+  f
+}
+
+fn test_two_choices_under_one_name() {
+  assert(run(both_choices(3)) == 30, "second, default: {run(both_choices(3))}");
+  assert(run(both_choices(7)) == 3, "second: {run(both_choices(7))}");
+  assert(run(both_choices(2)) == 2, "first: {run(both_choices(2))}");
+  assert(run(both_choices(-2)) == 20, "first, default: {run(both_choices(-2))}");
+}
+
+fn both_stay(n: integer) -> integer {
+  v = plain(n);
+  f = fn() -> integer { v[0]!.n };
+  v = plain(n + 1);
+  if n == 3 {
+    g = fn() -> integer { v[0]!.n };
+    return f() * 10 + g();
+  }
+  f() * 10 + v[0]!.n
+}
+
+fn test_none_leaves() {
+  assert(both_stay(3) == 34, "both built: {both_stay(3)}");
+  assert(both_stay(5) == 56, "one built: {both_stay(5)}");
+}
+
+fn in_the_arm(n: integer) -> fn() -> integer {
+  v = plain(n);
+  w = plain(n + 50);
+  f = fn() -> integer { v[0]!.n + w[0]!.n };
+  if n == 3 {
+    v = plain(n + 1);
+    return fn() -> integer { v[0]!.n * 100 + w[0]!.n };
+  }
+  f
+}
+
+fn test_bound_again_inside_the_arm_beside_a_steady_capture() {
+  assert(run(in_the_arm(3)) == 453, "in the arm: {run(in_the_arm(3))}");
+  assert(run(in_the_arm(4)) == 58, "past it: {run(in_the_arm(4))}");
+}
