@@ -1,0 +1,148 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3059, loft#3060, loft#3061, `@FR-C-Par` / `@FR-B-Copy` — a `par` loop's result is bound
+// once a round, `b := res[i]`, and is the body's variable from there: an inner `par` loop does not
+// change it, a write to it is read back, a `continue` goes to the next row, and a variable bound
+// from it holds a copy of its own.  The body read the topmost result buffer at every mention, so
+// inside an inner `par` loop `r` was the inner loop's row; `continue` ran the same row for ever;
+// and `s = r!` on a nullable record freed the row twice.
+//
+// Axes it MOVES: the two loops' result types (every kind over the same kind, then over another),
+// where the row is read (before, inside and after the inner loop), the body's own use of it
+// (assigned, appended to, kept past the round, captured, returned from a generic), `continue`
+// (plain, `r#continue` from an ordinary and a `par` loop), and the ways out of a nullable row
+// (`!`, `?? <default>`, `?? break`, `?? continue`).  Every value is written by hand.
+//
+// Cross-backend; `main` runs every cell so the leak gate reads the file.
+//
+// @falsified-at: 54be50fcee — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 2 -> 0
+//   CHANNEL: the assertions on the interpreter; on native the control refuses to build the write
+//   to a text row (exit 2).
+//   ARMED: `LOFT_LEAK_CHECK=1`, for the row a discharge shares.
+//   WITNESS: on the control `test_an_inner_loop_of_the_same_kind` reads `21/21 21/28 10;…` where
+//   `10/21 10/28 10;…` is right, and `test_continue_goes_to_the_next_row` never ends.
+//   HOLDS: leaks and panics are clean on both trees for the run that stops at the first assertion.
+
+struct S3059 { n: integer, t: text }
+enum C3059 { Red3059, Green3059, Blue3059 }
+
+fn wi3059(x: integer) -> integer { x * 10 }
+fn wj3059(x: integer) -> integer { x * 7 }
+fn wt3059(x: integer) -> text { "t{x}" }
+fn wu3059(x: integer) -> text { "u{x}" }
+fn ws3059(x: integer) -> S3059 { S3059 { n: x, t: "s{x}" } }
+fn wv3059(x: integer) -> vector<integer> { [x, x] }
+fn wf3059(x: integer) -> float { x as float + 0.5 }
+fn wg3059(x: integer) -> single { x as single + 0.25f }
+fn wb3059(x: integer) -> boolean { x == 1 }
+fn wc3059(x: integer) -> C3059 { if x == 1 { Green3059 } else { Blue3059 } }
+fn wh3059(x: integer) -> character { if x == 1 { 'a' } else { 'b' } }
+fn wn3059(x: integer) -> u8 { if x == 1 { 201 } else { 202 } }
+fn wo3059(x: integer) -> integer? { if x == 1 { null } else { x } }
+fn wq3059(x: integer) -> S3059? { if x == 2 { null } else { ws3059(x) } }
+fn wk3059(x: integer) -> fn(integer) -> integer {
+  if x == 1 { fn(a: integer) -> integer { a + 1 } } else { fn(a: integer) -> integer { a + 2 } }
+}
+fn same3059<T>(x: T) -> T { x }
+
+#test
+fn test_an_inner_loop_of_the_same_kind() {
+  g = "";
+  for x in [1, 2] par(r = wi3059(x), 2) { for y in [3, 4] par(q = wj3059(y), 2) { g += "{r}/{q} "; } g += "{r};"; }
+  assert(g == "10/21 10/28 10;20/21 20/28 20;", "integer {g}"); g = "";
+  for x in [1, 2] par(r = wt3059(x), 2) { for y in [3, 4] par(q = wu3059(y), 2) { g += "{r}/{q} "; } g += "{r};"; }
+  assert(g == "t1/u3 t1/u4 t1;t2/u3 t2/u4 t2;", "text {g}"); g = "";
+  for x in [1, 2] par(r = ws3059(x), 2) { for y in [3, 4] par(q = ws3059(y), 2) { g += "{r.t}/{q.t} "; } g += "{r.n};"; }
+  assert(g == "s1/s3 s1/s4 1;s2/s3 s2/s4 2;", "record {g}"); g = "";
+  for x in [1, 2] par(r = wv3059(x), 2) { for y in [3, 4] par(q = wv3059(y), 2) { g += "{r}/{q} "; } g += "{r};"; }
+  assert(g == "[1,1]/[3,3] [1,1]/[4,4] [1,1];[2,2]/[3,3] [2,2]/[4,4] [2,2];", "vector {g}"); g = "";
+  for x in [1, 2] par(r = wf3059(x), 2) { for y in [3, 4] par(q = wf3059(y), 2) { g += "{r}/{q} "; } g += "{r};"; }
+  assert(g == "1.5/3.5 1.5/4.5 1.5;2.5/3.5 2.5/4.5 2.5;", "float {g}"); g = "";
+  for x in [1, 2] par(r = wg3059(x), 2) { for y in [3, 4] par(q = wg3059(y), 2) { g += "{r}/{q} "; } g += "{r};"; }
+  assert(g == "1.25/3.25 1.25/4.25 1.25;2.25/3.25 2.25/4.25 2.25;", "single {g}"); g = "";
+  for x in [1, 2] par(r = wb3059(x), 2) { for y in [3, 1] par(q = wb3059(y), 2) { g += "{r}/{q} "; } g += "{r};"; }
+  assert(g == "true/false true/true true;false/false false/true false;", "boolean {g}"); g = "";
+  for x in [1, 2] par(r = wc3059(x), 2) { for y in [3, 1] par(q = wc3059(y), 2) { g += "{r}/{q} "; } g += "{r};"; }
+  assert(g == "Green3059/Blue3059 Green3059/Green3059 Green3059;Blue3059/Blue3059 Blue3059/Green3059 Blue3059;", "enum {g}"); g = "";
+  for x in [1, 2] par(r = wh3059(x), 2) { for y in [3, 1] par(q = wh3059(y), 2) { g += "{r}/{q} "; } g += "{r};"; }
+  assert(g == "a/b a/a a;b/b b/a b;", "character {g}"); g = "";
+  for x in [1, 2] par(r = wn3059(x), 2) { for y in [3, 1] par(q = wn3059(y), 2) { g += "{r}/{q} "; } g += "{r};"; }
+  assert(g == "201/202 201/201 201;202/202 202/201 202;", "u8 {g}"); g = "";
+  for x in [1, 2] par(r = wo3059(x), 2) { for y in [3, 1] par(q = wo3059(y), 2) { g += "{r}/{q} "; } g += "{r};"; }
+  assert(g == "null/3 null/null null;2/3 2/null 2;", "integer? {g}"); k = 0;
+  for x in [1, 2] par(r = wk3059(x), 2) { for y in [3, 1] par(q = wk3059(y), 2) { k = k * 100 + r(10) + q(0); } }
+  assert(k == 13121413, "function {k}");
+}
+
+#test
+fn test_an_inner_loop_of_another_kind() {
+  g = "";
+  for x in [1, 2] par(r = wt3059(x), 2) { for y in [3, 4] par(q = wj3059(y), 2) { g += "{r}/{q} "; } g += "{r};"; }
+  assert(g == "t1/21 t1/28 t1;t2/21 t2/28 t2;", "text integer {g}"); g = "";
+  for x in [1, 2] par(r = wi3059(x), 2) { for y in [3, 4] par(q = wu3059(y), 2) { g += "{r}/{q} "; } g += "{r};"; }
+  assert(g == "10/u3 10/u4 10;20/u3 20/u4 20;", "integer text {g}"); g = "";
+  for x in [1, 2] par(r = ws3059(x), 2) { for y in [3, 4] par(q = wj3059(y), 2) { g += "{r.t}/{q} "; } g += "{r.t};"; }
+  assert(g == "s1/21 s1/28 s1;s2/21 s2/28 s2;", "record integer {g}"); g = "";
+  for x in [1, 2] par(r = wf3059(x), 2) { for y in [3, 4] par(q = wj3059(y), 2) { g += "{r}/{q} "; } g += "{r};"; }
+  assert(g == "1.5/21 1.5/28 1.5;2.5/21 2.5/28 2.5;", "float integer {g}"); g = "";
+  for x in [1, 2] par(r = wn3059(x), 2) { for y in [3, 4] par(q = ws3059(y), 2) { g += "{r}/{q.t} "; } g += "{r};"; }
+  assert(g == "201/s3 201/s4 201;202/s3 202/s4 202;", "u8 record {g}");
+}
+
+#test
+fn test_the_body_writes_and_keeps_its_row() {
+  g = 0; for x in [1, 2] par(r = wi3059(x), 2) { r += 1; g = g * 100 + r; }
+  assert(g == 1121, "integer {g}");
+  t = ""; for x in [1, 2] par(r = wt3059(x), 2) { r += "!"; t += r; t = "{t}{r}"; }
+  assert(t == "t1!t1!t2!t2!", "text {t}");
+  all: vector<S3059> = []; last = ws3059(0);
+  for x in [1, 2] par(r = ws3059(x), 2) { r.n += 10; all += [r]; last = r; r.n = 0; }
+  assert(all[0]?.n == 11 && all[1]?.n == 12 && last.n == 12 && last.t == "s2", "record {all} {last}");
+  c = ""; for x in [1, 2] par(r = wt3059(x), 2) { f = fn(k: integer) -> text { "{r}{k}" }; c += f(5); }
+  assert(c == "t15t25", "captured {c}");
+}
+
+#test
+fn test_continue_goes_to_the_next_row() {
+  g = ""; for x in [1, 2, 3] par(r = wi3059(x), 2) { if x == 2 { continue; } g += "{r},"; }
+  assert(g == "10,30,", "plain {g}"); g = "";
+  for x in [1, 2] par(r = ws3059(x), 2) { for y in 3..6 { if y == 4 { r#continue; } g += "{r.t}{y},"; } g += "never"; }
+  assert(g == "s13,s23,", "from an ordinary loop {g}"); g = "";
+  for x in [1, 2] par(r = wt3059(x), 2) { for y in [3, 4] par(q = wt3059(y), 2) { g += "{r}{q},"; if y == 3 { r#continue; } } }
+  assert(g == "t1t3,t2t3,", "from a par loop {g}");
+}
+
+#test
+fn test_a_nullable_row_unwrapped_is_a_copy() {
+  g = ""; for x in [1, 3] par(r = wq3059(x), 2) { s = r!; s.n += 5; g += "{s.n}{r!.n},"; }
+  assert(g == "61,83,", "unwrap {g}"); g = "";
+  for x in [1, 2, 3] par(r = wq3059(x), 2) { s = r ?? S3059 { n: 50, t: "d" }; s.n += 5; g += "{s.n}{s.t}{r == null},"; }
+  assert(g == "6s1false,55dtrue,8s3false,", "default {g}"); g = "";
+  for x in [1, 2, 3] par(r = wq3059(x), 2) { s = r ?? break; g += "{s.t},"; }
+  assert(g == "s1,", "break {g}"); g = "";
+  for x in [1, 2, 3] par(r = wq3059(x), 2) { s = r ?? continue; g += "{s.t},"; }
+  assert(g == "s1,s3,", "continue {g}");
+}
+
+fn generic3059<T>(v: vector<T>, k: integer) -> T {
+  for x in v par(r = same3059(x), 2) {
+    for y in [3, 4] par(q = wt3059(y), 2) { if y == 3 { continue; } if len(q) == k { return r; } }
+  }
+  v[1]!
+}
+
+#test
+fn test_the_same_in_a_generic() {
+  g = "{generic3059([7, 8], 2)} {generic3059([7, 8], 9)} {generic3059(["a", "b"], 2)} {generic3059([ws3059(1), ws3059(2)], 2).t}";
+  assert(g == "7 8 a s1", g);
+}
+
+fn main() {
+  test_an_inner_loop_of_the_same_kind();
+  test_an_inner_loop_of_another_kind();
+  test_the_body_writes_and_keeps_its_row();
+  test_continue_goes_to_the_next_row();
+  test_a_nullable_row_unwrapped_is_a_copy();
+  test_the_same_in_a_generic();
+}
