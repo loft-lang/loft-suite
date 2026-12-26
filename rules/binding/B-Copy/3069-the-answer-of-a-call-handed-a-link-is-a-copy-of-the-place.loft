@@ -1,0 +1,98 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3069, `@FR-B-Copy` — a function answers a place in its argument on one path and a fresh
+// record on the other.  A plain bind of its answer is a copy, also where the argument is a `&`
+// parameter or a link: what is written into the argument later does not reach it, a write into
+// the bound name does not reach the argument, and the argument keeps its store.
+//
+// Values by hand: the vector's element is 1, the field 2, the nullable field 3; the fresh record
+// is 70, the value written into the place 5, the value written into the bound name 90.
+//
+// Axes this file MOVES:  how the argument is reached (a `&` parameter, a link to a local, a link
+//                        handed on, a field of one), what is answered (an element, a field, a
+//                        nullable field, the whole argument), read before or after the write,
+//                        a write through the name, a second bind in a loop.
+// Axes it HOLDS FIXED:   the callee has one argument that holds a record, a plain parameter.
+//
+// @falsified-at: b37561e8f0 — interpret stops ("a store was freed twice" or an access to a freed
+// store) or answers 5 for 1 -> clean; native is right on the control
+//   CHANNEL: the value read after the write (`test_after`); the freed store, in every other test.
+//   ARMED: LOFT_REFREE_FAILS=1 (set by the suite runner).
+//   HOLDS: `test_the_holds`, the same through a plain parameter and the path that answers a fresh
+//     record, is right on the control.
+
+struct S { n: integer, w: vector<integer> }
+struct H { a: vector<S>, s: S, o: S? }
+struct R { h: H }
+fn s(n: integer) -> S { S { n: n, w: [n] } }
+fn mk() -> H { H { a: [s(1)], s: s(2), o: s(3) } }
+fn element(f: H, c: integer) -> S { if c == 0 { f.a[0]! } else { s(70) } }
+fn field(f: H, c: integer) -> S { if c == 0 { f.s } else { s(70) } }
+fn may(f: H, c: integer) -> S? { if c == 0 { return f.o; } if c == 9 { return null; } s(70) }
+fn whole(f: S, c: integer) -> S { if c == 0 { f } else { s(70) } }
+
+fn before(f: &H, c: integer) -> text { k = element(f, c); r = "{k.n}"; f.a = [s(5)]; "{r} {f.a[0]!.n}" }
+fn after(f: &H, c: integer) -> text { k = element(f, c); f.a = [s(5)]; "{k.n} {f.a[0]!.n}" }
+fn after_field(f: &H, c: integer) -> text { k = field(f, c); f.s = s(5); "{k.n} {f.s.n}" }
+fn after_may(f: &H, c: integer) -> text { k = may(f, c); f.o = s(5); "{k?.n} {f.o?.n}" }
+fn after_whole(f: &S, c: integer) -> text { k = whole(f, c); f.n = 5; "{k.n} {f.n}" }
+fn through(f: &H, c: integer) -> text { k = field(f, c); k.n = 90; k.w += [4]; f.a = []; "{k.n} {len(k.w)} {f.s.n} {len(f.s.w)}" }
+fn deeper(z: &R, c: integer) -> text { k = field(z.h, c); z.h.s = s(5); "{k.n} {z.h.s.n}" }
+fn handed(f: &H, c: integer) -> text { after_field(f, c) }
+fn again(f: &H) -> text {
+  r = "";
+  for i in 0..3 { k = field(f, i % 2); r += "{k.n} "; }
+  f.s = s(5);
+  "{r}{f.s.n}"
+}
+fn plain(f: H, c: integer) -> text { k = field(f, c); f.s.n = 5; "{k.n} {f.s.n}" }
+
+#test
+fn test_before() { f = mk(); r = before(f, 0); assert(r == "1 5", "before: {r}"); }
+#test
+fn test_after() { f = mk(); r = after(f, 0); assert(r == "1 5", "after: {r}"); }
+#test
+fn test_what_is_answered() {
+  f = mk();
+  e = s(1);
+  r = "{after_field(f, 0)} {after_may(f, 0)} {after_whole(e, 0)}";
+  assert(r == "2 5 3 5 1 5", "answers: {r}");
+}
+#test
+fn test_a_write_through_the_name() { f = mk(); r = through(f, 0); assert(r == "90 2 2 1", "through: {r}"); }
+#test
+fn test_a_link_to_a_local() {
+  q = mk();
+  g = &q;
+  k = field(g, 0);
+  g.s = s(5);
+  r = "{k.n} {q.s.n}";
+  assert(r == "2 5", "a link: {r}");
+}
+#test
+fn test_a_field_of_the_link_and_one_handed_on() {
+  z = R { h: mk() };
+  f = mk();
+  r = "{deeper(z, 0)} {handed(f, 0)}";
+  assert(r == "2 5 2 5", "deeper: {r}");
+}
+#test
+fn test_a_second_bind_in_a_loop() { f = mk(); r = again(f); assert(r == "2 70 2 5", "again: {r}"); }
+#test
+fn test_the_holds() {
+  f = mk();
+  r = "{plain(f, 0)} {after(f, 1)} {after_field(f, 1)}";
+  assert(r == "2 5 70 5 70 5", "holds: {r}");
+}
+
+fn main() {
+  test_before();
+  test_after();
+  test_what_is_answered();
+  test_a_write_through_the_name();
+  test_a_link_to_a_local();
+  test_a_field_of_the_link_and_one_handed_on();
+  test_a_second_bind_in_a_loop();
+  test_the_holds();
+}
