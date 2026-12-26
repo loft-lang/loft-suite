@@ -1,0 +1,138 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3080, `@FR-Col-Group` / `@FR-Col-Group-Dup` — a copy of a struct holds a record set of its own, with
+// the vector's elements in the vector's order.  The records belonged to the member declared first: with a
+// keyed member there, the copy's vector took that member's order and lost each record a repeated key had
+// displaced, and with two vectors ahead of the keyed member the copy held two sets.
+//
+// Axes it MOVES: the keyed kind (`hash`, `sorted`, `index`, `trie`), which member is declared first, one
+// vector or two, with and without a displaced record, where the copy is made (a bind, a field, a vector
+// element, a variant), a write through the copy.
+//
+// Cross-backend; `main` runs every cell so the leak gate reads the file.
+//
+// @falsified-at: 7a55ad76c6 — interpret and native exit 1 -> 0
+//   CHANNEL: the assertions on the elements of the copy, in order, and on the keyed member's length.
+//   WITNESS: the copy of `4a 1b 3c 4d` read `1b 3c 4d`; two vectors ahead of the hash read `1b 4c` and
+//            `4a 1b 4c` after one removal.
+//   HOLDS: `vector_first`, and every read of the struct that was copied.
+struct V { n: integer, t: text }
+struct Hl { k: hash<V[n]>, l: vector<V> }
+struct Sl { k: sorted<V[n]>, l: vector<V> }
+struct Il { k: index<V[-n]>, l: vector<V> }
+struct W { n: integer, t: text }
+struct Tl { k: trie<W[t]>, l: vector<W> }
+struct Lh { l: vector<V>, k: hash<V[n]> }
+struct Abh { a: vector<V>, b: vector<V>, k: hash<V[n]> }
+struct Hab { k: hash<V[n]>, a: vector<V>, b: vector<V> }
+struct Kk { h: hash<V[n]>, s: sorted<V[-n]> }
+struct Holder { nr: integer, g: Hl }
+enum Shape { Group { k: hash<V[n]>, l: vector<V> }, Bare }
+
+fn sh(v: const vector<V>) -> text {
+  r = "";
+  for x in v { r += "{x.n}{x.t} "; }
+  return r;
+}
+
+fn rows() -> vector<V> { [V { n: 4, t: "a" }, V { n: 1, t: "b" }, V { n: 3, t: "c" }] }
+
+fn hash_first() {
+  a = Hl { l: rows() };
+  c = a;
+  assert(sh(c.l) == "4a 1b 3c ", "the order: {sh(c.l)}");
+  a.l += [V { n: 4, t: "d" }];
+  d = a;
+  assert(sh(d.l) == "4a 1b 3c 4d ", "a displaced record is copied: {sh(d.l)}");
+  assert(len(d.k) == 3 && (d.k[4]?.t ?? "-") == "d", "the later record has the key");
+  d.l += [V { n: 9, t: "e" }];
+  d.k[1] = null;
+  assert(sh(d.l) == "4a 3c 4d 9e ", "writes to the copy reach both members: {sh(d.l)}");
+  assert(sh(a.l) == "4a 1b 3c 4d " && len(a.k) == 3, "and not the source: {sh(a.l)}");
+}
+
+fn sorted_first() {
+  a = Sl { l: rows() };
+  a.l += [V { n: 4, t: "d" }];
+  c = a;
+  assert(sh(c.l) == "4a 1b 3c 4d ", "{sh(c.l)}");
+  assert(len(c.k) == 3 && (c.k[4]?.t ?? "-") == "d", "the key");
+}
+
+fn index_first() {
+  a = Il { l: rows() };
+  a.l += [V { n: 4, t: "d" }];
+  c = a;
+  assert(sh(c.l) == "4a 1b 3c 4d ", "{sh(c.l)}");
+  assert(len(c.k) == 3 && (c.k[4]?.t ?? "-") == "d", "the key");
+}
+
+fn trie_first() {
+  a = Tl { l: [W { n: 4, t: "pq" }, W { n: 1, t: "ab" }, W { n: 3, t: "pq" }] };
+  c = a;
+  r = "";
+  for x in c.l { r += "{x.n}{x.t} "; }
+  assert(r == "4pq 1ab 3pq ", "{r}");
+  assert(len(c.k) == 2 && (c.k["pq"]?.n ?? 0) == 3, "the key");
+}
+
+fn vector_first() {
+  a = Lh { l: rows() };
+  a.l += [V { n: 4, t: "d" }];
+  c = a;
+  assert(sh(c.l) == "4a 1b 3c 4d " && len(c.k) == 3, "{sh(c.l)}");
+}
+
+fn two_vectors() {
+  p = Abh { a: rows() };
+  q = p;
+  q.a[1]!.t = "z";
+  q.a.remove(0);
+  assert(sh(q.a) == "1z 3c " && sh(q.b) == "1z 3c " && len(q.k) == 2, "one set: {sh(q.a)}/ {sh(q.b)}/ {len(q.k)}");
+  assert(sh(p.a) == "4a 1b 3c " && sh(p.b) == "4a 1b 3c " && len(p.k) == 3, "the source: {sh(p.a)}/ {sh(p.b)}");
+  r = Hab { a: rows() };
+  s = r;
+  s.b[1]!.t = "z";
+  s.b.remove(0);
+  assert(sh(s.a) == "1z 3c " && sh(s.b) == "1z 3c " && len(s.k) == 2, "one set: {sh(s.a)}/ {sh(s.b)}/ {len(s.k)}");
+}
+
+fn keyed_only() {
+  a = Kk { h: [V { n: 2, t: "a" }, V { n: 7, t: "b" }] };
+  a.s += [V { n: 2, t: "c" }];
+  c = a;
+  c.h[7] = null;
+  r = "";
+  for x in c.s { r += "{x.n}{x.t} "; }
+  assert(r == "2c " && len(c.h) == 1 && len(a.h) == 2 && len(a.s) == 2, "{r}{len(c.h)} {len(a.h)} {len(a.s)}");
+}
+
+fn other_places() {
+  a = Hl { l: rows() };
+  a.l += [V { n: 4, t: "d" }];
+  h = Holder { nr: 1, g: a };
+  assert(sh(h.g.l) == "4a 1b 3c 4d ", "a field: {sh(h.g.l)}");
+  h2 = h;
+  assert(sh(h2.g.l) == "4a 1b 3c 4d " && len(h2.g.k) == 3, "the struct around it: {sh(h2.g.l)}");
+  v: vector<Hl> = [a];
+  assert(sh(v[0]!.l) == "4a 1b 3c 4d ", "an element: {sh(v[0]!.l)}");
+  e: Shape = Group { l: rows() };
+  f = e;
+  if f is Group { l } {
+    assert(sh(l) == "4a 1b 3c ", "a variant: {sh(l)}");
+  } else {
+    assert(false, "the variant is kept");
+  }
+}
+
+fn main() {
+  hash_first();
+  sorted_first();
+  index_first();
+  trie_first();
+  vector_first();
+  two_vectors();
+  keyed_only();
+  other_places();
+}
