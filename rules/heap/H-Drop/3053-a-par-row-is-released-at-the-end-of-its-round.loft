@@ -10,7 +10,7 @@
 // Axes it MOVES: the result's type (record, a record holding one, struct enum, vector, nullable),
 // what the body does with the row (reads it, nothing at all, moves it on every or on one path,
 // binds it, captures it, gives it another value, grows it), the way out of the loop (its last row,
-// `continue`, `break`, `return`, `?? return`, a break of the loop around it), and nesting.
+// `continue`, `break`, `return`, `?? return`, a break of the loop around it), and nesting.  Four stand beside the same body in an ordinary loop.
 //
 // Reads (`R…`) and releases (`<id>`) are traced in the order they happen; every expected trace is
 // worked out by hand.  What a worker does is not traced: the workers run in no fixed order.
@@ -21,9 +21,9 @@
 // @falsified-at: 54be50fcee — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 2 -> 0
 //   CHANNEL: the assertions on each trace; on the control's native backend a refusal
 //            (an `OpDatabase` its C writer does not carry).
-//   WITNESS: under `--tests` the control fails 7 of 7 tests on native, and with
-//            LOFT_NO_PAR_ROW_HOOK=1 this tree fails 6 of 7 on either backend: the releases
-//            are missing from the trace.  The seventh is the row given another value.
+//   WITNESS: under `--tests` the control fails 8 of 8 tests on native, and with
+//            LOFT_NO_PAR_ROW_HOOK=1 this tree fails 7 of 8 on either backend: the releases
+//            are missing from the trace.  The eighth is the row given another value.
 //   HOLDS: the leak gate is clean on both trees, for the queue frees every store.
 
 fn trace_path() -> text { return "loft_par_row_release_trace.tmp"; }
@@ -146,6 +146,33 @@ fn grown_moved3053() {
   note("K{len(k)}{len(k[1]!)}");
 }
 
+// The way out before the row is read, and past a droppable local of the function's own.
+fn break_unread3053() { for x in [1, 2, 3, 4] par(r = mk3053(x), 2) { if x == 2 { break; } note("U{r.id}"); } note("out"); }
+fn break_kept3053() {
+  k: vector<H3053> = [];
+  for x in [1, 2, 3, 4] par(r = mk3053(x), 2) { k += [r]; if x == 2 { break; } note("U{x}"); }
+  note("after{len(k)}");
+}
+fn return_past_a_local3053() -> integer {
+  z = mk3053(50);
+  for x in [1, 2, 3] par(r = mk3053(x), 2) { note("R{r.id}"); if x == 2 { return z.id + x; } }
+  0
+}
+
+// Each beside the same body in an ordinary loop, which makes no row past the way out.
+fn seq_break3053() { for x in [1, 2, 3, 4] { r = mk3053(x); if x == 2 { break; } note("U{r.id}"); } note("out"); }
+fn seq_return3053() -> integer {
+  z = mk3053(50);
+  for x in [1, 2, 3] { r = mk3053(x); note("R{r.id}"); if x == 2 { return z.id + x; } }
+  0
+}
+fn seq_moved_once3053() {
+  k: vector<H3053> = [];
+  for x in [1, 2, 3] { r = mk3053(x); if x == 2 { k += [r]; } note("K{len(k)}"); }
+  note("out");
+}
+fn seq_again3053() { for x in [1, 2, 3] { r = mk3053(x); if x == 2 { r = mk3053(8); } note("R{r.id}"); } note("out"); }
+
 fn nested3053() {
   for x in [1, 2] par(r = mk3053(x), 2) {
     for y in [5, 6, 7] par(q = mk3053(y), 2) { note("Q{q.id}{r.id}"); if y == 6 { break; } }
@@ -161,6 +188,7 @@ fn nested_return3053() -> integer {
 
 #test
 fn test_a_row_ends_with_its_round() {
+  _ = drain();
   read3053();
   check(drain(), "R1t1,1,R2t2,2,R3t3,3,out");
   empty3053();
@@ -170,6 +198,7 @@ fn test_a_row_ends_with_its_round() {
 }
 #test
 fn test_each_type_that_holds_one() {
+  _ = drain();
   holder3053();
   check(drain(), "R15,1,R210,2,out");
   enum3053();
@@ -181,6 +210,7 @@ fn test_each_type_that_holds_one() {
 }
 #test
 fn test_the_ways_out() {
+  _ = drain();
   continue3053();
   check(drain(), "R1,1,2,R3,3,out");
   break3053();
@@ -194,6 +224,7 @@ fn test_the_ways_out() {
 }
 #test
 fn test_a_moved_row_is_released_by_its_new_owner() {
+  _ = drain();
   moved3053();
   check(drain(), "K3t3,1,2,3");
   moved_once3053();
@@ -207,6 +238,7 @@ fn test_a_moved_row_is_released_by_its_new_owner() {
 }
 #test
 fn test_a_bound_a_handed_out_and_a_captured_row() {
+  _ = drain();
   bound3053();
   check(drain(), "H9,1,9,H2,H2,3,out,2");
   h = handed3053();
@@ -236,10 +268,30 @@ fn test_a_row_given_another_value() {
 }
 #test
 fn test_a_par_loop_in_another() {
+  _ = drain();
   nested3053();
   check(drain(), "Q51,5,Q61,6,7,1,Q52,5,Q62,6,7,2,out");
   n = nested_return3053();
   check("{n} {drain()}", "4 Q51,5,Q61,6,7,1,2");
+}
+
+#test
+fn test_the_ordinary_loop_releases_the_same_rows() {
+  _ = drain();
+  break_unread3053();
+  check(drain(), "U1,1,2,3,4,out");
+  seq_break3053();
+  check(drain(), "U1,1,2,out");
+  break_kept3053();
+  check(drain(), "U1,3,4,after2,1,2");
+  n = return_past_a_local3053();
+  check("{n} {drain()}", "52 R1,1,R2,2,3,50");
+  m = seq_return3053();
+  check("{m} {drain()}", "52 R1,1,R2,2,50");
+  seq_moved_once3053();
+  check(drain(), "K0,1,K1,K1,3,out,2");
+  seq_again3053();
+  check(drain(), "R1,1,2,R8,8,R3,3,out");
 }
 
 fn main() {
@@ -252,5 +304,6 @@ fn main() {
   _ = drain();
   test_a_row_given_another_value();
   test_a_par_loop_in_another();
+  test_the_ordinary_loop_releases_the_same_rows();
   _d = delete(trace_path());
 }
