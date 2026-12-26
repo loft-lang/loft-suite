@@ -1,0 +1,123 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-O-Buffer`: in a loop, `v = f(v) ?? w` never hands `f` the store `v` lives in (loft#3052).  A
+// `??` holds the answer of `f` in a temp before it chooses, and the exchange of the two buffers
+// looked for a call bound to `v` itself, so the function cleared its own argument.  The same for a
+// local that may be null, whose type is another spelling of the same store.
+//
+// Values by hand: `maybe` takes one off each element, or answers null at 0; `halve` takes one off
+// and stops at 0.  The defaults: the local, another vector, a literal, a second call, `continue`,
+// `return`; the `??` in an `if`, a `match`, a block and an argument.  The control: a plain call.
+//
+// @falsified-at: f5688e67f3 — interpret exit 1 -> 0, interpret 13 assertion failures -> 0, native exit 1 -> 0, native 26 assertion failures -> 0
+//   CHANNEL: the asserts.  ARMED: LOFT_LEAK_CHECK=1 LOFT_NATIVE_LEAK_CHECK=1.
+//   WITNESS: `coalesce_keeps: []`.
+//   HOLDS: both trees compile the file, and the control without a default passes on both.
+
+struct Row { n: integer, name: text }
+fn halve(v: vector<integer>) -> vector<integer> { [for x in v { if x > 0 { x - 1 } else { 0 } }] }
+fn maybe(v: vector<integer>, k: integer) -> vector<integer>? { if k == 0 { return null; } [for x in v { x - 1 }] }
+fn rows(v: vector<Row>, k: integer) -> vector<Row>? { if k == 0 { return null; } [for x in v { Row { n: x.n - 1, name: "{x.name}." } }] }
+fn by_optional_local() -> text { v: vector<integer>? = [5, 6, 7]; for _i in 0..4 { v = maybe(v ?? [], 1); } "{v ?? []}" }
+fn by_nested() -> text { v = [5, 6, 7]; for i in 0..4 { v = maybe(v, 0) ?? maybe(v, i % 2) ?? v; } "{v}" }
+fn by_continue() -> text { v = [5, 6, 7]; for i in 0..4 { v = maybe(v, i % 2) ?? continue; } "{v}" }
+fn by_return() -> text { v = [5, 6, 7]; for i in 0..4 { v = maybe(v, 3 - i) ?? return "{v}"; } "no" }
+fn by_in_if() -> text { v = [5, 6, 7]; for i in 0..4 { v = if i < 3 { maybe(v, i % 2) ?? v } else { halve(v) }; } "{v}" }
+fn by_in_match() -> text { v = [5, 6, 7]; for i in 0..4 { v = match i % 2 { 0 => maybe(v, i) ?? v, _ => halve(v) }; } "{v}" }
+fn by_in_block() -> text { v = [5, 6, 7]; for i in 0..4 { v = { k = i % 2; maybe(v, k) ?? v }; } "{v}" }
+fn by_records() -> text { r = [Row { n: 5, name: "a" }]; for i in 0..4 { r = rows(r, i % 2) ?? r; } "{r[0].n} {r[0].name} {len(r)}" }
+fn by_other_default() -> text { v = [5, 6, 7]; z = [9]; for i in 0..4 { v = maybe(v, 3 - i) ?? z; } "{v} {z}" }
+fn by_plain() -> text { v = [5, 6, 7]; for _i in 0..4 { v = halve(v); } "{v}" }
+fn by_optional_default_opt() -> text { v: vector<integer>? = [5, 6, 7]; for i in 0..4 { v = maybe(v ?? [], i % 2) ?? v; } "{v ?? []}" }
+fn by_optional_match() -> text { v: vector<integer>? = [5, 6, 7]; for i in 0..4 { v = match i % 2 { 0 => maybe(v ?? [], 1), _ => v }; } "{v ?? []}" }
+fn by_both_feed() -> text { v = [5, 6, 7]; for i in 0..6 { v = maybe(v, i % 3) ?? halve(v); v = maybe(v, i % 2) ?? v; } "{v}" }
+fn by_feed_in_arg() -> text { v = [5, 6, 7]; for i in 0..4 { v = halve(maybe(v, i % 2) ?? v); } "{v}" }
+fn by_coalesce_default_feeds() -> text { v = [5, 6, 7]; for i in 0..4 { v = maybe(v, i % 2) ?? halve(v); } "{v}" }
+fn by_coalesce_keeps() -> text { v = [5, 6, 7]; for i in 0..4 { v = maybe(v, i % 2) ?? v; } "{v}" }
+fn by_coalesce_literal() -> text { v = [5, 6, 7]; for i in 1..4 { v = maybe(v, i) ?? [1]; } "{v}" }
+
+fn test_optional_local() {
+  got = "{by_optional_local()}";
+  assert(got == "[1,2,3]", "optional_local: {got}");
+}
+
+fn test_nested() {
+  got = "{by_nested()}";
+  assert(got == "[3,4,5]", "nested: {got}");
+}
+
+fn test_continue() {
+  got = "{by_continue()}";
+  assert(got == "[3,4,5]", "continue: {got}");
+}
+
+fn test_return() {
+  got = "{by_return()}";
+  assert(got == "[2,3,4]", "return: {got}");
+}
+
+fn test_in_if() {
+  got = "{by_in_if()}";
+  assert(got == "[3,4,5]", "in_if: {got}");
+}
+
+fn test_in_match() {
+  got = "{by_in_match()}";
+  assert(got == "[2,3,4]", "in_match: {got}");
+}
+
+fn test_in_block() {
+  got = "{by_in_block()}";
+  assert(got == "[3,4,5]", "in_block: {got}");
+}
+
+fn test_records() {
+  got = "{by_records()}";
+  assert(got == "3 a.. 1", "records: {got}");
+}
+
+fn test_other_default() {
+  got = "{by_other_default()}";
+  assert(got == "[9] [9]", "other_default: {got}");
+}
+
+fn test_plain() {
+  got = "{by_plain()}";
+  assert(got == "[1,2,3]", "plain: {got}");
+}
+
+fn test_optional_default_opt() {
+  got = "{by_optional_default_opt()}";
+  assert(got == "[3,4,5]", "optional_default_opt: {got}");
+}
+
+fn test_optional_match() {
+  got = "{by_optional_match()}";
+  assert(got == "[3,4,5]", "optional_match: {got}");
+}
+
+fn test_both_feed() {
+  got = "{by_both_feed()}";
+  assert(got == "[-4,-3,-2]", "both_feed: {got}");
+}
+
+fn test_feed_in_arg() {
+  got = "{by_feed_in_arg()}";
+  assert(got == "[0,0,1]", "feed_in_arg: {got}");
+}
+
+fn test_coalesce_default_feeds() {
+  got = "{by_coalesce_default_feeds()}";
+  assert(got == "[1,2,3]", "coalesce_default_feeds: {got}");
+}
+
+fn test_coalesce_keeps() {
+  got = "{by_coalesce_keeps()}";
+  assert(got == "[3,4,5]", "coalesce_keeps: {got}");
+}
+
+fn test_coalesce_literal() {
+  got = "{by_coalesce_literal()}";
+  assert(got == "[2,3,4]", "coalesce_literal: {got}");
+}
