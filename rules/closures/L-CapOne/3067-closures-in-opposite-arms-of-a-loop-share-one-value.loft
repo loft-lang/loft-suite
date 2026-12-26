@@ -1,0 +1,151 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// CLOSURES BUILT IN OPPOSITE ARMS INSIDE A LOOP SHARE ONE VALUE, AND ONE OF THEM OWNS IT
+// (`@FR-L-CapOne`, loft#3067).  One pass runs one arm, but two passes run both: `f` from the first
+// pass and `g` from the second both hold `v` behind the loop.  So they can coexist, and one releases
+// `v`; taken as exclusive, each released it.
+// Axes it MOVES: the branch (`if`, `match`, three arms, an arm that ends the loop); the loop (`for`,
+// `while`, a loop in a loop); whether a closure leaves the function; whether the value has hooks;
+// where the value is made (before the loop, in the pass).
+// Axes it HOLDS FIXED: one value, captured by its own name.  Values by hand, `v` of three elements.
+//
+// @catches: LOFT_NO_LOOP_BUILDS_COEXIST — each closure's record releases the value.
+// @falsified-at: f5688e67f3 — interpret exit 1 -> 0, native exit 1 -> 0
+// CHANNEL: a store freed twice (a run-time error), the answers and the trace of the hooks.
+// HOLDS: `made_in_the_pass`, whose closures hold a value each.
+
+struct N { n: integer }
+struct Dr { n: integer }
+
+fn trace() -> text { "loft_3067_trace.tmp" }
+fn put(s: text) {
+  bytes: vector<u8> = [];
+  for c in s { bytes += [c as u8 ?? 0]; }
+  assert(write_bytes(trace(), bytes), "the trace is written");
+}
+fn drain() -> text {
+  s = file(trace()).content() ?? "";
+  put("");
+  s
+}
+operator drop(self: Dr) { put("{file(trace()).content() ?? ""}{self.n} "); }
+
+fn plain() -> vector<N> { [N { n: 1 }, N { n: 2 }, N { n: 3 }] }
+fn hooked() -> vector<Dr> { [Dr { n: 1 }, Dr { n: 2 }, Dr { n: 3 }] }
+
+fn in_an_if() -> integer {
+  v = plain();
+  f = fn() -> integer { 0 };
+  g = fn() -> integer { 0 };
+  for i in 0..3 {
+    if i == 0 { f = fn() -> integer { len(v) }; } else { g = fn() -> integer { len(v) * 2 }; }
+  }
+  f() * 100 + g()
+}
+fn in_a_match() -> integer {
+  v = plain();
+  f = fn() -> integer { 0 };
+  g = fn() -> integer { 0 };
+  for i in 0..3 {
+    match i {
+      0 => { f = fn() -> integer { len(v) }; }
+      1 => { g = fn() -> integer { len(v) * 2 }; }
+      _ => {}
+    }
+  }
+  f() * 100 + g()
+}
+fn three_arms() -> integer {
+  v = plain();
+  f = fn() -> integer { 0 };
+  g = fn() -> integer { 0 };
+  h = fn() -> integer { 0 };
+  for i in 0..3 {
+    if i == 0 { f = fn() -> integer { len(v) }; }
+    else if i == 1 { g = fn() -> integer { len(v) * 2 }; }
+    else { h = fn() -> integer { len(v) * 3 }; }
+  }
+  f() * 100 + g() * 10 + h()
+}
+fn one_arm_ends_the_loop() -> integer {
+  v = plain();
+  f = fn() -> integer { 0 };
+  g = fn() -> integer { 0 };
+  for i in 0..3 {
+    if i == 1 { f = fn() -> integer { len(v) }; break; } else { g = fn() -> integer { len(v) * 2 }; }
+  }
+  f() * 100 + g()
+}
+fn in_a_while() -> integer {
+  v = plain();
+  f = fn() -> integer { 0 };
+  g = fn() -> integer { 0 };
+  i = 0;
+  while i < 3 {
+    if i == 0 { f = fn() -> integer { len(v) }; } else { g = fn() -> integer { len(v) * 2 }; }
+    i += 1;
+  }
+  f() * 100 + g()
+}
+fn made_in_the_outer_pass() -> integer {
+  f = fn() -> integer { 0 };
+  g = fn() -> integer { 0 };
+  for j in 0..2 {
+    v = plain();
+    v[0].n = j;
+    for i in 0..3 {
+      if i == 0 { f = fn() -> integer { len(v) + v[0].n }; } else { g = fn() -> integer { len(v) * 2 + v[0].n }; }
+    }
+  }
+  f() * 100 + g()
+}
+fn made_in_the_pass() -> integer {
+  f = fn() -> integer { 0 };
+  g = fn() -> integer { 0 };
+  for i in 0..3 {
+    v = plain();
+    v[0].n = i;
+    if i == 0 { f = fn() -> integer { len(v) + v[0].n }; } else { g = fn() -> integer { len(v) * 2 + v[0].n }; }
+  }
+  f() * 100 + g()
+}
+fn one_leaves() -> fn() -> integer {
+  v = plain();
+  f = fn() -> integer { 0 };
+  g = fn() -> integer { 0 };
+  for i in 0..3 {
+    if i == 0 { f = fn() -> integer { len(v) }; } else { g = fn() -> integer { len(v) * 2 }; }
+  }
+  assert_eq(g(), 6, "the one that stays");
+  f
+}
+fn with_hooks() -> integer {
+  v = hooked();
+  f = fn() -> integer { 0 };
+  g = fn() -> integer { 0 };
+  for i in 0..3 {
+    if i == 0 { f = fn() -> integer { len(v) }; } else { g = fn() -> integer { len(v) * 2 }; }
+  }
+  f() * 100 + g()
+}
+
+#test
+fn test_two_passes_run_two_arms() {
+  assert_eq(in_an_if(), 306, "in_an_if");
+  assert_eq(in_a_match(), 306, "in_a_match");
+  assert_eq(three_arms(), 369, "three_arms");
+  assert_eq(one_arm_ends_the_loop(), 306, "one_arm_ends_the_loop");
+  assert_eq(in_a_while(), 306, "in_a_while");
+  assert_eq(made_in_the_outer_pass(), 407, "made_in_the_outer_pass");
+  assert_eq(made_in_the_pass(), 308, "made_in_the_pass");
+  assert_eq(one_leaves()(), 3, "one_leaves");
+}
+
+#test
+fn test_the_hooks_run_once() {
+  put("");
+  assert_eq(with_hooks(), 306, "with_hooks");
+  assert_eq(drain(), "1 2 3 ", "the hooks of with_hooks");
+  if !delete(trace()) { println("the trace stays"); }
+}
