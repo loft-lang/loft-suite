@@ -1,0 +1,69 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-H-RefHome`: the record `pool[i]?` or `pool[i] ?? Node { … }` makes for a missing element is
+// one temporary, refilled by the next pass.  A holder declared outside the loop may keep a reference to
+// it when that same pass writes the reference anew: `x = step(x, pool[i]?)`, `x = Linked { … }` and
+// `x.to = pool[i]?` read, after the loop, the record of the last pass.
+//
+// Axes this file MOVES: the write (a call that is handed the old holder, a literal, a field), the
+// default (`?`, a literal), a literal without a choice, one loop or two.  Axes it
+// HOLDS FIXED: the holder is a local record, nothing else names its reference.
+//
+// loft#3063
+//
+// @falsified-at: 8015955564 — interpret and native exit 0 -> 3: each write is refused.
+// CHANNEL: the refusal.
+// HOLDS: the values are hand-computed, and equal where the control refuses nothing (loft 2026.12).
+
+struct Node { id: integer }
+struct Linked { to: reference<Node>, w: integer }
+
+fn step(x: const Linked, n: reference<Node>) -> Linked { Linked { to: n, w: x.w + n.id } }
+fn linked(self: Node) -> Linked { Linked { to: self, w: 0 } }
+fn total(x: const Linked) -> integer { x.to.id + x.w }
+
+fn through_a_call() {
+  pool = [Node { id: 7 }, Node { id: 11 }];
+  x = Linked { to: pool[0]!, w: 0 };
+  for i in 0..4 { x = step(x, pool[i % 2]?); }
+  assert(x.w == 36 && x.to.id == 11, "all found: {x.w} {x.to.id}");
+  seen = "";
+  y = Linked { to: pool[0]!, w: 0 };
+  for i in 0..4 { y = step(y, pool[i]?); seen += "{total(y)},"; }
+  assert(y.w == 18 && y.to.id == 0 && seen == "14,29,18,18,", "half missing: {y.w} {y.to.id} {seen}");
+}
+
+fn other_defaults() {
+  pool = [Node { id: 7 }, Node { id: 11 }];
+  a = Linked { to: pool[0]!, w: 0 };
+  for i in 0..4 { a = step(a, pool[i] ?? Node { id: i + 20 }); }
+  assert(a.w == 63 && a.to.id == 23, "a literal: {a.w} {a.to.id}");
+  b = Linked { to: pool[0]!, w: 0 };
+  for i in 0..4 { b = step(b, Node { id: i + 20 }); }
+  assert(b.w == 86 && b.to.id == 23, "no choice: {b.w} {b.to.id}");
+  c = Linked { to: pool[0]!, w: 0 };
+  for i in 0..4 { c = (pool[i] ?? Node { id: i + 20 }).linked(); }
+  assert(c.w == 0 && c.to.id == 23, "a method: {c.w} {c.to.id}");
+}
+
+fn other_writes() {
+  pool = [Node { id: 7 }, Node { id: 11 }];
+  a = Linked { to: pool[0]!, w: 0 };
+  for i in 0..4 { a = Linked { to: pool[i] ?? Node { id: i + 20 }, w: a.to.id }; }
+  assert(a.w == 22 && a.to.id == 23, "a literal reading the old one: {a.w} {a.to.id}");
+  b = Linked { to: pool[0]!, w: 0 };
+  for i in 0..4 { b.w = b.to.id; b.to = pool[i] ?? Node { id: i + 20 }; }
+  assert(b.w == 22 && b.to.id == 23, "a field: {b.w} {b.to.id}");
+  c = Linked { to: pool[0]!, w: 0 };
+  for _ in 0..2 { for j in 0..2 { c = step(c, pool[j]?); } }
+  assert(c.w == 36 && c.to.id == 11, "two loops: {c.w} {c.to.id}");
+}
+
+fn main() {
+  through_a_call();
+  other_defaults();
+  other_writes();
+  z = Node { id: 99 };
+  println("{z.id}");
+}
