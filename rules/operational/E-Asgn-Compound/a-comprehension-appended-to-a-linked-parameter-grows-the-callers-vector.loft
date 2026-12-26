@@ -1,0 +1,80 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// `@FR-E-Asgn-Compound` — `q += [for … { … }]` on a `&vector` parameter adds the elements to the
+// caller's vector, whatever the element is and whether the comprehension reads `q` or not.
+//
+// Every expected value is worked out by hand.
+//
+// A defect of loft in loft alone: it refused the program ("a comprehension into a local that has a
+// store"); Rust answers it on every release, so there is no receipt against one.
+// CHANNEL: the value each test asserts; the hook order in `test_hooks`.
+// ARMED: no instrument — `test_hooks` writes each release to this guard's own trace file.
+// WITNESS: none of the tests ran.
+// HOLDS: `reads_itself`, which was built apart and appended whole.
+
+fn trace_path() -> text { return "loft_append_comprehension_link_trace.tmp"; }
+
+fn note(s: text) {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  if cur != "" { cur += ","; }
+  cur += s;
+  bytes: vector<u8> = [];
+  for c in cur { bytes += [c as u8 ?? 0]; }
+  if !write_bytes(trace_path(), bytes) { println("trace write failed"); }
+}
+
+fn drain() -> text {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  empty: vector<u8> = [];
+  if !write_bytes(trace_path(), empty) { println("trace clear failed"); }
+  return cur;
+}
+
+struct P { a: integer, t: text }
+fn ints(q: &vector<integer>) { q += [for i in 0..3 if i != 1 { 2 + i }]; }
+fn twice(q: &vector<integer>) { ints(q); q += [for _ in 0..1 { 9 }]; }
+fn reads_itself(q: &vector<integer>) { q += [for i in 0..len(q) + 1 { 10 + i }]; }
+fn texts(q: &vector<text>) { q += [for i in 0..2 { "t{i}" }]; }
+fn chars(q: &vector<character>, s: const text) { q += [for c in s { c }]; }
+fn recs(q: &vector<P>, w: const vector<integer>) { q += [for x in w { P { a: x, t: "p{x}" } }]; }
+fn nested(q: &vector<vector<integer>>) { q += [for i in 0..2 { [i, i + 1] }]; }
+#test
+fn test_each_element_kind() {
+  a = [1];
+  ints(a);
+  assert_eq("{a}", "[1,2,4]", "a filter");
+  b: vector<integer> = [];
+  twice(b);
+  assert_eq("{b}", "[2,4,9]", "two appends");
+  c = [1];
+  reads_itself(c);
+  assert_eq("{c}", "[1,10,11]", "a comprehension that reads the vector");
+  d = ["x"];
+  texts(d);
+  assert_eq("{d}", "[\"x\",\"t0\",\"t1\"]", "texts");
+  e = ['a'];
+  chars(e, "bc");
+  assert_eq("{e}", "['a','b','c']", "characters of a text");
+  f = [P { a: 0, t: "z" }];
+  recs(f, [4, 5]);
+  assert_eq("{f[1]!.t}{f[2]!.a}{len(f)}", "p453", "records");
+  g = [[7]];
+  nested(g);
+  assert_eq("{g}", "[[7],[0,1],[1,2]]", "vectors");
+}
+
+struct Res { id: integer }
+operator drop(self: Res) { note("D{self.id}"); }
+struct Box { r: Res, k: integer }
+fn hooks(q: &vector<Res>) { q += [for i in 0..2 { Res { id: 2 + i } }]; note("r"); }
+fn boxed(q: &vector<Box>) { q += [for i in 0..2 { Box { r: Res { id: 2 + i }, k: i } }]; note("r"); }
+#test
+fn test_hooks() {
+  _ = drain();
+  { v = [Res { id: 1 }]; hooks(v); note("n{len(v)}"); }
+  assert_eq(drain(), "r,n3,D1,D2,D3", "elements with a hook");
+  { w: vector<Box> = []; boxed(w); note("n{len(w)}"); }
+  assert_eq(drain(), "r,n2,D2,D3", "elements that hold one");
+}

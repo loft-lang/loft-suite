@@ -1,0 +1,49 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A PLAIN BIND KEEPS ITS VALUE WHERE A GENERATOR AND ITS CONSUMER SHARE THE RECORD (loft#3021).
+//
+// A generator's heap argument is its consumer's own store (@FR-G-Arg-Share): what the consumer
+// writes between two steps the generator reads, and what a step writes the consumer reads.  A plain
+// bind of a place in it, on either side, holds the value at the bind (@FR-B-Copy, @FR-B-View).
+//
+// Axes it MOVES: the side the bind is on (the generator's body, the consumer's), the source (a
+// field, an element), the argument read directly, which must see the write.  Expected values: the
+// bind's own for the binds, the last write for the direct read.
+//
+// CHANNEL: the asserts on both backends.  ARMED: no instrument.
+// @falsified-at: f5688e67f3 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 1 assertion failures -> 0
+//   WITNESS: `in_the_body(): 1/[1,2] 9/[9,2] `: the bind reads what the consumer wrote.
+//   HOLDS: both trees compile the file, and neither reports a store not freed.
+
+struct In { n: integer, xs: vector<integer> }
+struct Out { a: In, items: vector<In>, e: integer }
+
+fn i(n: integer) -> In { In { n: n, xs: [n, n + 1] } }
+fn mk() -> Out { Out { a: i(1), items: [i(2), i(3)], e: 0 } }
+fn show(c: In) -> text { "{c.n}/{c.xs}" }
+
+fn body(o: Out) -> iterator<text> { c = o.a; yield show(c); yield show(c); }
+fn element(o: Out) -> iterator<text> { c = o.items[0]!; yield show(c); yield show(c); }
+fn direct(o: Out) -> iterator<text> { yield show(o.a); yield show(o.a); }
+fn stepper(o: Out) -> iterator<integer> { o.a.n = 9; o.a.xs[0] = 9; yield 1; o.a.n = 8; yield 2; }
+
+fn in_the_body() -> text { o = mk(); r = "";
+  #ends "the generator yields twice"
+  for x in body(o) { r += "{x} "; o.a.n = 9; o.a.xs[0] = 9; } r }
+fn an_element() -> text { o = mk(); r = "";
+  #ends "the generator yields twice"
+  for x in element(o) { r += "{x} "; o.items[0]!.n = 9; } r }
+fn shared() -> text { o = mk(); r = "";
+  #ends "the generator yields twice"
+  for x in direct(o) { r += "{x} "; o.a.n = 9; } r }
+fn in_the_consumer() -> text { o = mk(); g = stepper(o); c = o.a; n = 0;
+  #ends "the generator yields twice"
+  for x in g { n += x; } "{n} {show(c)}" }
+
+fn main() {
+  assert(in_the_body() == "1/[1,2] 1/[1,2] ", "in_the_body(): {in_the_body()}");
+  assert(an_element() == "2/[2,3] 2/[2,3] ", "an_element(): {an_element()}");
+  assert(shared() == "1/[1,2] 9/[1,2] ", "shared(): {shared()}");
+  assert(in_the_consumer() == "3 1/[1,2]", "in_the_consumer(): {in_the_consumer()}");
+}
