@@ -1,0 +1,82 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-H-RefHome`: the record a missing element's default makes is a temporary the next pass
+// refills.  A holder may keep a reference to it only when the refilling statement writes that
+// reference anew and nothing reads the old one after the refill.  Each function here breaks that:
+// the callee reads or hands on the old reference, another name keeps it, the statement may leave
+// before it writes, or the holder is a list that keeps every pass's reference.  The record a call
+// answers is refused in any case: it is released at the end of the pass, not refilled.
+//
+// Axes this file MOVES: what reads the old reference.  Axes it HOLDS FIXED: one loop, the read after the loop.
+//
+// @catches: LOFT_NO_REF_HOME — nothing is refused, and each function reads a refilled or freed record.
+//
+// loft#3063
+//
+// @falsified-at: ef3273ab81 — interpret and native exit 3 -> 0, expectations FAIL/6 -> 6/6; the last
+//   function answers a freed record there.
+// CHANNEL: the refusals (`@EXPECT_ERROR`).
+
+struct Node { id: integer }
+struct Linked { to: reference<Node>, w: integer }
+
+fn mk(i: integer) -> Node { Node { id: i } }
+fn step(x: const Linked, n: reference<Node>) -> Linked { Linked { to: n, w: x.w + n.id } }
+fn peek(x: const Linked, n: reference<Node>) -> Linked { Linked { to: n, w: x.w + x.to.id } }
+fn linked(self: Node) -> Linked { Linked { to: self, w: 0 } }
+fn some(x: Linked, n: reference<Node>, c: boolean) -> Linked { if c { x } else { Linked { to: n, w: 1 } } }
+
+// @EXPECT_ERROR: the `to` field inside `x` would outlive the record it names: that record lives in a temporary, which ends with this loop pass
+fn the_callee_reads_it() -> integer {
+  pool = [Node { id: 7 }, Node { id: 11 }];
+  x = Linked { to: pool[0]!, w: 0 };
+  for i in 0..4 { x = peek(x, pool[i] ?? Node { id: i + 20 }); }
+  x.w
+}
+
+// @EXPECT_ERROR: the `to` field inside `x` would outlive the record it names: that record lives in a temporary, which ends with this loop pass
+fn the_callee_may_answer_it() -> integer {
+  pool = [Node { id: 7 }, Node { id: 11 }];
+  x = Linked { to: pool[0]!, w: 0 };
+  for i in 0..4 { x = some(x, pool[i] ?? Node { id: i + 20 }, i > 2); }
+  x.to.id
+}
+
+// @EXPECT_ERROR: the `to` field inside `x` would outlive the record it names: that record lives in a temporary, which ends with this loop pass
+fn the_statement_may_leave() -> integer {
+  pool = [Node { id: 7 }, Node { id: 11 }];
+  x = Linked { to: pool[0]!, w: 0 };
+  for i in 0..4 { x = step(x, pool[i] ?? { if i == 3 { break; } Node { id: i + 20 } }); }
+  x.to.id
+}
+
+// @EXPECT_ERROR: the `to` field inside `x` would outlive the record it names: that record lives in a temporary, which ends with this loop pass
+fn a_copy_taken_before() -> integer {
+  pool = [Node { id: 7 }, Node { id: 11 }];
+  x = Linked { to: pool[0]!, w: 0 };
+  seen = 0;
+  for i in 0..4 { y = x; x = step(x, pool[i] ?? Node { id: i + 20 }); seen = y.to.id; }
+  seen
+}
+
+// @EXPECT_ERROR: the `to` field inside `ls` would outlive the record it names: that record lives in a temporary, which ends with this loop pass
+fn a_list_keeps_each() -> integer {
+  pool = [Node { id: 7 }, Node { id: 11 }];
+  x = Linked { to: pool[0]!, w: 0 };
+  ls: vector<Linked> = [];
+  for i in 0..4 { ls += [Linked { to: pool[i] ?? Node { id: i + 20 }, w: x.w }]; }
+  ls[2]!.to.id
+}
+
+// @EXPECT_ERROR: the `to` field inside `x` would outlive the record it names: that record lives in a temporary, which ends with this loop pass
+fn a_call_made_it() -> integer {
+  x = mk(1).linked();
+  for i in 0..4 { x = mk(i + 20).linked(); v = mk(4); if v.id == 0 { return 0; } }
+  x.to.id
+}
+
+fn main() {
+  println("{the_callee_reads_it()} {the_callee_may_answer_it()} {the_statement_may_leave()}");
+  println("{a_copy_taken_before()} {a_list_keeps_each()} {a_call_made_it()}");
+}

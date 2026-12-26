@@ -1,0 +1,99 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-L-CapOne`, `@FR-L-CapOwn` (loft#3073) — `f` is bound to one closure, and in a branch to
+// another; both capture `v`.  A closure over `f` is returned.  Which of the two leaves with it is a
+// fact of the run, and that one owns `v`: the caller reads `v` after the function has ended.
+//
+// Values by hand: `v` has 3 elements and `w` 4.  The first closure answers the length, the second
+// `k * 10` more; each closure around it adds 1.  Every caller makes another vector before it calls.
+//
+// Axes this file MOVES:  how the closure over `f` leaves (last value, through a local, an early
+//                        `return`, two closures deep); whether `f` is bound again afterwards; the
+//                        second bind (one branch, two in a row, a loop pass); a second captured
+//                        vector.
+// Axes it HOLDS FIXED:   the capture is a vector of numbers; one name, `f`.
+//
+// @catches: LOFT_NO_CAPTOR_LEAVER
+// @falsified-at: b37561e8f0 — interpret exit 1 -> 0, native exit 1 -> 0
+//   CHANNEL: the answers (`v` read after its release), and a store freed twice.
+//   ARMED: the vector each caller makes in between, which takes a released store's place.
+//   HOLDS: every assertion passes on both backends, nothing leaks, nothing is freed twice.
+
+fn as_the_last_value(k: integer) -> fn() -> integer {
+  v = [1, 2, 3];
+  f = fn() -> integer { len(v) };
+  if k < 5 { f = fn() -> integer { k * 10 + len(v) }; }
+  fn() -> integer { f() + 1 }
+}
+
+fn test_as_the_last_value() {
+  g = as_the_last_value(9);
+  h = as_the_last_value(2);
+  other = [7, 7, 7, 7, 7, 7, 7];
+  assert(g() == 4, "not bound again: {g()}");
+  assert(h() == 24, "bound again: {h()}");
+  assert(len(other) == 7, "the other vector: {len(other)}");
+}
+
+fn through_a_local(k: integer) -> fn() -> integer {
+  v = [1, 2, 3];
+  f = fn() -> integer { len(v) };
+  if k < 5 { f = fn() -> integer { k * 10 + len(v) }; }
+  g = fn() -> integer { f() + 1 };
+  f = fn() -> integer { 100 + len(v) };
+  g
+}
+
+fn test_through_a_local_bound_again_later() {
+  g = through_a_local(9);
+  h = through_a_local(2);
+  other = [7, 7, 7, 7, 7, 7, 7];
+  assert(g() == 4, "not bound again: {g()}");
+  assert(h() == 24, "bound again: {h()}");
+  assert(len(other) == 7, "the other vector: {len(other)}");
+}
+
+fn two_deep(k: integer) -> fn() -> integer {
+  v = [1, 2, 3];
+  w = [1, 2, 3, 4];
+  f = fn() -> integer { len(v) + len(w) };
+  if k < 5 { f = fn() -> integer { k * 10 + len(v) }; }
+  if k == 2 || k == 7 { f = fn() -> integer { k * 100 + len(w) }; }
+  if k == 1 { return fn() -> integer { f() + 1 }; }
+  g = fn() -> integer { f() + 1 };
+  fn() -> integer { g() + 1 }
+}
+
+fn test_two_closures_deep() {
+  a = two_deep(9);
+  b = two_deep(1);
+  c = two_deep(2);
+  d = two_deep(7);
+  e = two_deep(3);
+  other = [7, 7, 7, 7, 7, 7, 7];
+  assert(a() == 9, "never bound again: {a()}");
+  assert(b() == 14, "by the early return: {b()}");
+  assert(c() == 206, "bound twice again: {c()}");
+  assert(d() == 706, "bound by the second branch: {d()}");
+  assert(e() == 35, "bound by the first branch: {e()}");
+  assert(len(other) == 7, "the other vector: {len(other)}");
+}
+
+fn from_a_loop(k: integer) -> fn() -> integer {
+  v = [1, 2, 3];
+  f = fn() -> integer { len(v) };
+  for i in 0..3 {
+    if i == k { f = fn() -> integer { i * 10 + len(v) }; }
+  }
+  fn() -> integer { f() + 1 }
+}
+
+fn test_from_a_loop() {
+  g = from_a_loop(9);
+  h = from_a_loop(1);
+  other = [7, 7, 7, 7, 7, 7, 7];
+  assert(g() == 4, "no pass bound it: {g()}");
+  assert(h() == 14, "one pass bound it: {h()}");
+  assert(len(other) == 7, "the other vector: {len(other)}");
+}
