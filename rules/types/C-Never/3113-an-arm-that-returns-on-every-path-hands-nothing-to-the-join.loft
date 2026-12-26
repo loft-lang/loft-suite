@@ -1,0 +1,110 @@
+// @FR-C-Never — an arm whose own `if` or `match` returns on every path is a `Never`: it hands
+// nothing to the join, and the arm beside it keeps its value.  Each routine takes the leaving
+// arm twice (3 and 4 pick its two returns) and the arm that stays once, over every kind of
+// value, handed back at once or bound first.
+// @falsified-at: 7a55ad76c6 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0; native INERT (expected for a
+//   backend-divergence guard — only one side can move)
+// HOLDS: the C backend answers every routine on both trees; leak and panic are clean.
+// CHANNEL: the assertion that reads the arm that stays.
+// WITNESS: 7 beside the returns 5 and 6: the lost value reads null on the control.
+
+struct Place { valid: boolean, root: integer }
+enum Shape { Round { size: integer }, Named { name: text } }
+
+fn place(root: integer) -> Place { Place { valid: root > 5, root: root } }
+fn wide(size: integer) -> Shape { Round { size: size } }
+
+fn record_at_once(k: integer, j: integer) -> Place {
+  match k { 1 => { if j == 3 { return place(5); } else { return place(6); } }, _ => place(7) }
+}
+fn record_by_variant(s: Shape, j: integer) -> Place {
+  match s { Named { name: n } => { if j == len(n) { return place(5); } else { return place(6); } }, _ => place(7) }
+}
+fn record_match_inside(k: integer, j: integer) -> Place {
+  match k { 1 => { match j { 3 => return place(5), _ => return place(6) } }, _ => place(7) }
+}
+fn record_bound(k: integer, j: integer) -> Place {
+  before = "b{k}";
+  p = match k { 1 => { if j == 3 { return place(5); } else { return place(6); } }, _ => place(7) };
+  assert(before == "b{k}", "a local beside the lost value: {before}");
+  p
+}
+// A local that owns memory is released behind the `if`, where no run arrives.
+fn record_beside_a_list(k: integer, j: integer) -> Place {
+  match k { 1 => { l = [j, j]; if l[1] == 3 { return place(5); } else { return place(6); } }, _ => place(7) }
+}
+fn number(k: integer, j: integer) -> integer {
+  cost = match k { 1 => { if j == 3 { return 5; } else { return 6; } }, _ => 7 + k };
+  cost * 10
+}
+fn number_chain(k: integer, j: integer) -> integer {
+  cost = match k { 1 => { if j == 3 { return 5; } else if j == 4 { return 6; } else { return 0; } }, _ => 7 + k };
+  cost * 10
+}
+fn word(k: integer, j: integer) -> text {
+  w = match k { 1 => { s = "x{j}"; if s == "x3" { return "five{s}"; } else { return "six{s}"; } }, _ => "seven{k}" };
+  "{w}!"
+}
+fn half(k: integer, j: integer) -> float {
+  match k { 1 => { if j == 3 { return 5.5; } else { return 6.5; } }, _ => 7.5 }
+}
+fn choice(k: integer, j: integer) -> boolean {
+  b = match k { 1 => { if j == 3 { return false; } else { return true; } }, _ => k == 2 };
+  b
+}
+fn list(k: integer, j: integer) -> vector<integer> {
+  v = match k { 1 => { if j == 3 { return [5]; } else { return [6, 6]; } }, _ => [7, 7, 7] };
+  v
+}
+fn pair(k: integer, j: integer) -> (integer, text) {
+  t = match k { 1 => { if j == 3 { return (5, "five"); } else { return (6, "six"); } }, _ => (7, "seven") };
+  (t.0, t.1)
+}
+fn shape(k: integer, j: integer) -> Shape {
+  s = match k { 1 => { if j == 3 { return wide(5); } else { return Named { name: "six" }; } }, _ => wide(7) };
+  s
+}
+fn maybe(k: integer, j: integer) -> Place? {
+  match k { 1 => { if j == 3 { return place(5); } else { return null; } }, _ => place(7) }
+}
+fn left_in_a_loop(rounds: integer) -> integer {
+  sum = 0;
+  for i in 0..rounds {
+    n = match i { 1 => { if rounds == 3 { continue; } else { break; } }, _ => 10 + i };
+    sum += n;
+  }
+  sum
+}
+
+fn main() {
+  a = record_at_once(1, 3); b = record_at_once(1, 4); c = record_at_once(2, 3);
+  assert("{a.valid} {a.root} {b.valid} {b.root} {c.valid} {c.root}" == "false 5 true 6 true 7", "at once: {a} {b} {c}");
+  d = record_by_variant(Named { name: "abc" }, 3); e = record_by_variant(Named { name: "a" }, 3); f = record_by_variant(wide(1), 3);
+  assert("{d.root} {e.root} {f.root}" == "5 6 7", "by variant: {d} {e} {f}");
+  g = record_match_inside(1, 3); h = record_match_inside(1, 4); i = record_match_inside(2, 3);
+  assert("{g.root} {h.root} {i.root}" == "5 6 7", "a match inside: {g} {h} {i}");
+  l = record_bound(1, 3); m = record_bound(1, 4); n = record_bound(2, 3);
+  assert("{l.root} {m.root} {n.root}" == "5 6 7", "bound: {l} {m} {n}");
+  u = record_beside_a_list(1, 3); v = record_beside_a_list(1, 4); w = record_beside_a_list(2, 3);
+  assert("{u.root} {v.root} {w.root}" == "5 6 7", "beside a list: {u} {v} {w}");
+  numbers = "{number(1, 3)} {number(1, 4)} {number(2, 3)}";
+  assert(numbers == "5 6 90", "numbers: {numbers}");
+  chain = "{number_chain(1, 3)} {number_chain(1, 4)} {number_chain(1, 5)} {number_chain(2, 3)}";
+  assert(chain == "5 6 0 90", "a chain: {chain}");
+  words = "{word(1, 3)} {word(1, 4)} {word(2, 3)}";
+  assert(words == "fivex3 sixx4 seven2!", "words: {words}");
+  halves = "{half(1, 3)} {half(1, 4)} {half(2, 3)}";
+  assert(halves == "5.5 6.5 7.5", "halves: {halves}");
+  choices = "{choice(1, 3)} {choice(1, 4)} {choice(2, 3)}";
+  assert(choices == "false true true", "choices: {choices}");
+  lists = "{list(1, 3)} {list(1, 4)} {list(2, 3)}";
+  assert(lists == "[5] [6,6] [7,7,7]", "lists: {lists}");
+  o = pair(1, 3); p = pair(1, 4); q = pair(2, 3);
+  assert("{o.0} {o.1} {p.0} {p.1} {q.0} {q.1}" == "5 five 6 six 7 seven", "pairs: {o.1} {p.1} {q.1}");
+  shapes = "{shape(1, 3)} {shape(1, 4)} {shape(2, 3)}";
+  assert(shapes == "Round {{size:5}} Named {{name:\"six\"}} Round {{size:7}}", "shapes: {shapes}");
+  r = maybe(1, 3); s = maybe(1, 4); t = maybe(2, 3);
+  assert(r?.root == 5 && s == null && t?.root == 7, "maybe: {r} {s} {t}");
+  // 10, then round 1 is skipped, then 12; and 10, then round 1 ends the loop.
+  assert(left_in_a_loop(3) == 22 && left_in_a_loop(4) == 10, "in a loop: {left_in_a_loop(3)} {left_in_a_loop(4)}");
+}
