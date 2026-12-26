@@ -1,0 +1,183 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3097, `@FR-H-Move` / `@FR-H-DropOnce` — `k += r ?? []` moves `r`'s elements into `k` on the path
+// that takes `r`, as `k += r` does.  Appended as one value, nothing said that `r` had moved, and
+// both ran the drop hooks.  On a path that takes another arm `r` keeps its elements.
+//
+// Axes it MOVES: what chooses (`??`, `!`, `if`, `match`, one inside another), which arm runs, what
+// stands in the other arms (an empty and a filled literal, a call, another local), how the local
+// was made (call, literal, nullable), the target (local, field, `&` parameter), a loop, a rebind.
+//
+// `L<n>` is the length after the append and `<id>` a release, in the order they happen.  Locals are
+// released in the reverse of the order they were declared in, a vector's elements from the first.
+//
+// Cross-backend; `main` runs every cell so the leak gate reads the file.
+//
+// @catches: LOFT_NO_BINDS_IN_ARMS — the switch appends the chosen value as one.
+// @falsified-at: 54be50fcee — interpret and native exit 1 -> 0; 12 of 31 functions fail on interpret
+//   CHANNEL: the assertions on each trace of releases.
+//   WITNESS: the ids of a moved element stand twice in the trace; LOFT_NO_BINDS_IN_ARMS=1 on this
+//            tree fails the same 12 on either backend.  The control's native run fails them all.
+//   HOLDS: `default`, `untaken`, `subject` and `leaves` pass on both builds, the paths on which the
+//          local keeps its elements; the leak gate is clean on both.
+fn trace_path() -> text { return "loft_3097_release_trace.tmp"; }
+
+fn note(s: text) {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  if cur != "" { cur += ","; }
+  cur += s;
+  bytes: vector<u8> = [];
+  for c in cur { bytes += [c as u8 ?? 0]; }
+  if !write_bytes(trace_path(), bytes) { println("trace write failed"); }
+}
+
+fn drain() -> text {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  empty: vector<u8> = [];
+  if !write_bytes(trace_path(), empty) { println("trace clear failed"); }
+  return cur;
+}
+
+fn check(got: text, want: text) { assert(got == want, "got {got}, want {want}"); }
+
+struct H3097 { id: integer }
+operator drop(self: H3097) { note("{self.id}"); }
+struct Box3097 { v: vector<H3097> }
+fn add3097(k: &vector<H3097>, n: integer) { r = maybe3097(n); k += r ?? []; }
+fn two3097(n: integer) -> vector<H3097> { [H3097 { id: n }, H3097 { id: n + 1 }] }
+fn maybe3097(n: integer) -> vector<H3097>? { if n > 5 { return null; } [H3097 { id: n }] }
+
+fn taken3097() {
+  k: vector<H3097> = [];
+  r = maybe3097(1);
+  k += r ?? [];
+  note("L{len(k)}");
+}
+fn default3097() {
+  k: vector<H3097> = [];
+  r = maybe3097(9);
+  k += r ?? [H3097 { id: 8 }];
+  note("L{len(k)}");
+}
+fn untaken3097() {
+  k: vector<H3097> = [H3097 { id: 7 }];
+  r = two3097(1);
+  k += if len(k) == 0 { r } else { [] };
+  note("L{len(k)}");
+}
+fn either3097() {
+  k: vector<H3097> = [];
+  r = two3097(1);
+  q = two3097(4);
+  k += if len(k) == 0 { r } else { q };
+  note("L{len(k)}");
+}
+fn fallback3097() {
+  k: vector<H3097> = [];
+  r = two3097(1);
+  k += maybe3097(9) ?? r;
+  note("L{len(k)}");
+}
+fn subject3097() {
+  k: vector<H3097> = [];
+  r = two3097(1);
+  k += maybe3097(3) ?? r;
+  note("L{len(k)}");
+}
+fn field3097() {
+  b = Box3097 { v: [] };
+  r = maybe3097(1);
+  b.v += r ?? [];
+  note("L{len(b.v)}");
+}
+fn rounds3097() {
+  k: vector<H3097> = [];
+  for i in 1..4 {
+    r = maybe3097(i * 2);
+    k += r ?? [];
+  }
+  note("L{len(k)}");
+}
+fn matched3097() {
+  k: vector<H3097> = [];
+  r = two3097(1);
+  k += match len(k) { 0 => r, _ => [] };
+  note("L{len(k)}");
+}
+fn nested3097() {
+  k: vector<H3097> = [];
+  r = maybe3097(1);
+  q = two3097(3);
+  k += if len(k) > 0 { q } else { if len(q) == 2 { r ?? [] } else { q } };
+  note("L{len(k)}");
+}
+fn discharged3097() {
+  k: vector<H3097> = [];
+  r = maybe3097(2);
+  k += r!;
+  k += [H3097 { id: 6 }];
+  note("L{len(k)}");
+}
+fn literal3097() {
+  k: vector<H3097> = [];
+  r = [H3097 { id: 1 }];
+  k += if len(k) == 0 { r } else { two3097(4) };
+  note("L{len(k)}");
+}
+fn leaves3097() {
+  k: vector<H3097> = [];
+  r = maybe3097(9);
+  k += r ?? return;
+  note("L{len(k)}");
+}
+fn rebound3097() {
+  k: vector<H3097> = [];
+  r = maybe3097(1);
+  k += r ?? [];
+  r = maybe3097(2);
+  note("L{len(k)}");
+}
+fn linked3097() {
+  k: vector<H3097> = [];
+  add3097(k, 1);
+  add3097(k, 9);
+  note("L{len(k)}");
+}
+
+fn test_taken() { _was = drain(); taken3097(); check(drain(), "L1,1"); }
+fn test_default() { _was = drain(); default3097(); check(drain(), "L1,8"); }
+fn test_untaken() { _was = drain(); untaken3097(); check(drain(), "L1,1,2,7"); }
+fn test_either() { _was = drain(); either3097(); check(drain(), "L2,4,5,1,2"); }
+fn test_fallback() { _was = drain(); fallback3097(); check(drain(), "L2,1,2"); }
+fn test_subject() { _was = drain(); subject3097(); check(drain(), "L1,1,2,3"); }
+fn test_field() { _was = drain(); field3097(); check(drain(), "L1,1"); }
+fn test_rounds() { _was = drain(); rounds3097(); check(drain(), "L2,2,4"); }
+fn test_matched() { _was = drain(); matched3097(); check(drain(), "L2,1,2"); }
+fn test_nested() { _was = drain(); nested3097(); check(drain(), "L1,3,4,1"); }
+fn test_discharged() { _was = drain(); discharged3097(); check(drain(), "L2,2,6"); }
+fn test_literal() { _was = drain(); literal3097(); check(drain(), "L1,1"); }
+fn test_leaves() { _was = drain(); leaves3097(); check(drain(), ""); }
+fn test_rebound() { _was = drain(); rebound3097(); check(drain(), "L1,2,1"); }
+fn test_linked() { _was = drain(); linked3097(); check(drain(), "L1,1"); }
+
+fn main() {
+  test_taken();
+  test_default();
+  test_untaken();
+  test_either();
+  test_fallback();
+  test_subject();
+  test_field();
+  test_rounds();
+  test_matched();
+  test_nested();
+  test_discharged();
+  test_literal();
+  test_leaves();
+  test_rebound();
+  test_linked();
+  _d = delete(trace_path());
+}
