@@ -1,0 +1,183 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-O-Buffer`: in a loop, `v = f(v)` at one place never hands `f` the store `v` lives in, in every
+// form of branch the call is an arm of: a `match` arm without braces, over a number, an enum, a
+// boolean or a guard, a `match` in an `if`, an `if` in a `match`, one inside a block.  Such an arm's
+// bind stood without a list of statements around it, and the exchange of the two buffers is written
+// into lists, so the function cleared its own argument and the answer was an empty vector.
+//
+// Values by hand: `halve` takes one off each element, `dbl` doubles; 5, 6, 7 through two of the four
+// passes is 3, 4, 5.  The controls: an arm that is another local, both arms calling, a built arm.
+//
+// @falsified-at: f5688e67f3 — interpret exit 1 -> 0, interpret 19 assertion failures -> 0, native exit 1 -> 0, native 36 assertion failures -> 0
+//   CHANNEL: the assertions, on both backends.  ARMED: LOFT_LEAK_CHECK=1 LOFT_NATIVE_LEAK_CHECK=1.
+//   WITNESS: `by_match: []`.
+//   HOLDS: both trees compile the file, and `by_other_local`, `by_match_all_feed` and `by_built_arm` pass on both.
+
+struct Row { n: integer, name: text }
+struct Box { v: vector<integer> }
+enum Mode { Half, Twice, Keep }
+fn mk(k: integer) -> vector<Row> { v: vector<Row> = []; for i in 0..k { v += [Row { n: i, name: "r{i}" }]; } v }
+fn tail(v: vector<Row>) -> vector<Row> { k: vector<Row> = []; for r in v { if r.n > 0 { k += [Row { n: r.n - 1, name: r.name }]; } } k }
+fn halve(v: vector<integer>) -> vector<integer> { [for x in v { if x > 0 { x - 1 } else { 0 } }] }
+fn dbl(v: vector<integer>) -> vector<integer> { [for x in v { x * 2 }] }
+fn mode(i: integer) -> Mode { if i % 3 == 0 { Half } else if i % 3 == 1 { Twice } else { Keep } }
+fn texts(v: vector<text>) -> vector<text> { [for x in v { "{x}!" }] }
+
+fn by_match() -> text { v = [5, 6, 7]; for i in 0..4 { v = match i % 2 { 0 => halve(v), _ => v }; } "{v}" }
+fn by_match_else_feeds() -> text { v = [5, 6, 7]; for i in 0..4 { v = match i % 2 { 0 => v, _ => halve(v) }; } "{v}" }
+fn by_match_all_feed() -> text { v = [5, 6, 7]; for i in 0..4 { v = match i % 2 { 0 => halve(v), _ => dbl(v) }; } "{v}" }
+fn by_match_braced() -> text { v = [5, 6, 7]; for i in 0..4 { v = match i % 2 { 0 => { halve(v) }, _ => { v } }; } "{v}" }
+fn by_enum() -> text { v = [5, 6, 7]; for i in 0..6 { v = match mode(i) { Half => halve(v), Twice => dbl(v), Keep => v }; } "{v}" }
+fn by_match_in_if() -> text { v = [5, 6, 7]; for i in 0..4 { v = if i < 3 { match i % 2 { 0 => halve(v), _ => v } } else { v }; } "{v}" }
+fn by_if_in_match() -> text { v = [5, 6, 7]; for i in 0..4 { v = match i % 2 { 0 => if i < 9 { halve(v) } else { v }, _ => v }; } "{v}" }
+fn by_match_in_match() -> text { v = [5, 6, 7]; for i in 0..4 { v = match i % 2 { 0 => match i { 0 => halve(v), _ => dbl(v) }, _ => v }; } "{v}" }
+fn by_match_in_block() -> text { v = [5, 6, 7]; for i in 0..4 { v = { n = i % 2; match n { 0 => halve(v), _ => v } }; } "{v}" }
+fn by_records() -> text { r = mk(20); for i in 0..4 { r = match i % 2 { 0 => tail(r), _ => r }; } "{len(r)} {r[0].name} {r[0].n}" }
+fn by_texts() -> text { t = ["a", "b"]; for i in 0..4 { t = match i % 2 { 0 => texts(t), _ => t }; } "{t}" }
+fn by_guarded() -> text { v = [5, 6, 7]; for i in 0..4 { v = match i { n if n % 2 == 0 => halve(v), _ => v }; } "{v}" }
+fn by_copy_stays() -> text { v = [5, 6, 7]; k = v; for i in 0..4 { v = match i % 2 { 0 => halve(v), _ => v }; } "{v} {k}" }
+fn by_nested_loops() -> text { v = [5, 6, 7]; for _a in 0..2 { for i in 0..2 { v = match i { 0 => halve(v), _ => v }; } } "{v}" }
+fn by_while() -> text { v = [5, 6, 7]; i = 0; while i < 4 { v = match i % 2 { 0 => halve(v), _ => v }; i += 1; } "{v}" }
+fn by_other_local() -> text { v = [5, 6, 7]; z = [1, 2]; for i in 0..4 { v = match i { 3 => z, _ => halve(v) }; } "{v} {z}" }
+fn by_literal_arm() -> text { v = [5, 6, 7]; for i in 0..4 { v = match i { 9 => [1], _ => halve(v) }; } "{v}" }
+fn by_built_arm() -> text { v = [5, 6, 7]; for i in 0..4 { v = match i % 2 { 0 => halve(v), _ => [for x in v { x + 10 }] }; } "{v}" }
+fn by_feed_in_argument() -> text { v = [5, 6, 7]; for i in 0..4 { v = match i % 2 { 0 => halve(halve(v)), _ => v }; } "{v}" }
+fn by_declared() -> text { v: vector<integer> = [5, 6, 7]; for i in 0..4 { v = match i % 2 { 0 => halve(v), _ => v }; } "{v}" }
+fn by_field() -> text { b = Box { v: [5, 6, 7] }; for i in 0..4 { b.v = match i % 2 { 0 => halve(b.v), _ => b.v }; } "{b.v}" }
+fn by_fn_value() -> text { f = fn(p: vector<integer>) -> vector<integer> { [for x in p { x - 1 }] }; v = [5, 6, 7]; for i in 0..4 { v = match i % 2 { 0 => f(v), _ => v }; } "{v}" }
+fn by_continue_arm() -> text { v = [5, 6, 7]; for i in 0..4 { v = match i % 2 { 0 => halve(v), _ => { continue } }; } "{v}" }
+fn by_append_after() -> text { v = [5, 6, 7]; for i in 0..4 { v = match i % 2 { 0 => halve(v), _ => v }; v += [i]; } "{v}" }
+fn by_answered(k: integer) -> vector<integer> { x = [5, 6, 7]; for i in 0..4 { x = match i % k { 0 => halve(x), _ => x }; } x }
+fn by_bool_match() -> text { v = [5, 6, 7]; for i in 0..4 { v = match i > 1 { true => halve(v), false => v }; } "{v}" }
+
+fn test_match() {
+  got = "{by_match()}";
+  assert(got == "[3,4,5]", "match: {got}");
+}
+
+fn test_match_else_feeds() {
+  got = "{by_match_else_feeds()}";
+  assert(got == "[3,4,5]", "match_else_feeds: {got}");
+}
+
+fn test_match_all_feed() {
+  got = "{by_match_all_feed()}";
+  assert(got == "[14,18,22]", "match_all_feed: {got}");
+}
+
+fn test_match_braced() {
+  got = "{by_match_braced()}";
+  assert(got == "[3,4,5]", "match_braced: {got}");
+}
+
+fn test_enum() {
+  got = "{by_enum()}";
+  assert(got == "[14,18,22]", "enum: {got}");
+}
+
+fn test_match_in_if() {
+  got = "{by_match_in_if()}";
+  assert(got == "[3,4,5]", "match_in_if: {got}");
+}
+
+fn test_if_in_match() {
+  got = "{by_if_in_match()}";
+  assert(got == "[3,4,5]", "if_in_match: {got}");
+}
+
+fn test_match_in_match() {
+  got = "{by_match_in_match()}";
+  assert(got == "[8,10,12]", "match_in_match: {got}");
+}
+
+fn test_match_in_block() {
+  got = "{by_match_in_block()}";
+  assert(got == "[3,4,5]", "match_in_block: {got}");
+}
+
+fn test_records() {
+  got = "{by_records()}";
+  assert(got == "18 r2 0", "records: {got}");
+}
+
+fn test_texts() {
+  got = "{by_texts()}";
+  assert(got == "[\"a!!\",\"b!!\"]", "texts: {got}");
+}
+
+fn test_guarded() {
+  got = "{by_guarded()}";
+  assert(got == "[3,4,5]", "guarded: {got}");
+}
+
+fn test_copy_stays() {
+  got = "{by_copy_stays()}";
+  assert(got == "[3,4,5] [5,6,7]", "copy_stays: {got}");
+}
+
+fn test_nested_loops() {
+  got = "{by_nested_loops()}";
+  assert(got == "[3,4,5]", "nested_loops: {got}");
+}
+
+fn test_while() {
+  got = "{by_while()}";
+  assert(got == "[3,4,5]", "while: {got}");
+}
+
+fn test_other_local() {
+  got = "{by_other_local()}";
+  assert(got == "[1,2] [1,2]", "other_local: {got}");
+}
+
+fn test_literal_arm() {
+  got = "{by_literal_arm()}";
+  assert(got == "[1,2,3]", "literal_arm: {got}");
+}
+
+fn test_built_arm() {
+  got = "{by_built_arm()}";
+  assert(got == "[23,24,25]", "built_arm: {got}");
+}
+
+fn test_feed_in_argument() {
+  got = "{by_feed_in_argument()}";
+  assert(got == "[1,2,3]", "feed_in_argument: {got}");
+}
+
+fn test_declared() {
+  got = "{by_declared()}";
+  assert(got == "[3,4,5]", "declared: {got}");
+}
+
+fn test_field() {
+  got = "{by_field()}";
+  assert(got == "[3,4,5]", "field: {got}");
+}
+
+fn test_fn_value() {
+  got = "{by_fn_value()}";
+  assert(got == "[3,4,5]", "fn_value: {got}");
+}
+
+fn test_continue_arm() {
+  got = "{by_continue_arm()}";
+  assert(got == "[3,4,5]", "continue_arm: {got}");
+}
+
+fn test_append_after() {
+  got = "{by_append_after()}";
+  assert(got == "[3,4,5,0,0,2,3]", "append_after: {got}");
+}
+
+fn test_answered() {
+  got = "{by_answered(2)}";
+  assert(got == "[3,4,5]", "answered: {got}");
+}
+
+fn test_bool_match() {
+  got = "{by_bool_match()}";
+  assert(got == "[3,4,5]", "bool_match: {got}");
+}
