@@ -1,0 +1,242 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3079 — `@FR-L-CapOwn` with `@FR-H-Drop`: a function that passes a closure over a local to a call
+// and returns another closure.  The returned one takes the value the local has when it is built; every
+// earlier value is released where the local is bound again, and the closure that was only called is
+// released by the frame.
+//
+// Axes it MOVES: the captured type (vector, record), where the new value comes from (literal, call, one
+// after the other, an append behind it), where the bind is (a loop of no, one or three passes, some
+// passes, straight-line code, an `if`, behind the closure that leaves), how the closure leaves (tail,
+// `return`, through a local built before or after the loop), what else holds the value (a struct field,
+// a generator), and what the one that leaves captured (the same local, another).
+//
+// Cross-backend; the trace carries `R<n>` for a read and `D<n>` for a drop hook, in order.
+//
+// @falsified-at: 7a55ad76c6 — interpret exit 1 -> 0, native 2 -> 0
+//   CHANNEL: the trace, and the leak gate's count of stores left at exit.
+//   WITNESS: `v = [d1]; for … { ask(fn…v…); v = [d…]; } return fn…v…` ran the last value's hook ahead of
+//            the read; a closure passed to a call after the returned one was built was never released.
+//   HOLDS: a loop that only binds the local, and a closure called before the returned one is built.
+//   ARMED: the leak gate (LOFT_LEAK_CHECK, LOFT_NATIVE_LEAK_CHECK)
+// @catches: LOFT_NO_CAPTURE_BINDS
+// @catches: LOFT_NO_CALL_ENDS_ARGUMENT
+// @catches: LOFT_NO_BACKING_PER_RECORD
+// @catches: LOFT_NO_DELIVERED_RECORD_BY_VALUE
+
+fn trace_path() -> text { "{temp_dir() ?? "/tmp"}/loft_suite_3079b.trace" }
+
+fn note(s: text) {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  if cur != "" { cur += ","; }
+  cur += s;
+  bytes: vector<u8> = [];
+  for c in cur { bytes += [c as u8 ?? 0]; }
+  if !write_bytes(trace_path(), bytes) { println("trace write failed"); }
+}
+
+fn drain() -> text {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  empty: vector<u8> = [];
+  if !write_bytes(trace_path(), empty) { println("trace clear failed"); }
+  cur
+}
+
+struct D { n: integer }
+operator drop(self: D) { note("D{self.n}"); }
+
+fn ask(f: fn() -> integer) { note("R{f()}"); }
+fn made(n: integer) -> vector<D> { [D { n: n }] }
+
+fn tail_literal() -> fn() -> integer {
+  v = [D { n: 1 }];
+  for i in 0..3 { ask(fn() -> integer { v[0]!.n }); v = [D { n: i + 2 }]; }
+  fn() -> integer { v[0]!.n }
+}
+
+fn return_literal() -> fn() -> integer {
+  v = [D { n: 1 }];
+  for i in 0..3 { ask(fn() -> integer { v[0]!.n }); v = [D { n: i + 2 }]; }
+  return fn() -> integer { v[0]!.n };
+}
+
+fn from_a_call() -> fn() -> integer {
+  v = made(1);
+  for i in 0..3 { ask(fn() -> integer { v[0]!.n }); v = made(i + 2); }
+  fn() -> integer { v[0]!.n }
+}
+
+fn literal_then_call() -> fn() -> integer {
+  v = [D { n: 1 }];
+  for i in 0..3 { ask(fn() -> integer { v[0]!.n }); v = made(i + 2); }
+  fn() -> integer { v[0]!.n }
+}
+
+fn a_record() -> fn() -> integer {
+  v = D { n: 1 };
+  for i in 0..3 { ask(fn() -> integer { v.n }); v = D { n: i + 2 }; }
+  fn() -> integer { v.n }
+}
+
+fn bound_ahead() -> fn() -> integer {
+  v = [D { n: 1 }];
+  for i in 0..3 { v = [D { n: i + 2 }]; ask(fn() -> integer { v[0]!.n }); }
+  fn() -> integer { v[0]!.n }
+}
+
+fn never_bound_again() -> fn() -> integer {
+  v = [D { n: 1 }];
+  for _i in 0..3 { ask(fn() -> integer { v[0]!.n }); }
+  fn() -> integer { v[0]!.n }
+}
+
+fn only_bound() -> fn() -> integer {
+  v = [D { n: 1 }];
+  for i in 0..3 { v = [D { n: i + 2 }]; }
+  fn() -> integer { v[0]!.n }
+}
+
+// `k` holds the first value, so the loop's first bind releases nothing.
+fn built_before() -> fn() -> integer {
+  v = [D { n: 1 }];
+  k = fn() -> integer { v[0]!.n };
+  for i in 0..3 { ask(fn() -> integer { v[0]!.n }); v = [D { n: i + 2 }]; }
+  k
+}
+
+fn no_loop_same() -> fn() -> integer {
+  v = [D { n: 1 }];
+  k = fn() -> integer { v[0]!.n };
+  ask(fn() -> integer { v[0]!.n });
+  k
+}
+
+fn no_loop_other() -> fn() -> integer {
+  v = [D { n: 1 }];
+  w = [D { n: 2 }];
+  k = fn() -> integer { v[0]!.n };
+  ask(fn() -> integer { w[0]!.n });
+  k
+}
+
+// `k` stays: declared after `v`, it is released first, with the value it took.
+fn stays() -> integer {
+  v = [D { n: 1 }];
+  k = fn() -> integer { v[0]!.n };
+  for i in 0..3 { ask(fn() -> integer { v[0]!.n }); v = [D { n: i + 2 }]; }
+  ask(k);
+  0
+}
+
+fn passes(n: integer) -> fn() -> integer {
+  v = [D { n: 1 }];
+  for i in 0..n { ask(fn() -> integer { v[0]!.n }); v = made(i + 2); }
+  fn() -> integer { v[0]!.n }
+}
+
+fn some_passes(at: integer) -> fn() -> integer {
+  v = made(1);
+  for i in 0..2 { ask(fn() -> integer { v[0]!.n }); if i == at { v = [D { n: i + 2 }]; } }
+  fn() -> integer { v[0]!.n }
+}
+
+fn straight() -> fn() -> integer {
+  v = [D { n: 1 }];
+  ask(fn() -> integer { v[0]!.n });
+  v = [D { n: 2 }];
+  ask(fn() -> integer { v[0]!.n });
+  v = [D { n: 3 }];
+  fn() -> integer { v[0]!.n }
+}
+
+fn two_blocks() -> fn() -> integer {
+  v = [D { n: 1 }];
+  if len(v) == 1 { c = fn() -> integer { v[0]!.n }; note("R{c()}"); }
+  v = [D { n: 2 }];
+  if len(v) == 1 { c = fn() -> integer { v[0]!.n }; note("R{c()}"); }
+  v = [D { n: 3 }];
+  fn() -> integer { v[0]!.n }
+}
+
+fn behind_it() -> fn() -> integer {
+  v = [D { n: 1 }];
+  ask(fn() -> integer { v[0]!.n });
+  v = [D { n: 2 }];
+  k = fn() -> integer { v[0]!.n };
+  v = [D { n: 3 }];
+  ask(fn() -> integer { v[0]!.n });
+  k
+}
+
+fn appended() -> fn() -> integer {
+  v = [D { n: 1 }];
+  for i in 0..2 { ask(fn() -> integer { v[0]!.n }); v = [D { n: i + 2 }]; v += [D { n: i + 7 }]; }
+  fn() -> integer { v[0]!.n }
+}
+
+struct H { f: fn() -> integer }
+
+fn a_field_too() -> fn() -> integer {
+  v = [D { n: 1 }];
+  for i in 0..2 { ask(fn() -> integer { v[0]!.n }); v = [D { n: i + 2 }]; }
+  h = H { f: fn() -> integer { v[0]!.n } };
+  note("R{h.f()}");
+  fn() -> integer { v[0]!.n }
+}
+
+fn steps(f: fn() -> integer) -> iterator<integer> { for i in 0..3 { yield f() + i; } }
+
+fn a_generator() -> fn() -> integer {
+  v = [D { n: 1 }];
+  w = steps(fn() -> integer { v[0]!.n });
+  note("R{w#next}");
+  v = [D { n: 2 }];
+  note("R{w#next}");
+  fn() -> integer { v[0]!.n }
+}
+
+fn traced(f: fn() -> fn() -> integer) -> text {
+  _ = drain();
+  if true {
+    g = f();
+    note("G{g()}");
+  }
+  drain()
+}
+
+fn check(got: text, want: text, name: text) {
+  assert(got == want, "{name}: {got}, want {want}");
+}
+
+fn main() {
+  each = "R1,D1,R2,D2,R3,D3,G4,D4";
+  check(traced(tail_literal), each, "tail");
+  check(traced(return_literal), each, "return");
+  check(traced(from_a_call), each, "from a call");
+  check(traced(literal_then_call), each, "a literal, then a call");
+  check(traced(a_record), each, "a record");
+  check(traced(bound_ahead), "D1,R2,D2,R3,D3,R4,G4,D4", "bound ahead of the closure");
+  check(traced(never_bound_again), "R1,R1,R1,G1,D1", "never bound again");
+  check(traced(only_bound), "D1,D2,D3,G4,D4", "only bound");
+  check(traced(built_before), "R1,R2,D2,R3,D3,D4,G1,D1", "built before the loop");
+  check(traced(no_loop_same), "R1,G1,D1", "no loop, one local");
+  check(traced(no_loop_other), "R2,D2,G1,D1", "no loop, two locals");
+  check(traced(fn() -> fn() -> integer { passes(0) }), "G1,D1", "no pass");
+  check(traced(fn() -> fn() -> integer { passes(1) }), "R1,D1,G2,D2", "one pass");
+  check(traced(fn() -> fn() -> integer { passes(3) }), each, "three passes");
+  check(traced(fn() -> fn() -> integer { some_passes(0) }), "R1,D1,R2,G2,D2", "the first pass");
+  check(traced(fn() -> fn() -> integer { some_passes(1) }), "R1,R1,D1,G3,D3", "the last pass");
+  check(traced(fn() -> fn() -> integer { some_passes(5) }), "R1,R1,G1,D1", "no pass binds");
+  check(traced(straight), "R1,D1,R2,D2,G3,D3", "straight-line code");
+  check(traced(two_blocks), "R1,D1,R2,D2,G3,D3", "a closure in each of two blocks");
+  check(traced(behind_it), "R1,D1,R3,D3,G2,D2", "a bind behind the one that leaves");
+  check(traced(appended), "R1,D1,R2,D2,D7,G3,D3,D8", "an append behind the bind");
+  check(traced(a_field_too), "R1,D1,R2,D2,R3,G3,D3", "a field beside it");
+  check(traced(a_generator), "R1,R2,D1,G2,D2", "a generator");
+  _ = drain();
+  _ = stays();
+  check(drain(), "R1,R2,D2,R3,D3,R1,D1,D4", "one that stays");
+}
