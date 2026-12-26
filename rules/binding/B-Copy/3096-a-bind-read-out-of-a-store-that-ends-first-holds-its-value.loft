@@ -1,0 +1,112 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3096, `@FR-B-Copy`, `@FR-H-ShortRef` — a variable declared outside a block and bound in it to
+// a place in a record the block holds (`x = k.sub[0]`, with `k` an item of the list a call built)
+// keeps its value when the block ends: the record goes away, and what is built next lies where it
+// was.
+//
+// Values by hand: `mk(n)` holds `n + 1`, below it `n + 2`.  `eat` builds two records and drops
+// them, so a value read out of a released store answers one of theirs.
+//
+// Axes this file MOVES:  the place read (an element of a field, through `!`, `?` and `??`, a whole
+//                        list, an enum payload, a tuple's member, an entry of a hash, either arm of
+//                        an `if`); the block (a loop over a call's answer, a block with a local,
+//                        an inner loop, a loop left early, the loop over the variable itself);
+//                        where the value is read (after the block, in the next round).
+// Axes it HOLDS FIXED:   the variable is a plain bind; nothing writes through it.
+//
+// @falsified-at: d440921517a35d5cdace07c4c00f00057a9224bd — interpret exit 1 -> 0, native exit 1 -> 0
+//   CHANNEL: the value read after two other records were built.
+//   ARMED: none.
+//   HOLDS: a place in a record that lives as long as the variable, which stays a view.
+
+struct Node { n: integer, t: text, sub: vector<Node> }
+struct Ent { key: text, n: integer }
+enum Tr { Lf { a: integer }, Nd { a: integer, ts: vector<Tr> } }
+struct Box { n: integer, o: Node, q: Node?, h: hash<Ent[key]>, tr: Tr, tu: (Node, integer) }
+
+fn mk(n: integer) -> Node {
+  Node { n: n, t: "m{n}", sub: [Node { n: n + 1, t: "a{n}", sub: [Node { n: n + 2, t: "b{n}", sub: [] }] }] }
+}
+fn boxes(n: integer) -> vector<Box> {
+  b = Box { n: n, o: mk(n), q: mk(n), tr: Nd { a: n, ts: [Lf { a: n + 1 }] }, tu: (mk(n), 4) };
+  b.h["a"] = Ent { key: "a", n: n + 1 };
+  [b]
+}
+struct Two { n: integer, o: Node, v: vector<integer> }
+fn two(n: integer) -> vector<Two> { [Two { n: n, o: mk(n), v: [n] }] }
+fn av(t: Tr) -> integer { match t { Lf { a } => a, Nd { a } => a } }
+fn eat() -> integer { a = boxes(1000); b = mk(2000); a[0]!.n + b.n }
+
+fn test_an_element_after_the_loop() {
+  x: Node? = null;
+  for k in mk(20).sub { x = k.sub[0]; }
+  s = eat();
+  assert(x!.n == 22 && x!.t == "b20" && s == 3000, "{x!.n} {x!.t}");
+  y = mk(1);
+  for k in mk(30).sub { y = k.sub[0]; }
+  s += eat();
+  assert(y.n == 32 && y.t == "b30" && s == 6000, "{y.n} {y.t}");
+}
+fn test_the_unwraps() {
+  a: Node? = null; b: Node? = null; c = mk(1);
+  for k in boxes(20) { a = k.q!.sub[0]!; b = k.q?.sub[0]; c = k.o.sub[0] ?? mk(2); }
+  s = eat();
+  assert(a!.n == 21 && b!.n == 21 && c.n == 21 && s == 3000, "{a!.n} {b!.n} {c.n}");
+}
+fn test_the_places() {
+  l: vector<Node> = []; e: Tr = Lf { a: 1 }; m = mk(1); h: Ent? = null;
+  for k in boxes(20) { l = k.o.sub; e = match k.tr { Nd { ts } => ts[0]!, _ => k.tr }; m = k.tu.0.sub[0]; h = k.h["a"]; }
+  s = eat();
+  assert(len(l) == 1 && l[0]!.n == 21, "the list: {l[0]!.n}");
+  assert(av(e) == 21 && m.n == 21 && h!.n == 21 && s == 3000, "{av(e)} {m.n} {h!.n}");
+}
+fn test_either_arm() {
+  x = mk(1); y = mk(1);
+  for k in boxes(20) {
+    x = if k.n > 3 { k.o.sub[0]! } else { k.o };
+    if k.n > 30 { y = k.o.sub[0]; } else { y = k.o.sub[0]!.sub[0]; }
+  }
+  s = eat();
+  assert(x.n == 21 && y.n == 22 && s == 3000, "{x.n} {y.n}");
+}
+fn test_the_next_round_reads_it() {
+  x: Node? = null; r = ""; s = 0;
+  for i in 1..4 {
+    if x != null { r += "{x!.n} "; }
+    for k in boxes(i * 10) { x = k.o.sub[0]; }
+    s += eat();
+  }
+  assert(r == "11 21 " && x!.n == 31 && s == 9000, "{r}{x!.n}");
+  x = null; r = "";
+  for i in 1..4 { for k in two(i * 10) { if x != null { r += "{x!.n} "; } x = k.o.sub[0]; } }
+  assert(r == "11 21 " && x!.n == 31, "read inside the block: {r}{x!.n}");
+}
+fn test_the_other_blocks() {
+  a: Node? = null; b: Node? = null; c: Node? = null; n = 1;
+  if n > 0 { v = mk(20); a = v.sub[0]!.sub[0]; }
+  for g in 0..2 { for k in mk(30 + g).sub { b = k.sub[0]; } }
+  for k in mk(40).sub { if k.n > 0 { c = k.sub[0]; break; } }
+  s = eat();
+  assert(a!.n == 22 && b!.n == 33 && c!.n == 42 && s == 3000, "{a!.n} {b!.n} {c!.n}");
+}
+fn test_the_loop_over_the_variable_itself() {
+  x = mk(5);
+  for k in x.sub { x = k.sub[0]; }
+  s = eat();
+  assert(x.n == 7 && x.t == "b5" && s == 3000, "{x.n} {x.t}");
+}
+fn test_through_a_second_name() {
+  x: Node? = null;
+  for k in mk(20).sub { z = k; x = z.sub[0]; }
+  s = eat();
+  assert(x!.n == 22 && s == 3000, "{x!.n}");
+}
+fn test_a_record_that_lives_as_long() {
+  o = mk(20); x: Node? = null;
+  for k in o.sub { x = k.sub[0]; }
+  o.sub[0]!.sub[0]!.n = 9;
+  assert(x!.n == 22 && o.sub[0]!.sub[0]!.n == 9, "{x!.n}");
+}
+fn main() {}

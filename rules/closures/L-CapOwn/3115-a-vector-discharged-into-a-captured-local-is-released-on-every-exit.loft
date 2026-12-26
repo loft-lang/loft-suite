@@ -1,0 +1,90 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// @FR-L-CapOwn, @FR-O-Latest: the closure that captures `v = listed(n) ?? return -1` releases the
+// store that the call answered in, from its build on.  An exit before the build, or a run that
+// skips it, leaves the release with the frame; so does a second bind of `v` behind the build, for
+// the store that bind makes.
+//
+// Axes this file MOVES:  what delivers the vector (`?? return`, a block that ends in one, a block
+//                        that returns early ahead of a plain call or of `!`); the element (a
+//                        record, an integer); the exit (ahead of the build, behind it, past a
+//                        build in a branch); a second bind behind the build; one closure or two.
+// Axes it HOLDS FIXED:   one call delivers the value (no `if`, `match` or `??` default chooses
+//                        between two); no drop hook; no loop around the build.
+//
+// @ARMED: LOFT_STRICT_STORES=1 LOFT_REFREE_FAILS=1 LOFT_DOUBLE_FREE=1
+// @falsified-at: 7a55ad76c6 — by hand: no test passes on either backend.  With the cure all four
+//   pass and no store is left.  The checker names it on the control (`own_sweep.py`: CAUGHT).
+// CHANNEL: the leak count at the exit and the double-free gate; the values (hand-computed) hold.
+// WITNESS: `test_or_left` leaves a `main_vector<R>` per early return;
+//   `test_bound_again_behind_the_build` frees one twice.
+// HOLDS: nothing on the control; all four with the cure.
+
+struct R { n: integer, t: text }
+
+fn listed(n: integer) -> vector<R>? { if n < 0 { null } else { [R { n: n, t: "a{n}" }, R { n: n + 5, t: "b" }] } }
+fn plain(n: integer) -> vector<R> { [R { n: n, t: "p" }, R { n: n + 5, t: "q" }] }
+fn nums(n: integer) -> vector<integer>? { if n < 0 { null } else { [n, n + 5] } }
+fn call(f: fn() -> integer) -> integer { f() }
+
+// What a store freed too early would be given to.
+fn fill() -> integer { z = [R { n: 77, t: "zz" }]; y = [3]; z[0]!.n + y[0]! }
+
+fn or_left(n: integer) -> integer {
+  v = listed(n) ?? return -1;
+  w = nums(n - 10) ?? return -2;
+  f = fn() -> integer { v[1]!.n * 100 + w[0]! };
+  g = fn() -> integer { w[1]! };
+  if fill() == 80 { call(f) * 100 + call(g) } else { 0 }
+}
+
+#test
+fn test_or_left() {
+  // f: 17 * 100 + 2 = 1702; g: 7
+  assert(or_left(12) == 170207, "{or_left(12)}");
+  assert(or_left(-1) == -1 && or_left(3) == -2, "{or_left(-1)} {or_left(3)}");
+}
+
+fn in_a_block(n: integer) -> integer {
+  v = { k = n; listed(k) ?? return -1 };
+  w = { if n > 50 { return -2; } plain(n) };
+  u = { if n > 40 { return -3; } listed(n)! };
+  f = fn() -> integer { v[0]!.n * 100 + w[1]!.n * 10 + len(u[0]!.t) };
+  if fill() == 80 { f() } else { 0 }
+}
+
+#test
+fn test_in_a_block() {
+  assert(in_a_block(3) == 382, "{in_a_block(3)}");
+  assert(in_a_block(-3) == -1 && in_a_block(60) == -2 && in_a_block(45) == -3, "{in_a_block(45)}");
+}
+
+fn bound_again(n: integer) -> integer {
+  v = listed(n) ?? return -1;
+  f = fn() -> integer { v[1]!.n };
+  a = f();
+  v = listed(n - 5) ?? return -2;
+  if fill() == 80 { a * 100 + v[1]!.n } else { 0 }
+}
+
+#test
+fn test_bound_again_behind_the_build() {
+  assert(bound_again(7) == 1207, "{bound_again(7)}");
+  assert(bound_again(3) == -2 && bound_again(-3) == -1, "{bound_again(3)}");
+}
+
+fn built_on_a_branch(n: integer) -> integer {
+  v = listed(n) ?? return -1;
+  if n > 10 {
+    f = fn() -> integer { v[0]!.n };
+    return f() + 1000;
+  }
+  if fill() == 80 { v[1]!.n } else { 0 }
+}
+
+#test
+fn test_built_on_a_branch() {
+  assert(built_on_a_branch(11) == 1011 && built_on_a_branch(3) == 8, "{built_on_a_branch(3)}");
+  assert(built_on_a_branch(-1) == -1, "{built_on_a_branch(-1)}");
+}
