@@ -1,0 +1,177 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// WHAT A CALL ANSWERS IN A TUPLE INSIDE A TUPLE IS FREED ONCE (`@FR-H-Free`, `@FR-T-Cons`,
+// loft#3086).
+//
+// `t = ((mk(5), 2), 1)` holds the call's record as `k = mk(5); t = ((k, 2), 1)` does: the frame
+// frees it, once, and what a later write puts there as well.  A tuple frees its own members only,
+// so the record of an inner tuple had no owner.  What a branch or a block hands a member has one
+// owner too, at any depth: with a literal in one arm it had two.  A tuple handed back keeps what it holds, and a
+// member read out of a tuple on the way is a view, never a second owner.
+// Axes it MOVES: how the value reaches the member (a call, a method, a function value, an `if`, a
+// `match`, a block, `!`, `??`); the member's type (a record, an enum, `K?`, a hash, a sorted, a
+// vector); the depth; bound, written again (the inner tuple, one member), in a loop with
+// `continue`; read, handed back whole or in part, a tuple a call answers.
+// Axes it HOLDS FIXED: the outer tuple is a local; no hook (`@FR-H-Drop` has its own cell).
+// Values by hand.
+//
+// @catches: LOFT_NO_TUPLE_MEMBER_HOLD — the call's record keeps no owner and is never freed.
+// @falsified-at: f5688e67f3 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, interpret leaked kt=103 K×10 -> clean, native exit 1 -> 0, native 2 assertion failures -> 0, native leaked kt=103 K×1 -> clean
+// CHANNEL: the leak check and the double-free check, on both backends.
+// WITNESS: `bound` leaves one record there, and `literal_handed_back` frees one twice.
+// ARMED: LOFT_LEAK_CHECK=1 for the leaks; the values and the double-free report need nothing.
+// HOLDS: `named` and `a_vector`, which had an owner already.
+
+struct K { n: integer }
+struct M { i: integer }
+enum E { A { a: integer }, B { b: text } }
+
+fn mk(n: integer) -> K { K { n: n } }
+fn maybe(n: integer) -> K? { if n > 1 { return K { n: n }; } null }
+fn same(k: K) -> K { k }
+fn make(self: M, n: integer) -> K { K { n: n + self.i } }
+fn an_enum(n: integer) -> E { if n == 1 { B { b: "q" } } else { A { a: n } } }
+fn a_hash(n: integer) -> hash<K[n]> { h: hash<K[n]> = []; h += [K { n: n }]; h }
+fn a_sorted(n: integer) -> sorted<K[n]> { h: sorted<K[n]> = []; h += [K { n: n }]; h }
+fn some(n: integer) -> vector<K> { [K { n: n }] }
+fn pair(n: integer) -> (K, integer) { (mk(n), 1) }
+
+fn bound() -> integer { t = ((mk(5), 2), 1); t.0.0.n + t.0.1 + t.1 }
+fn deeper() -> integer { t = (1, (2, (mk(5), 3))); t.1.1.0.n }
+fn named() -> integer { k = mk(5); t = ((k, 2), 1); k.n = 9; t.0.0.n }
+fn written() -> integer { t = ((mk(5), 2), 1); t.0 = (mk(7), 3); t.0.0.n + t.0.1 }
+fn one_member() -> integer { t = ((mk(5), 2), 1); t.0.0 = mk(8); t.0.0.n }
+fn in_a_loop() -> integer {
+  s = 0;
+  for i in 0..3 {
+    t = ((mk(i), 2), 1);
+    if i == 1 { continue; }
+    t.0 = (mk(i + 5), 1);
+    s += t.0.0.n;
+  }
+  s
+}
+fn written_in_a_loop() -> integer {
+  t = ((mk(5), 2), 1);
+  for i in 0..3 { t.0 = (mk(7 + i), 3); }
+  t.0.0.n
+}
+fn keeps_the_source() -> integer { k = mk(4); t = ((same(k), 2), 1); k.n = 9; t.0.0.n }
+
+fn branch(c: boolean) -> integer { t = ((if c { mk(4) } else { mk(5) }, 2), 1); t.0.0.n }
+fn arm(n: integer) -> integer { t = ((match n { 2 => mk(4), _ => mk(5) }, 2), 1); t.0.0.n }
+fn mixed(c: boolean) -> integer { t = ((if c { K { n: 4 } } else { mk(5) }, 2), 1); t.0.0.n }
+fn block() -> integer { t = (({ q = 3; mk(q) }, 2), 1); t.0.0.n }
+fn unwrapped() -> integer { t = ((maybe(4)!, 2), 1); t.0.0.n }
+fn fallback(n: integer) -> integer { t = ((maybe(n) ?? mk(3), 2), 1); t.0.0.n }
+fn fallback_in_an_arm(c: boolean, n: integer) -> integer {
+  t = ((if c { maybe(n) ?? mk(3) } else { mk(5) }, 2), 1);
+  t.0.0.n
+}
+fn through_a_value() -> integer {
+  f = fn(n: integer) -> K { K { n: n } };
+  t = ((f(8), 2), 1);
+  t.0 = (f(9), 2);
+  t.0.0.n
+}
+fn method() -> integer { m = M { i: 2 }; t = ((m.make(3), 2), 1); t.0.0.n }
+
+fn flat_branch(c: boolean) -> integer {
+  t = (if c { K { n: 4 } } else { mk(5) }, 2);
+  t.0.n
+}
+fn flat_literals(c: boolean) -> integer {
+  s = 0;
+  for _ in 0..2 { t = (if c { K { n: 4 } } else { K { n: 5 } }, 2); s += t.0.n; }
+  s
+}
+fn flat_match(n: integer) -> integer {
+  t = (match n { 2 => K { n: 4 }, _ => mk(5) }, 2);
+  t.0 = if n == 2 { mk(6) } else { K { n: 7 } };
+  t.0.n
+}
+
+fn nullable() -> integer {
+  s = 0;
+  for i in 0..3 { t = ((maybe(i), 2), 1); s += if t.0.0 == null { 10 } else { 1 }; }
+  s
+}
+fn enums() -> integer {
+  s = 0;
+  for i in 0..3 {
+    t = ((an_enum(i), 2), 1);
+    t.0 = (an_enum(i + 1), 2);
+    s += match t.0.0 { A { a } => a, B { b } => len(b) };
+  }
+  s
+}
+fn hashes() -> integer {
+  s = 0;
+  for i in 0..3 { t = ((a_hash(i), 2), 1); s += t.0.0[i]!.n; }
+  s
+}
+fn sorteds() -> integer { t = ((a_sorted(1), 2), 1); t.0 = (a_sorted(4), 2); len(t.0.0) }
+fn a_vector() -> integer {
+  s = 0;
+  for i in 0..3 { t = ((some(i), 2), 1); t.0 = (some(i + 5), 2); s += t.0.0[0]!.n; }
+  s
+}
+
+fn handed_back() -> ((K, integer), integer) { t = ((mk(5), 2), 1); t }
+fn literal_handed_back() -> ((K, integer), integer) { t = ((K { n: 5 }, 2), 1); t }
+fn written_and_handed_back() -> ((K, integer), integer) {
+  t = ((mk(5), 2), 1);
+  t.0 = (mk(7), 3);
+  t
+}
+fn record_handed_back() -> K { t = ((mk(5), 2), 1); t.0.0 }
+fn vector_handed_back() -> ((vector<K>, integer), integer) { t = ((some(5), 2), 1); t }
+fn from_a_call() -> integer {
+  s = 0;
+  for i in 0..3 { t = (pair(i), 1); t.0 = pair(i + 5); s += t.0.0.n; }
+  s
+}
+
+fn test_bound_and_written() {
+  assert(bound() == 8, "bound");
+  assert(deeper() == 5, "deeper");
+  assert(named() == 5, "named");
+  assert(written() == 10, "written");
+  assert(one_member() == 8, "one member");
+  assert(in_a_loop() == 12, "in a loop");
+  assert(written_in_a_loop() == 9, "written in a loop");
+  assert(keeps_the_source() == 4, "the call's answer is no alias of its argument");
+}
+fn test_how_the_value_reaches_the_member() {
+  assert(branch(true) == 4 && branch(false) == 5, "if");
+  assert(arm(2) == 4 && arm(3) == 5, "match");
+  assert(mixed(true) == 4 && mixed(false) == 5, "a literal in one arm");
+  assert(block() == 3, "block");
+  assert(unwrapped() == 4, "!");
+  assert(fallback(4) == 4 && fallback(1) == 3, "??");
+  assert(fallback_in_an_arm(true, 4) == 4 && fallback_in_an_arm(true, 1) == 3, "?? in an arm");
+  assert(fallback_in_an_arm(false, 4) == 5, "the other arm");
+  assert(through_a_value() == 9, "a function value");
+  assert(method() == 5, "a method");
+}
+fn test_a_branch_in_a_flat_tuple() {
+  assert(flat_branch(true) == 4 && flat_branch(false) == 5, "if");
+  assert(flat_literals(true) == 8 && flat_literals(false) == 10, "literals in both arms");
+  assert(flat_match(2) == 6 && flat_match(3) == 7, "match, and a branch written over it");
+}
+fn test_the_members_type() {
+  assert(nullable() == 21, "K?");
+  assert(enums() == 6, "an enum");
+  assert(hashes() == 3, "a hash");
+  assert(sorteds() == 1, "a sorted");
+  assert(a_vector() == 18, "a vector");
+}
+fn test_handed_back() {
+  assert(handed_back().0.0.n == 5, "whole");
+  assert(literal_handed_back().0.0.n == 5, "a literal's record");
+  assert(written_and_handed_back().0.0.n == 7, "written first");
+  assert(record_handed_back().n == 5, "the record alone");
+  assert(vector_handed_back().0.0[0]!.n == 5, "a vector");
+  assert(from_a_call() == 18, "a tuple a call answers");
+}
