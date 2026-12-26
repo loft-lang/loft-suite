@@ -1,0 +1,102 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-P-Cap-View` — A NEW VALUE THAT READS THE CAPTURE IS COMPLETE BEFORE THE PLACE CHANGES.
+//
+// `at = inner` and `b.k = K { n: k.n + 1 }` read the capture for the value they write, so the
+// capture is still a view of the old place there and needs no copy; one read after the statement
+// does.  A walk down a tree is the common form: each round gives the subject its own part.
+//
+// @falsified-at: LOFT_NO_CAPTURE_KEEP=1 — interpret exit 1 -> 0, native exit 1 -> 0
+// CHANNEL: value, and every store released (a walk that copied its part each round kept them).
+// ARMED: each level holds a number of its own.
+// HOLDS: the rows that read the capture for the new value alone.
+
+struct K { n: integer }
+struct B { k: K, l: vector<integer> }
+enum Tree { Leaf { n: integer }, Span { k: integer, inner: Tree } }
+
+fn deep(d: integer) -> Tree { if d == 0 { Leaf { n: 3 } } else { Span { k: d, inner: deep(d - 1) } } }
+fn kind(t: Tree) -> integer { match t { Span { k } => k, Leaf { n } => 100 + n } }
+fn part(t: Tree) -> Tree { match t { Span { inner } => inner, _ => t } }
+fn setk(b: B, k: K) -> integer { b.k = K { n: 50 }; k.n }
+fn seven(b: B) -> integer { b.k = K { n: 50 }; 7 }
+
+fn down(t: Tree) -> integer {
+  at = t;
+  while at is Span { match at { Span { inner } => { at = inner; }, _ => {} } }
+  kind(at)
+}
+fn down_reading(t: Tree) -> integer {
+  at = t; s = 0;
+  while at is Span { match at { Span { inner } => { at = inner; s += kind(inner); }, _ => {} } }
+  s
+}
+fn found(t: Tree) -> Tree {
+  at = t;
+  while at is Span { match at { Span { inner } => { at = inner; if kind(inner) == 1 { return inner; } }, _ => {} } }
+  at
+}
+
+fn test_a_walk_down() {
+  t = deep(3);
+  for _ in 0..2 {
+    assert(down(t) == 103, "the leaf: {down(t)}");
+    assert(down_reading(t) == 106, "every level read after the step: {down_reading(t)}");
+    assert(kind(found(t)) == 1, "answered from the walk: {kind(found(t))}");
+    assert(kind(t) == 3, "the tree is as it was: {kind(t)}");
+  }
+}
+fn test_one_step_then_a_read() {
+  at = deep(3);
+  match at { Span { inner } => { at = inner; assert(kind(inner) == 2 && kind(at) == 2, "both: {kind(inner)} {kind(at)}"); }, _ => {} }
+  at = deep(3);
+  match at { Span { inner } => { at = part(inner); assert(kind(inner) == 2 && kind(at) == 1, "through a call: {kind(inner)} {kind(at)}"); }, _ => {} }
+}
+fn test_a_field_built_from_the_capture() {
+  b = B { k: K { n: 5 }, l: [1] };
+  match b { B { k } => { b.k = K { n: k.n + 1 }; } }
+  assert(b.k.n == 6, "one more: {b.k.n}");
+  match b { B { l } => { b.l = [for x in l { x + 1 }]; } }
+  assert("{b.l}" == "[2]", "a list: {b.l}");
+  match b { B { k } => { b.k = K { n: k.n + 1 }; assert(k.n == 6 && b.k.n == 7, "and read after: {k.n} {b.k.n}"); } }
+}
+fn test_a_call_that_writes_the_place_and_reads_the_capture() {
+  b = B { k: K { n: 5 }, l: [1] };
+  match b { B { k } => { x = setk(b, k); assert(x == 5 && b.k.n == 50, "the call's own read: {x} {b.k.n}"); } }
+  b.k = K { n: 5 };
+  match b { B { k } => { x = seven(b) + k.n; assert(x == 12 && b.k.n == 50, "read beside the call: {x} {b.k.n}"); } }
+}
+
+// A call that writes the place of a capture it is also handed: the argument is the value matched.
+struct R { n: integer, sub: vector<R> }
+struct Ch { n: integer, next: Ch? }
+struct H { k: R, q: R?, c: Ch }
+struct W { h: H, z: integer }
+
+fn mr(a: integer) -> R { R { n: a, sub: [R { n: a + 1, sub: [] }] } }
+fn mh() -> H { H { k: mr(5), q: mr(7), c: Ch { n: 20, next: Ch { n: 21, next: null } } } }
+fn new_and_read(h: H, k: R) -> integer { h.k = mr(50); k.sub[0]!.n }
+fn new_slot_and_read(h: H, k: R) -> integer { h.q = mr(50); k.sub[0]!.n }
+fn null_and_read(h: H, k: R) -> integer { h.q = null; k.sub[0]!.n }
+fn null_slot(h: H) { h.q = null; }
+fn null_slot_below(w: W) { null_slot(w.h); }
+fn null_child(c: Ch) { c.next = null; }
+
+fn test_a_call_handed_the_record_and_the_capture() {
+  h = mh();
+  match h { H { k } => { x = new_and_read(h, k); assert(x == 6 && h.k.n == 50, "a field: {x} {h.k.n}"); } }
+  match h { H { q } => { x = new_slot_and_read(h, q!); assert(x == 8 && h.q!.n == 50, "a slot that may be null: {x}"); } }
+  h = mh();
+  match h { H { q } => { x = null_and_read(h, q!); assert(x == 8 && h.q == null, "given null: {x}"); } }
+}
+fn test_a_null_a_call_writes() {
+  h = mh();
+  match h { H { q } => { null_slot(h); y = mr(900); assert(q!.sub[0]!.n == 8 && h.q == null && y.n == 900, "a slot: {q!.n}"); } }
+  w = W { h: mh(), z: 1 };
+  match w.h { H { q } => { null_slot_below(w); y = mr(900); assert(q!.sub[0]!.n == 8 && w.h.q == null && y.n == 900, "two calls down: {q!.n}"); } }
+  h = mh(); f = null_slot;
+  match h { H { q } => { f(h); assert(q!.n == 7 && h.q == null, "through a function value: {q!.n}"); } }
+  c = Ch { n: 20, next: Ch { n: 21, next: null } };
+  match c { Ch { next } => { null_child(c); y = mr(900); assert(next!.n == 21 && c.next == null && y.n == 900, "a child of its own: {next!.n}"); } }
+}
