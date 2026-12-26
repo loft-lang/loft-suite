@@ -1,0 +1,84 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A CLOSURE RETURNED AS IT IS BUILT LEAVES WITH ITS RECORD (`@FR-L-CapKeep`, `@FR-H-FreeTwice`,
+// loft#3010).  The returned closure captures `f`, a closure bound in a branch, so the frame asks at
+// its end who still keeps each record.  The record of the closure it is returning is one of them,
+// and no local names it: it belongs to the caller.
+// Axes it MOVES: how the closure is returned (as the last value, through a local, by an early
+// `return`, one of two in a branch); whether `f` was bound again; whether the closure leaves at all.
+// Values by hand: `f` answers `k * 10 + 3` where the branch ran (`k < 5`), 0 where it did not.
+//
+// @catches: LOFT_NO_BUILT_RECORD_LEAVES
+// @falsified-at: f5688e67f3 — interpret exit 1 -> 0, native exit 1 -> 0
+// CHANNEL: the answers, a store freed twice (a run-time error) and the leak check, both backends.
+// ARMED: the leak check (`LOFT_LEAK_CHECK=1`, `LOFT_NATIVE_LEAK_CHECK=1`) every suite run sets.
+// HOLDS: every assertion passes on both backends, nothing leaks, nothing is freed twice.
+
+struct Rec { n: integer }
+
+fn three() -> vector<Rec> { [Rec { n: 1 }, Rec { n: 2 }, Rec { n: 3 }] }
+
+fn as_the_last_value(k: integer) -> fn() -> integer {
+  v = three();
+  f = fn() -> integer { 0 };
+  if k < 5 { f = fn() -> integer { k * 10 + len(v) }; }
+  fn() -> integer { f() + 1 }
+}
+
+fn test_as_the_last_value() {
+  assert(as_the_last_value(2)() == 24, "bound again: {as_the_last_value(2)()}");
+  assert(as_the_last_value(9)() == 1, "not bound again: {as_the_last_value(9)()}");
+}
+
+fn through_a_local(k: integer) -> fn() -> integer {
+  v = three();
+  f = fn() -> integer { len(v) };
+  if k < 5 { f = fn() -> integer { k * 10 + len(v) }; }
+  g = fn() -> integer { f() + 1 };
+  g
+}
+
+fn test_through_a_local() {
+  assert(through_a_local(2)() == 24, "bound again: {through_a_local(2)()}");
+  assert(through_a_local(9)() == 4, "not bound again: {through_a_local(9)()}");
+}
+
+fn by_an_early_return(k: integer) -> fn() -> integer {
+  v = three();
+  f = fn() -> integer { 0 };
+  if k < 5 { f = fn() -> integer { k * 10 + len(v) }; }
+  if k == 3 { return fn() -> integer { f() + 2 }; }
+  f
+}
+
+fn test_by_an_early_return() {
+  assert(by_an_early_return(3)() == 35, "early: {by_an_early_return(3)()}");
+  assert(by_an_early_return(2)() == 23, "the captured one itself: {by_an_early_return(2)()}");
+  assert(by_an_early_return(9)() == 0, "the first one: {by_an_early_return(9)()}");
+}
+
+fn one_of_two(k: integer) -> fn() -> integer {
+  v = three();
+  f = fn() -> integer { 0 };
+  if k < 5 { f = fn() -> integer { k * 10 + len(v) }; }
+  if k == 3 { fn() -> integer { f() + 2 } } else { fn() -> integer { f() + 1 } }
+}
+
+fn test_one_of_two_in_a_branch() {
+  assert(one_of_two(3)() == 35, "the one arm: {one_of_two(3)()}");
+  assert(one_of_two(2)() == 24, "the other: {one_of_two(2)()}");
+  assert(one_of_two(9)() == 1, "f not bound again: {one_of_two(9)()}");
+}
+
+fn stays(k: integer) -> integer {
+  v = three();
+  f = fn() -> integer { 0 };
+  if k < 5 { f = fn() -> integer { k * 10 + len(v) }; }
+  g = fn() -> integer { f() + 1 };
+  g()
+}
+
+fn test_a_closure_that_stays() {
+  assert(stays(2) == 24 && stays(9) == 1, "stays: {stays(2)} {stays(9)}");
+}
