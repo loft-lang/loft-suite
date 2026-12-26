@@ -1,0 +1,85 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @catches: LOFT_NO_VIEW_TAIL_BIND — the switch answers the member as it lies in the temporary's record, which the frame releases before the caller reads it
+//
+// @FR-F-Ret: a vector read out of a record no variable names (`boxed(i)!.w`) reaches the caller
+// of a `vector<integer>?` function as the value it had, and not as a view of the released record.
+// @FR-H-FreeTwice: the work ref that holds the record and the call's own buffer release one store
+// once.
+//
+// Axes this file MOVES:  the way out (the tail, a `return`, an early `return` beside a `null`);
+//                        the depth of the member; the record's source (a discharged call, a
+//                        choice of two); once and in a loop with other records alive.
+// Axes it HOLDS FIXED:   the result is `vector<integer>?`; the member itself is never null.
+//
+// @ARMED: LOFT_STRICT_STORES=1 LOFT_REFREE_FAILS=1 LOFT_DOUBLE_FREE=1
+// @falsified-at: c6087c6f97 — by hand: interpret and native both fail all three tests.  With the
+//   cure all three pass on both, no store left.
+// CHANNEL: the values, hand-computed, and the double-free gate.
+// WITNESS: a member answers `[]`, or what a later call wrote into the released record; the loop
+//   sums 96745 for 2840.
+// HOLDS: nothing passes on the control.
+
+struct D { v: vector<integer> }
+struct S { n: integer, t: text }
+struct B { n: integer, w: vector<integer>, d: D }
+
+fn plain(i: integer) -> B {
+  B { n: i, w: [i, i], d: D { v: [i, i, 5] } }
+}
+fn boxed(i: integer) -> B? {
+  if i == 9 { null } else { plain(i) }
+}
+// Takes the stores a wrong release gave back.
+fn fill() -> integer {
+  z = S { n: 77, t: "zz" };
+  y = [70, 71, 72];
+  z.n + len(y)
+}
+
+fn tail(i: integer) -> vector<integer>? { boxed(i)!.w }
+fn returned(i: integer) -> vector<integer>? { return boxed(i)!.w; }
+fn deep(i: integer) -> vector<integer>? { boxed(i)!.d.v }
+fn chosen(c: boolean) -> vector<integer>? { (if c { boxed(3)! } else { plain(4) }).w }
+fn early(i: integer) -> vector<integer>? {
+  if i == 1 { return boxed(5)!.w; }
+  if i == 2 { return null; }
+  boxed(i)!.w
+}
+fn beside_a_literal(i: integer) -> vector<integer>? {
+  if i == 1 { return boxed(5)!.d.v; }
+  [i]
+}
+
+fn test_the_tail() {
+  a = tail(1);
+  b = deep(2);
+  c = chosen(true);
+  d = chosen(false);
+  assert(fill() == 80, "fill");
+  assert(a == [1, 1] && b == [2, 2, 5] && c == [3, 3] && d == [4, 4], "{a} {b} {c} {d}");
+}
+
+fn test_a_return() {
+  a = returned(1);
+  b = early(1);
+  c = early(2);
+  d = early(3);
+  e = beside_a_literal(1);
+  f = beside_a_literal(2);
+  assert(fill() == 80, "fill");
+  assert(a == [1, 1] && b == [5, 5] && c == null && d == [3, 3], "{a} {b} {c} {d}");
+  assert(e == [5, 5, 5] && f == [2], "{e} {f}");
+}
+
+fn test_in_a_loop() {
+  total = 0;
+  for i in 1..8 {
+    a = tail(i);
+    live = S { n: i * 100, t: "k{i}" };
+    b = early(i);
+    total += (a ?? [0])[0]! + len(b ?? []) + live.n;
+  }
+  // 28 for the first elements, six vectors of two, 2800 for the records.
+  assert(total == 2840, "{total}");
+}

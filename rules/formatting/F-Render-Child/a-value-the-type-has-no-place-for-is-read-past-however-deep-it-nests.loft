@@ -1,0 +1,49 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `T.parse` reads past a value it has no place for however deep that value nests
+// (`@FR-F-Render-Child`: no depth of a document read is refused) — a member the type has not, and
+// one whose value is of another kind than the field.  The rest of the document is read.
+//
+//   lists · objects · values written with a type's name (`Foo { … }`) · all three in turn
+//   under an unknown member, in place of a number, in place of a list, and inside an element
+//   of a list; and a deep value of an enum type written with its variant's name
+//
+// @falsified-at: 54be50fcee — native exit 1 -> 0; interpret INERT (expected for a
+//   backend-divergence guard — only one side can move): the interpreter reads any depth.
+//   ARMED: no instrument; the failure is a plain run's assertion.
+//   WITNESS: the control fails "511 in turn, unknown member: 0 line 1:3590 path:;" — the whole
+//   document refused, its `a` with it, where 7 was written.
+//   HOLDS: HERE passes every assertion on both backends, and the leak gate is clean.
+//
+// CHANNEL: the assertions, the exit, and the leak gate.
+
+struct Item { a: integer }
+struct Holder { list: vector<Item>, a: integer }
+enum Shape { Leaf { n: integer }, Group { n: integer, items: vector<Shape> } }
+
+fn times(t: text, n: integer) -> text { r = ""; for _ in 0..n { r += t; } r }
+fn spots(e: vector<text>) -> text { r = ""; for m in e { r += "{m};"; } r }
+
+fn check(what: text, deep: text) {
+  a = Item.parse("{{zz: {deep}, a: 7}}");
+  assert(a.a == 7 && len(a#errors) == 0, "{what}, unknown member: {a.a} {spots(a#errors)}");
+  b = Holder.parse("{{a: {deep}, list: [{{a: 1}}, {{a: 2}}]}}");
+  assert(len(b.list) == 2 && b.list[1]!.a == 2 && spots(b#errors) == "line 1:2 path:a;",
+    "{what}, for a number: {len(b.list)} {spots(b#errors)}");
+  c = Holder.parse("{{list: [{{a: 1, zz: {deep}}}, {{a: 2}}], a: 7}}");
+  assert(len(c.list) == 2 && c.list[1]!.a == 2 && c.a == 7 && len(c#errors) == 0,
+    "{what}, in an element: {len(c.list)} {c.a} {spots(c#errors)}");
+}
+
+fn main() {
+  for n in [2, 511, 512, 513, 1024, 1025, 60000] {
+    check("{n} lists", times("[", n) + times("]", n));
+    check("{n} objects", times("{{q: ", n) + "1" + times("}}", n));
+    check("{n} named", times("Foo {{ q: ", n) + "1" + times(" }}", n));
+    check("{n} in turn", times("[{{q: Foo {{ q: ", n) + "1" + times("}}}}]", n));
+    s = Shape.parse(times("Group {{ n: 3, items: [", n) + "Leaf {{ n: 4 }}" + times("]}}", n));
+    assert(s is Group && len(s#errors) == 0, "{n} variants: {spots(s#errors)}");
+  }
+  println("read past at any depth");
+}
