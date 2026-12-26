@@ -1,0 +1,256 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3053, `@FR-H-Drop` / `@FR-C-Det` — a `par` loop's result is released at the end of its own
+// round, as the local `r = worker(x)` at the head of an ordinary loop's body is.  Its hook did not
+// run at all.  A row that is moved (into a container, into another local, to the caller) takes its
+// release with it, and one the body gives another value releases what it displaces.  The rows no
+// round reached, for the loop was left early, are released where the loop ends, in their order.
+//
+// Axes it MOVES: the result's type (record, a record holding one, struct enum, vector, nullable),
+// what the body does with the row (reads it, nothing at all, moves it on every or on one path,
+// binds it, captures it, gives it another value, grows it), the way out of the loop (its last row,
+// `continue`, `break`, `return`, `?? return`, a break of the loop around it), and nesting.
+//
+// Reads (`R…`) and releases (`<id>`) are traced in the order they happen; every expected trace is
+// worked out by hand.  What a worker does is not traced: the workers run in no fixed order.
+//
+// Cross-backend; `main` runs every cell so the leak gate reads the file.
+//
+// @catches: LOFT_NO_PAR_ROW_HOOK — the switch runs no hook for a row of a `par` loop.
+// @falsified-at: 54be50fcee — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 2 -> 0
+//   CHANNEL: the assertions on each trace; on the control's native backend a refusal
+//            (an `OpDatabase` its C writer does not carry).
+//   WITNESS: under `--tests` the control fails 7 of 7 tests on native, and with
+//            LOFT_NO_PAR_ROW_HOOK=1 this tree fails 6 of 7 on either backend: the releases
+//            are missing from the trace.  The seventh is the row given another value.
+//   HOLDS: the leak gate is clean on both trees, for the queue frees every store.
+
+fn trace_path() -> text { return "loft_par_row_release_trace.tmp"; }
+
+fn note(s: text) {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  if cur != "" { cur += ","; }
+  cur += s;
+  bytes: vector<u8> = [];
+  for c in cur { bytes += [c as u8 ?? 0]; }
+  if !write_bytes(trace_path(), bytes) { println("trace write failed"); }
+}
+
+fn drain() -> text {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  empty: vector<u8> = [];
+  if !write_bytes(trace_path(), empty) { println("trace clear failed"); }
+  return cur;
+}
+
+fn check(got: text, want: text) { assert(got == want, "got {got}, want {want}"); }
+
+struct H3053 { id: integer, t: text }
+operator drop(self: H3053) { note("{self.id}"); }
+struct W3053 { h: H3053, k: integer }
+enum N3053 { A3053 { h: H3053 }, B3053 { n: integer } }
+
+fn mk3053(n: integer) -> H3053 { H3053 { id: n, t: "t{n}" } }
+fn mw3053(n: integer) -> W3053 { W3053 { h: mk3053(n), k: n * 5 } }
+fn me3053(n: integer) -> N3053 { if n == 2 { B3053 { n: 7 } } else { A3053 { h: mk3053(n) } } }
+fn mv3053(n: integer) -> vector<H3053> { [mk3053(n), mk3053(n + 10)] }
+fn mq3053(n: integer) -> H3053? { if n == 2 { null } else { mk3053(n) } }
+
+fn read3053() { for x in [1, 2, 3] par(r = mk3053(x), 2) { note("R{r.id}{r.t}"); } note("out"); }
+fn empty3053() { for x in [1, 2, 3] par(r = mk3053(x), 2) { } note("out"); }
+fn unread3053() { for x in [1, 2] par(r = mk3053(x), 2) { note("X{x}"); } note("out"); }
+fn holder3053() { for x in [1, 2] par(r = mw3053(x), 2) { note("R{r.h.id}{r.k}"); } note("out"); }
+fn enum3053() {
+  for x in [1, 2, 3] par(r = me3053(x), 2) { match r { A3053 { h } => note("A{h.id}"), B3053 { n } => note("B{n}") }; }
+  note("out");
+}
+fn vector3053() { for x in [1, 2] par(r = mv3053(x), 2) { note("R{len(r)}{r[1]!.id}"); } note("out"); }
+fn null3053() { for x in [1, 2, 3] par(r = mq3053(x), 2) { note(if r == null { "null" } else { "R{r!.id}" }); } note("out"); }
+
+fn continue3053() { for x in [1, 2, 3] par(r = mk3053(x), 2) { if x == 2 { continue; } note("R{r.id}"); } note("out"); }
+fn break3053() { for x in [1, 2, 3, 4] par(r = mk3053(x), 2) { note("R{r.id}"); if x == 2 { break; } } note("out"); }
+fn return3053() -> integer { for x in [1, 2, 3] par(r = mk3053(x), 2) { if x == 2 { return r.id * 5; } } 0 }
+fn or_return3053() -> integer { for x in [1, 2, 3] par(r = mq3053(x), 2) { h = r ?? return 9; note("H{h.id}"); } 0 }
+fn outer_break3053() {
+  for o in [1, 2] {
+    z = mk3053(50 + o);
+    for x in [1, 2, 3] par(r = mk3053(x), 2) { note("R{r.id}{z.id}"); if x == 1 { o#break; } }
+    note("never");
+  }
+  note("out");
+}
+
+fn moved3053() {
+  k: vector<H3053> = [];
+  for x in [1, 2, 3] par(r = mk3053(x), 2) { k += [r]; }
+  note("K{len(k)}{k[2]!.t}");
+}
+fn moved_once3053() {
+  k: vector<H3053> = [];
+  for x in [1, 2, 3] par(r = mk3053(x), 2) { if x == 2 { k += [r]; } note("K{len(k)}"); }
+  note("out");
+}
+fn elements3053() {
+  k: vector<H3053> = [];
+  for x in [1, 2, 3] par(r = mv3053(x), 2) { if x == 2 { k += r; } note("K{len(k)}"); }
+  note("out");
+}
+fn whole3053() {
+  k: vector<vector<H3053>> = [];
+  for x in [1, 2, 3] par(r = mv3053(x), 2) { if x != 2 { k += [r]; } note("K{len(k)}"); }
+  note("out");
+}
+fn field3053() {
+  k: vector<W3053> = [];
+  for x in [1, 2, 3] par(r = mk3053(x), 2) { w = W3053 { h: r, k: x }; if x == 2 { k += [w]; } note("K{len(k)}"); }
+  note("out");
+}
+fn bound3053() {
+  h = mk3053(9);
+  for x in [1, 2, 3] par(r = mk3053(x), 2) { if x == 2 { h = r; } note("H{h.id}"); }
+  note("out");
+}
+fn handed3053() -> H3053 { for x in [1, 2, 3] par(r = mk3053(x), 2) { if x == 2 { return r; } } mk3053(0) }
+fn handed_vector3053() -> vector<H3053> { for x in [1, 2, 3] par(r = mv3053(x), 2) { if x == 2 { return r; } } [] }
+fn captured3053() {
+  for x in [1, 2] par(r = mk3053(x), 2) { f = fn() -> integer { r.id * 2 }; note("C{f()}"); }
+  note("out");
+}
+
+fn again3053() { for x in [1, 2, 3] par(r = mk3053(x), 2) { if x == 2 { r = mk3053(8); } note("R{r.id}"); } note("out"); }
+fn again_vector3053() {
+  for x in [1, 2, 3] par(r = mv3053(x), 2) { if x == 2 { r = [mk3053(40)]; } note("R{len(r)}"); }
+  note("out");
+}
+fn again_enum3053() {
+  for x in [1, 2, 3] par(r = me3053(x), 2) {
+    if x == 3 { r = B3053 { n: 5 }; }
+    match r { A3053 { h } => note("A{h.id}"), B3053 { n } => note("B{n}") };
+  }
+  note("out");
+}
+fn again_null3053() {
+  for x in [1, 2, 3] par(r = mq3053(x), 2) { if x != 1 { r = mk3053(x + 7); } note("R{r?.id ?? 0}"); }
+  note("out");
+}
+fn grown3053() {
+  for x in [1, 2] par(r = mv3053(x), 2) { r += [mk3053(x + 30)]; note("R{len(r)}{r[2]!.id}"); }
+  note("out");
+}
+fn grown_moved3053() {
+  k: vector<vector<H3053>> = [];
+  for x in [1, 2] par(r = mv3053(x), 2) { r += [mk3053(x + 30)]; k += [r]; }
+  note("K{len(k)}{len(k[1]!)}");
+}
+
+fn nested3053() {
+  for x in [1, 2] par(r = mk3053(x), 2) {
+    for y in [5, 6, 7] par(q = mk3053(y), 2) { note("Q{q.id}{r.id}"); if y == 6 { break; } }
+  }
+  note("out");
+}
+fn nested_return3053() -> integer {
+  for x in [1, 2] par(r = mk3053(x), 2) {
+    for y in [5, 6, 7] par(q = mk3053(y), 2) { note("Q{q.id}{r.id}"); if y == 6 { return 4; } }
+  }
+  0
+}
+
+#test
+fn test_a_row_ends_with_its_round() {
+  read3053();
+  check(drain(), "R1t1,1,R2t2,2,R3t3,3,out");
+  empty3053();
+  check(drain(), "1,2,3,out");
+  unread3053();
+  check(drain(), "X1,1,X2,2,out");
+}
+#test
+fn test_each_type_that_holds_one() {
+  holder3053();
+  check(drain(), "R15,1,R210,2,out");
+  enum3053();
+  check(drain(), "A1,1,B7,A3,3,out");
+  vector3053();
+  check(drain(), "R211,1,11,R212,2,12,out");
+  null3053();
+  check(drain(), "R1,1,null,R3,3,out");
+}
+#test
+fn test_the_ways_out() {
+  continue3053();
+  check(drain(), "R1,1,2,R3,3,out");
+  break3053();
+  check(drain(), "R1,1,R2,2,3,4,out");
+  n = return3053();
+  check("{n} {drain()}", "10 1,2,3");
+  m = or_return3053();
+  check("{m} {drain()}", "9 H1,1,3");
+  outer_break3053();
+  check(drain(), "R151,1,2,3,51,out");
+}
+#test
+fn test_a_moved_row_is_released_by_its_new_owner() {
+  moved3053();
+  check(drain(), "K3t3,1,2,3");
+  moved_once3053();
+  check(drain(), "K0,1,K1,K1,3,out,2");
+  elements3053();
+  check(drain(), "K0,1,11,K2,K2,3,13,out,2,12");
+  whole3053();
+  check(drain(), "K1,K1,2,12,K2,out,1,11,3,13");
+  field3053();
+  check(drain(), "K0,1,K1,K1,3,out,2");
+}
+#test
+fn test_a_bound_a_handed_out_and_a_captured_row() {
+  bound3053();
+  check(drain(), "H9,1,9,H2,H2,3,out,2");
+  h = handed3053();
+  note("G{h.id}{h.t}");
+  check(drain(), "1,3,G2t2");
+  v = handed_vector3053();
+  note("G{len(v)}{v[1]!.id}");
+  check(drain(), "1,11,3,13,G212");
+  captured3053();
+  check(drain(), "C2,1,C4,2,out");
+}
+#test
+fn test_a_row_given_another_value() {
+  _ = drain();
+  again3053();
+  check(drain(), "R1,1,2,R8,8,R3,3,out");
+  again_vector3053();
+  check(drain(), "R2,1,11,2,12,R1,40,R2,3,13,out");
+  again_enum3053();
+  check(drain(), "A1,1,B7,3,B5,out");
+  again_null3053();
+  check(drain(), "R1,1,R9,9,3,R10,10,out");
+  grown3053();
+  check(drain(), "R331,1,11,31,R332,2,12,32,out");
+  grown_moved3053();
+  check(drain(), "K23,1,11,31,2,12,32");
+}
+#test
+fn test_a_par_loop_in_another() {
+  nested3053();
+  check(drain(), "Q51,5,Q61,6,7,1,Q52,5,Q62,6,7,2,out");
+  n = nested_return3053();
+  check("{n} {drain()}", "4 Q51,5,Q61,6,7,1,2");
+}
+
+fn main() {
+  _ = drain();
+  test_a_row_ends_with_its_round();
+  test_each_type_that_holds_one();
+  test_the_ways_out();
+  test_a_moved_row_is_released_by_its_new_owner();
+  test_a_bound_a_handed_out_and_a_captured_row();
+  _ = drain();
+  test_a_row_given_another_value();
+  test_a_par_loop_in_another();
+  _d = delete(trace_path());
+}
