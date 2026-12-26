@@ -1,0 +1,91 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-L-CapOwn` — a captured store is released once, whatever the function that builds the
+// closure is called.  A lambda's closure record is named after its function, and the record two
+// closures share in one fn field has a name of its own: in a function called `u`, or one whose
+// name starts with `u_`, a lambda's own record was taken for the shared one, so the closure and
+// the frame both released what it captured.
+//
+// Values by hand: the closure writes 90 into the local's own copy, and the source keeps its 1;
+// for `u_field(1)` 1 + 3 = 4, for `u_field(4)` 7 * 3 = 21.
+//
+// Axes this file MOVES:  the function's name (`u`, `u_…`, one that only starts with the letter,
+//                        a plain one), a rebind that always runs against one in a branch, a
+//                        closure of its own against two in one fn field.
+// Axes it HOLDS FIXED:   the captured value is a record.
+//
+// @falsified-at: b37561e8f0 — interpret and native stop with "a store was freed twice" -> clean
+//   CHANNEL: the double free of the captured record in `test_a_function_called_u`; where a
+//     branch rebinds it, `test_a_name_that_starts_so`, one `Mid` not freed.
+//   ARMED: LOFT_REFREE_FAILS=1 and LOFT_LEAK_CHECK=1 (set by the suite runner).
+//   HOLDS: `under` and `plain`, and the two closures of `u_field`, are clean on the control.
+
+struct Leaf { n: integer }
+struct Mid { f: Leaf }
+struct Two { a: Mid, b: Mid }
+struct Held { f: fn(integer) -> integer }
+
+fn two() -> Two { Two { a: Mid { f: Leaf { n: 1 } }, b: Mid { f: Leaf { n: 2 } } } }
+
+fn u(x: Two) -> text {
+  k = two().b;
+  first = k.f.n;
+  k = two().a;
+  g = fn() { k.f.n = 90; };
+  g();
+  "{first} {k.f.n} {x.a.f.n}"
+}
+fn u_(x: Two, second: boolean) -> text {
+  k = two().b;
+  if second { k = two().a; }
+  g = fn() { k.f.n = 90; };
+  g();
+  "{k.f.n} {x.a.f.n}"
+}
+fn under(x: Two, second: boolean) -> text {
+  k = two().b;
+  if second { k = two().a; }
+  g = fn() { k.f.n = 90; };
+  g();
+  "{k.f.n} {x.a.f.n}"
+}
+fn plain(x: Two, second: boolean) -> text {
+  k = two().b;
+  if second { k = two().a; }
+  g = fn() { k.f.n = 90; };
+  g();
+  "{k.f.n} {x.a.f.n}"
+}
+fn u_field(k: integer) -> integer {
+  v = Leaf { n: k };
+  w = Leaf { n: 7 };
+  h = Held { f: fn(i: integer) -> integer { v.n + i } };
+  if k > 2 { h.f = fn(i: integer) -> integer { w.n * i }; }
+  h.f(3)
+}
+
+#test
+fn test_a_function_called_u() {
+  x = two();
+  r = u(x);
+  assert(r == "2 90 1", "u: {r}");
+}
+#test
+fn test_a_name_that_starts_so() {
+  x = two();
+  r = "{u_(x, false)} {u_(x, true)}";
+  assert(r == "90 1 90 1", "u_: {r}");
+}
+#test
+fn test_the_holds() {
+  x = two();
+  r = "{under(x, true)} {plain(x, true)} {u_field(1)} {u_field(4)}";
+  assert(r == "90 1 90 1 4 21", "holds: {r}");
+}
+
+fn main() {
+  test_a_function_called_u();
+  test_a_name_that_starts_so();
+  test_the_holds();
+}

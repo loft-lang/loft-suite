@@ -1,0 +1,104 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A CAPTURED LOCAL BOUND AGAIN FROM A WHOLE LOCAL IS A COPY (`@FR-B-Copy`, loft#3010).  `c = e`, with
+// `e` the element of a loop, gives `c` a value of its own, also where `c` was bound before and a
+// closure captures it: a write through `c` leaves the vector as it was, and the closure releases
+// its own value.
+// Axes it MOVES: what a closure does with `c` (stays, is returned from inside the loop, is returned
+// behind it); how often `c` is bound; whether it can be null; a write through `c`; a plain local as
+// the source.
+// Values by hand: the elements are 1, 2 and 3.
+//
+// @catches: LOFT_NO_CAPTURED_LOCAL_COPY
+// @falsified-at: f5688e67f3 — interpret exit 1 -> 0, native exit 1 -> 0, native leaked kt=102 Rec×1, kt=113 __closure_last_0×1 -> clean
+// CHANNEL: the answers, a store freed twice (a run-time error) and the leak check, both backends.
+// ARMED: the leak check (`LOFT_LEAK_CHECK=1`, `LOFT_NATIVE_LEAK_CHECK=1`) every suite run sets.
+// HOLDS: every assertion passes on both backends, nothing leaks, nothing is freed twice.
+
+struct Rec { n: integer }
+
+fn three() -> vector<Rec> { [Rec { n: 1 }, Rec { n: 2 }, Rec { n: 3 }] }
+
+fn test_a_write_through_the_copy_leaves_the_vector() {
+  v = three();
+  c = Rec { n: 0 };
+  for e in v { c = e; c.n += 10; }
+  f = fn() -> integer { c.n };
+  assert(f() == 13, "the last element, plus ten: {f()}");
+  assert(v[0].n == 1 && v[1].n == 2 && v[2].n == 3, "the vector: {v}");
+}
+
+fn test_a_closure_of_every_pass() {
+  v = three();
+  t = 0;
+  for e in v { c = Rec { n: 7 }; t += c.n; c = e; f = fn() -> integer { c.n }; t += f(); }
+  assert(t == 27, "three sevens and the elements: {t}");
+  assert(len(v) == 3, "the vector: {len(v)}");
+}
+
+fn found(k: integer) -> fn() -> integer {
+  c = Rec { n: 0 };
+  for e in three() { if e.n == k { c = e; return fn() -> integer { c.n }; } }
+  fn() -> integer { c.n - 1 }
+}
+
+fn test_returned_from_inside_the_loop() {
+  assert(found(2)() == 2, "found: {found(2)()}");
+  assert(found(9)() == -1, "not found: {found(9)()}");
+}
+
+// The vector is the frame's, and is released with the closure's own value still in use.
+fn of_a_named_vector(k: integer) -> fn() -> integer {
+  v = three();
+  for e in v { if e.n == k { c = e; return fn() -> integer { c.n * 10 }; } }
+  fn() -> integer { 0 }
+}
+
+fn over_the_vector_too(k: integer) -> fn() -> integer {
+  v = three();
+  for e in v { if e.n == k { c = e; return fn() -> integer { c.n * 10 + len(v) }; } }
+  fn() -> integer { 0 }
+}
+
+fn test_returned_from_inside_a_loop_over_a_named_vector() {
+  first = of_a_named_vector(1);
+  both = over_the_vector_too(2);
+  assert(first() == 10, "the element: {first()}");
+  assert(both() == 23, "the element and the vector: {both()}");
+  assert(of_a_named_vector(9)() == 0, "none: {of_a_named_vector(9)()}");
+}
+
+fn last() -> fn() -> integer {
+  v = three();
+  c = Rec { n: 0 };
+  for e in v { c = e; }
+  fn() -> integer { c.n }
+}
+
+fn test_returned_behind_the_loop() {
+  assert(last()() == 3, "the last element: {last()()}");
+}
+
+fn maybe(k: integer) -> integer {
+  v = three();
+  c: Rec? = null;
+  for e in v { if e.n == k { c = e; } }
+  f = fn() -> integer { if c == null { -1 } else { c?.n ?? 0 } };
+  f() * 10 + len(v)
+}
+
+fn test_a_local_that_can_be_null() {
+  assert(maybe(2) == 23, "found: {maybe(2)}");
+  assert(maybe(9) == -7, "not found: {maybe(9)}");
+}
+
+fn test_bound_again_from_a_plain_local() {
+  a = Rec { n: 4 };
+  c = Rec { n: 1 };
+  f = fn() -> integer { c.n };
+  c = a;
+  a.n = 9;
+  assert(c.n == 4, "the copy: {c.n}");
+  assert(f() == 1, "the closure keeps what it was made with (@FR-L-CapRebind): {f()}");
+}

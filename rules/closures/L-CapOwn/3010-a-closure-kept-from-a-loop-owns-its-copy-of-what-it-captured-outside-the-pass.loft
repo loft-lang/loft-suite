@@ -1,0 +1,179 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A CLOSURE KEPT FROM A LOOP OWNS ITS COPY OF A VALUE FROM OUTSIDE THE PASS (`@FR-L-CapOwn`,
+// loft#3010).  `c` is made in the pass and `v` before the loop; the closure over both outlives the
+// pass that made it.  Each pass gives its closure a copy of `v`, so the closure releases what it
+// captured, the frame releases `v`, and neither releases the other's.
+// Axes it MOVES: how the closure leaves (a local called behind the loop, returned behind it, returned
+// from inside it, a struct's field, two names); how often it is made (never, once, every pass); what is
+// captured outside (a vector, a struct, an enum with fields, none); what comes behind the build (a
+// `break`, a write in the other arm, nothing); a nested loop; a closure that captures the kept one.
+// Values by hand: `c.n * 10 + len(v)`, with `v` of three elements.
+//
+// @catches: LOFT_NO_LOOP_CAPTURE_COPY
+// @falsified-at: f5688e67f3 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 2 assertion failures -> 0
+// CHANNEL: the answers, a store freed twice (a run-time error) and the leak check, both backends.
+// ARMED: the leak check (`LOFT_LEAK_CHECK=1`, `LOFT_NATIVE_LEAK_CHECK=1`) every suite run sets.
+// HOLDS: every assertion passes on both backends, nothing leaks, nothing is freed twice.
+
+struct Rec { n: integer }
+
+struct Host { f: fn() -> integer }
+
+enum Shape { Dot, Box { side: integer } }
+
+fn three() -> vector<Rec> { [Rec { n: 1 }, Rec { n: 2 }, Rec { n: 3 }] }
+
+fn called_behind(k: integer) -> integer {
+  v = three();
+  f = fn() -> integer { 0 };
+  for e in three() { if e.n == k { c = e; f = fn() -> integer { c.n * 10 + len(v) }; } }
+  f() + len(v)
+}
+
+fn test_called_behind_the_loop() {
+  assert(called_behind(2) == 26, "one pass made it: {called_behind(2)}");
+  assert(called_behind(9) == 3, "no pass made it: {called_behind(9)}");
+}
+
+fn returned_behind(k: integer) -> fn() -> integer {
+  v = three();
+  f = fn() -> integer { 0 };
+  for i in 1..4 { if i >= k { c = Rec { n: i }; f = fn() -> integer { c.n * 10 + len(v) }; } }
+  f
+}
+
+fn test_returned_behind_the_loop() {
+  assert(returned_behind(1)() == 33, "every pass made one: {returned_behind(1)()}");
+  assert(returned_behind(3)() == 33, "the last pass made it: {returned_behind(3)()}");
+  assert(returned_behind(9)() == 0, "none: {returned_behind(9)()}");
+}
+
+fn returned_inside(k: integer) -> fn() -> integer {
+  v = three();
+  for e in three() { if e.n == k { c = e; return fn() -> integer { c.n * 10 + len(v) }; } }
+  fn() -> integer { len(v) }
+}
+
+fn test_returned_from_inside_the_loop() {
+  assert(returned_inside(2)() == 23, "inside: {returned_inside(2)()}");
+  assert(returned_inside(9)() == 3, "behind: {returned_inside(9)()}");
+}
+
+fn in_a_field(k: integer) -> Host {
+  v = three();
+  h = Host { f: fn() -> integer { 0 } };
+  for i in 1..4 { if i >= k { c = Rec { n: i }; h.f = fn() -> integer { c.n * 10 + len(v) }; } }
+  h
+}
+
+fn test_in_a_field_of_a_struct() {
+  a = in_a_field(2);
+  b = in_a_field(9);
+  assert(a.f() == 33 && b.f() == 0, "fields: {a.f()} {b.f()}");
+}
+
+fn over_a_struct(k: integer) -> integer {
+  s = Rec { n: 5 };
+  f = fn() -> integer { 0 };
+  for e in three() { if e.n >= k { c = e; f = fn() -> integer { c.n * 10 + s.n }; } }
+  f() + s.n
+}
+
+fn test_over_a_struct() {
+  assert(over_a_struct(2) == 40, "a struct: {over_a_struct(2)}");
+}
+
+fn over_an_enum(k: integer) -> integer {
+  s: Shape = Box { side: 6 };
+  f = fn() -> integer { 0 };
+  for e in three() { if e.n >= k { c = e; f = fn() -> integer { (match s { Box { side } => side + c.n, _ => 0 }) }; } }
+  f()
+}
+
+fn test_over_an_enum_with_fields() {
+  assert(over_an_enum(2) == 9, "an enum: {over_an_enum(2)}");
+}
+
+fn two_names(k: integer) -> integer {
+  v = three();
+  f = fn() -> integer { 0 };
+  g = f;
+  for i in 1..4 { f = fn() -> integer { i * 10 + len(v) }; if i == k { g = f; } }
+  g() * 100 + f()
+}
+
+fn test_two_names_keep_closures_of_different_passes() {
+  assert(two_names(2) == 2333, "two names: {two_names(2)}");
+  assert(two_names(3) == 3333, "one closure, two names: {two_names(3)}");
+}
+
+fn nested() -> integer {
+  v = three();
+  f = fn() -> integer { 0 };
+  for i in 0..2 { for e in three() { if e.n == i + 1 { c = e; f = fn() -> integer { c.n * 10 + len(v) }; } } }
+  f()
+}
+
+fn test_a_nested_loop() {
+  assert(nested() == 23, "nested: {nested()}");
+}
+
+// The write is in the program behind the build, and never runs behind it.
+fn a_break_ends_the_loop(k: integer) -> integer {
+  v = three();
+  f = fn() -> integer { 0 };
+  for e in three() {
+    if e.n == k { c = e; f = fn() -> integer { c.n * 10 + len(v) }; break; }
+    v += [Rec { n: 9 }];
+  }
+  f()
+}
+
+fn the_other_arm_writes(k: integer) -> integer {
+  v = three();
+  f = fn() -> integer { 0 };
+  for e in three() {
+    if e.n == k { c = e; f = fn() -> integer { c.n * 10 + len(v) }; break; } else { v += [Rec { n: 9 }]; }
+  }
+  f()
+}
+
+fn written_ahead(k: integer) -> integer {
+  v = three();
+  v += [Rec { n: 9 }];
+  sum = 0;
+  f = fn() -> integer { 0 };
+  for e in three() { sum += e.n; if e.n == k { c = e; f = fn() -> integer { c.n * 10 + len(v) }; } }
+  f() + sum
+}
+
+fn test_a_write_that_does_not_come_behind_the_closure() {
+  assert(a_break_ends_the_loop(2) == 24, "a break: {a_break_ends_the_loop(2)}");
+  assert(the_other_arm_writes(2) == 24, "the other arm: {the_other_arm_writes(2)}");
+  assert(written_ahead(2) == 30, "ahead of the loop: {written_ahead(2)}");
+}
+
+// The two ways to write what the compiler refuses (`3010b`).
+fn a_copy_of_the_pass(k: integer) -> integer {
+  v = three();
+  f = fn() -> integer { 0 };
+  for e in three() { if e.n == k { c = e; own = v; f = fn() -> integer { c.n * 10 + len(own) }; } }
+  v += [Rec { n: 9 }];
+  f() + len(v)
+}
+
+fn made_behind_the_loop(k: integer) -> integer {
+  v = three();
+  c = Rec { n: 0 };
+  for e in three() { if e.n == k { c = e; } }
+  f = fn() -> integer { c.n * 10 + len(v) };
+  v += [Rec { n: 9 }];
+  f() + len(v)
+}
+
+fn test_a_value_written_later() {
+  assert(a_copy_of_the_pass(2) == 27, "a copy of the pass: {a_copy_of_the_pass(2)}");
+  assert(made_behind_the_loop(2) == 28, "made behind the loop: {made_behind_the_loop(2)}");
+}

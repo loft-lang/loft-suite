@@ -1,0 +1,152 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3056, `@FR-I-Position`, `@FR-I-Item`, `@FR-L-CapHeap` — A WALK THROUGH A LAMBDA'S CAPTURE
+// FOLLOWS ITS ELEMENT WHEN ANOTHER NAME MOVES IT.
+//
+// A captured record is the caller's, as an argument is, so a lambda may hold one record under two
+// names: a capture and its argument, or two captures.  Which names may be one record was asked by
+// parameter number, and captures sit in a closure parameter with another number, so a move
+// under the second name was not seen: the walk skipped every other element.
+//
+// Axes: which name is walked (the capture, the argument, one of two captures), what moves (a
+// removal, an insert, a removal in a callee), the collection (vector of records, of numbers, inside
+// a captured holder; sorted, hash), and, for a reorder, whether the two names are one vector.
+//
+// Expected, hand-computed: the walk gives 1 2 3 4 whatever is removed at its place, since each
+// element was ahead when its predecessor was given; the caller's list is empty after four removals.
+// Different lists reorder freely; the walked one halts, as the compiler cannot tell which it is.
+//
+// @falsified-at: b37561e8f0 — the walks answered `1 3 ` for `1 2 3 4 `, the insert gave the new
+//   element again and again, the keyed walk read null, and the shared reorder did not halt.
+// CHANNEL: the asserts and the `@EXPECT_FAIL` expectation, on `--interpret` and `--native`.
+// ARMED: no instrument.
+// WITNESS: each message prints the walk.
+// HOLDS: every function on both backends.
+
+struct R { n: integer }
+struct O { items: vector<R> }
+struct H { o: O }
+struct K { n: integer }
+struct S { items: sorted<K[n]> }
+struct T { h: hash<K[n]> }
+
+fn four() -> O { O { items: [R { n: 1 }, R { n: 2 }, R { n: 3 }, R { n: 4 }] } }
+fn drop_first(o: O) { o.items.remove(0); }
+
+#test
+fn test_the_capture_is_walked_and_the_argument_removes() {
+  o = four();
+  f = fn(q: O) -> text { s = ""; for x in o.items { s += "{x.n} "; q.items.remove(0); } s };
+  got = f(o);
+  assert(got == "1 2 3 4 " && len(o.items) == 0, "capture walked: got {got}, {len(o.items)} left");
+}
+
+#test
+fn test_the_item_is_kept_after_its_removal() {
+  o = four();
+  f = fn(q: O) -> text { s = ""; for x in o.items { q.items.remove(0); s += "{x.n} "; } s };
+  got = f(o);
+  assert(got == "1 2 3 4 ", "item after its removal: got {got}");
+}
+
+#test
+fn test_the_argument_is_walked_and_the_capture_removes() {
+  o = four();
+  f = fn(q: O) -> text { s = ""; for x in q.items { s += "{x.n} "; o.items.remove(0); } s };
+  got = f(o);
+  assert(got == "1 2 3 4 " && len(o.items) == 0, "argument walked: got {got}");
+}
+
+#test
+fn test_a_callee_removes() {
+  o = four();
+  f = fn(q: O) -> text { s = ""; for x in o.items { s += "{x.n} "; drop_first(q); } s };
+  got = f(o);
+  assert(got == "1 2 3 4 ", "removed in a callee: got {got}");
+}
+
+#test
+fn test_an_insert_before_the_place() {
+  o = four();
+  f = fn(q: O) -> text {
+    s = "";
+    for x in o.items { s += "{x.n} "; if len(q.items) < 8 { q.items.insert(0, R { n: 9 }); } }
+    s
+  };
+  got = f(o);
+  assert(got == "1 2 3 4 " && len(o.items) == 8, "insert: got {got}, {len(o.items)} held");
+}
+
+#test
+fn test_a_captured_holder_of_the_argument() {
+  h = H { o: four() };
+  f = fn(q: O) -> text { s = ""; for x in h.o.items { s += "{x.n} "; q.items.remove(0); } s };
+  got = f(h.o);
+  assert(got == "1 2 3 4 ", "captured holder: got {got}");
+}
+
+#test
+fn test_a_list_of_numbers() {
+  v = [1, 2, 3, 4];
+  f = fn(q: vector<integer>) -> text { s = ""; for x in v { s += "{x} "; q.remove(0); } s };
+  got = f(v);
+  assert(got == "1 2 3 4 " && len(v) == 0, "numbers: got {got}");
+}
+
+fn both(a: O, b: O) -> text {
+  g = fn() -> text { s = ""; for x in a.items { b.items.remove(0); s += "{x.n} "; } s };
+  g()
+}
+
+#test
+fn test_two_captures_of_one_record() {
+  o = four();
+  got = both(o, o);
+  assert(got == "1 2 3 4 ", "two captures: got {got}");
+}
+
+fn sorted_walk(a: S, b: S) -> text {
+  g = fn() -> text { s = ""; for x in a.items { b.items[x.n] = null; s += "{x.n} "; } s };
+  g()
+}
+
+fn hash_walk(a: T, b: T) -> text {
+  g = fn() -> text { s = ""; for x in a.h { b.h[x.n] = null; s += "{x.n} "; } s };
+  g()
+}
+
+#test
+fn test_two_captures_of_one_keyed_holder() {
+  o = S { items: [K { n: 1 }, K { n: 2 }, K { n: 3 }] };
+  got = sorted_walk(o, o);
+  assert(got == "1 2 3 " && len(o.items) == 0, "sorted: got {got}, {len(o.items)} left");
+  t = T { h: [K { n: 7 }, K { n: 8 }] };
+  got = hash_walk(t, t);
+  assert(got == "7 8 " && len(t.h) == 0, "hash: got {got}, {len(t.h)} left");
+}
+
+#test
+fn test_different_lists_reorder_freely() {
+  a = [3, 1, 2]; b = [6, 5];
+  f = fn(q: vector<integer>) -> text { s = ""; for x in a { q.sort(); s += "{x} "; } s };
+  g = fn() -> text { s = ""; for x in a { b.reverse(); s += "{x} "; } s };
+  got = f(b) + g();
+  assert(got == "3 1 2 3 1 2 " && "{b}" == "[6,5]", "different lists: got {got}, {b}");
+}
+
+#test
+fn test_a_reorder_the_walk_never_steps_over() {
+  o = [3, 1, 2];
+  f = fn(q: vector<integer>) -> integer { for x in o { if x == 1 { q.sort(); return x; } } 0 };
+  got = f(o);
+  assert(got == 1 && "{o}" == "[1,2,3]", "reorder, then return: got {got}, {o}");
+}
+
+// @EXPECT_FAIL: while a walk over it was running
+#test
+fn test_a_reorder_of_the_walked_list_halts() {
+  o = [3, 1, 2];
+  f = fn(q: vector<integer>) -> integer { t = 0; for x in o { q.sort(); t += x; } t };
+  println("{f(o)}");
+}

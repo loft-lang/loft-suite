@@ -1,0 +1,146 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-F-Ret` — A RECORD AT THE TAIL IS ANSWERED IN THE CALLER'S BUFFER.
+//
+// An early `return` of another call's record answers through the buffer the caller handed in, so
+// every exit does.  A record local named at the tail, with texts added to two of its vectors, was
+// answered in a store of its own: the values were right, and one store was lost per call.  Here
+// with the early exit before and after the local, two early exits, an exit that answers a local
+// or a field, a loop, a method, a nullable result, a local that is bound again, and a record with
+// an `operator drop`, whose hook did not run.
+//
+// @catches: LOFT_NO_RECORD_TAIL_DELIVERY — the switch answers the tail local's own store, which the caller never frees: the leak this program checks.
+// @falsified-at: 612852e331 — all 4 tests fail there, on the interpreter and on native
+// CHANNEL: the leak check after each test; the assertion on the hooks run.
+// WITNESS: one `R` left per call that reaches the tail.
+// ARMED: LOFT_LEAK_CHECK=1 (LOFT_NATIVE_LEAK_CHECK=1 on native).
+// HOLDS: `returned`, whose last line is `return out;`, leaves nothing on either build.
+
+struct R { a: vector<text>, b: vector<text>, n: integer }
+struct H { r: R }
+struct Log { t: text }
+struct D { a: vector<text>, b: vector<text>, n: integer, log: reference<Log> }
+operator drop(self: D) { self.log.t += " {self.n}"; }
+
+fn failed() -> R { R { a: ["f"], b: [], n: 9 } }
+fn made(k: integer) -> R { R { a: ["m"], b: [], n: k } }
+fn seen(r: R) -> text { "{len(r.a)}{len(r.b)}{r.n}" }
+
+fn tail(bad: boolean) -> R {
+  out = R { a: [], b: [], n: 1 };
+  out.a += ["a"];
+  out.b += ["b", "c"];
+  if bad { return failed(); }
+  out
+}
+fn returned(bad: boolean) -> R {
+  out = R { a: [], b: [], n: 1 };
+  out.a += ["a"];
+  out.b += ["b", "c"];
+  if bad { return failed(); }
+  return out;
+}
+fn early_first(bad: boolean) -> R {
+  if bad { return failed(); }
+  out = R { a: [], b: [], n: 1 };
+  out.a += ["a"];
+  out.b += ["b", "c"];
+  out
+}
+fn two_exits(k: integer) -> R {
+  out = R { a: [], b: [], n: 1 };
+  out.a += ["a"];
+  out.b += ["b", "c"];
+  if k == 1 { return failed(); }
+  if k == 2 { return made(4); }
+  out
+}
+fn a_local(bad: boolean) -> R {
+  out = R { a: [], b: [], n: 1 };
+  out.a += ["a"];
+  out.b += ["b", "c"];
+  q = failed();
+  if bad { return q; }
+  out
+}
+fn a_field(bad: boolean) -> R {
+  out = R { a: [], b: [], n: 1 };
+  out.a += ["a"];
+  out.b += ["b", "c"];
+  if bad { h = H { r: failed() }; return h.r; }
+  out
+}
+fn in_a_loop(bad: boolean) -> R {
+  out = R { a: [], b: [], n: 1 };
+  for i in 0..2 {
+    if bad { return failed(); }
+    if i == 0 { out.a += ["a"]; }
+    out.b += ["b"];
+  }
+  out
+}
+fn method(self: H, bad: boolean) -> R {
+  out = R { a: [], b: [], n: 1 };
+  out.a += ["a"];
+  out.b += ["b", "c"];
+  if bad { return failed(); }
+  out
+}
+fn nullable(k: integer) -> R? {
+  out = R { a: [], b: [], n: 1 };
+  out.a += ["a"];
+  out.b += ["b", "c"];
+  if k == 1 { return failed(); }
+  if k == 2 { return null; }
+  out
+}
+fn bound_again(bad: boolean) -> R {
+  out = R { a: [], b: [], n: 1 };
+  out.a += ["a"];
+  if bad { return failed(); }
+  out = R { a: ["x"], b: ["y", "z"], n: 1 };
+  out
+}
+fn dropped(l: Log, n: integer) -> D { D { a: [], b: [], n: n, log: l } }
+fn hooked(l: Log, bad: boolean) -> D {
+  out = D { a: [], b: [], n: 1, log: l };
+  out.a += ["a"];
+  out.b += ["b"];
+  if bad { return dropped(l, 9); }
+  out
+}
+
+fn test_the_tail() {
+  for _ in 0..3 {
+    assert("{seen(tail(false))} {seen(tail(true))}" == "121 109", "tail");
+    assert("{seen(returned(false))} {seen(returned(true))}" == "121 109", "returned");
+    assert("{seen(early_first(false))} {seen(early_first(true))}" == "121 109", "early first");
+  }
+}
+
+fn test_the_early_exits() {
+  assert("{seen(two_exits(0))} {seen(two_exits(1))} {seen(two_exits(2))}" == "121 109 104", "two exits");
+  assert("{seen(a_local(false))} {seen(a_local(true))}" == "121 109", "a local");
+  assert("{seen(a_field(false))} {seen(a_field(true))}" == "121 109", "a field");
+  assert("{seen(in_a_loop(false))} {seen(in_a_loop(true))}" == "121 109", "in a loop");
+}
+
+fn test_the_function_and_the_local() {
+  h = H { r: made(1) };
+  assert("{seen(h.method(false))} {seen(h.method(true))}" == "121 109", "method");
+  assert("{seen(bound_again(false))} {seen(bound_again(true))}" == "121 109", "bound again");
+  a = nullable(0);
+  b = nullable(1);
+  assert(a != null && len(a!.b) == 2 && b != null && b!.n == 9, "nullable");
+  assert(nullable(2) == null, "null");
+}
+
+fn test_the_hook() {
+  l = Log { t: "" };
+  { r = hooked(l, true); l.t += " {len(r.a)}:"; }
+  assert(l.t == " 1 0: 9", "the early exit: {l.t}");
+  l.t = "";
+  { r = hooked(l, false); l.t += " {len(r.a)}:"; }
+  assert(l.t == " 1: 1", "the tail: {l.t}");
+}
