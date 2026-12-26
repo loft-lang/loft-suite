@@ -1,0 +1,81 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @catches: LOFT_NO_TEMP_MEMBER_HOLD — the switch lets the bound member and the temporary that holds the record each release the store
+//
+// @FR-H-FreeTwice: a member read straight out of a record no variable names (`boxed(2)!.s`)
+// borrows that record, which is released once, by the frame.  The local it is bound to, a
+// result it is answered into and a rebind in a loop all read the member they were given.
+//
+// CHANNEL: the VALUES (hand-computed) and the double-free gate.
+// HOLDS: every cell, on every backend.
+// Axes this file MOVES:  the member (a record, a vector, a struct enum); the record's source (a
+//                        discharged call, a choice of two, a plain call); the bind (once, twice,
+//                        twice on a branch, in a loop); the way out (a local, a tail, a `return`).
+// Axes it HOLDS FIXED:   the record owns nothing that runs a drop hook.
+//
+// @ARMED: LOFT_STRICT_STORES=1 LOFT_REFREE_FAILS=1 LOFT_DOUBLE_FREE=1
+// @falsified-at: 2095699c80 — by hand: interpret and native both fail `test_a_member_is_bound`, "a
+//   store was freed twice".  With the cure both pass, no store left.
+
+struct S { n: integer, t: text }
+enum E { A { a: integer }, Z { z: text } }
+struct B { s: S, v: vector<S>, e: E, w: vector<integer> }
+
+fn boxed(i: integer) -> B? {
+  if i == 9 { null } else { plain(i) }
+}
+fn plain(i: integer) -> B {
+  B { s: S { n: i, t: "s{i}" }, v: [S { n: i, t: "v{i}" }], e: E::A { a: i }, w: [i, i] }
+}
+fn tail_vector(i: integer) -> vector<integer> { boxed(i)!.w }
+fn returned_vector(i: integer) -> vector<integer> { return boxed(i)!.w; }
+fn tail_record(i: integer) -> S { boxed(i)!.s }
+fn early(i: integer) -> S { if i == 1 { return boxed(5)!.s; } boxed(i)!.s }
+fn choice(c: boolean) -> S { (if c { boxed(3)! } else { plain(4) }).s }
+
+// What a store freed too early would be given to.
+fn fill() -> integer { z = S { n: 77, t: "zz" }; y = [70, 71, 72]; z.n + len(y) }
+
+#test
+fn test_a_member_is_bound() {
+  s = boxed(2)!.s;
+  v = boxed(3)!.v;
+  w = boxed(4)!.w;
+  e = boxed(5)!.e;
+  f = fill();
+  a = match e { A { a } => a, Z { z } => len(z) };
+  assert(f == 80 && s.n == 2 && s.t == "s2", "{s}");
+  assert(len(v) == 1 && v[0]!.t == "v3" && w == [4, 4] && a == 5, "{v} {w} {a}");
+}
+
+#test
+fn test_a_member_is_answered() {
+  a = tail_vector(4);
+  b = returned_vector(5);
+  c = tail_record(6);
+  d = early(1);
+  e = early(2);
+  g = choice(true);
+  h = choice(false);
+  f = fill();
+  assert(f == 80 && a == [4, 4] && b == [5, 5] && c.n == 6 && d.n == 5, "{a} {b} {c} {d}");
+  assert(e.n == 2 && g.n == 3 && h.n == 4 && h.t == "s4", "{e} {g} {h}");
+}
+
+#test
+fn test_a_member_is_bound_again() {
+  s = S { n: 0, t: "" };
+  for i in 2..5 { s = boxed(i * 10 + s.n)!.s; }
+  w = plain(1).w;
+  w = plain(6).w;
+  u = plain(1).w;
+  if len(u) == 2 { u = plain(7).w; }
+  x = boxed(1)!.w;
+  for i in 2..5 { x = boxed(i + len(x))!.w; }
+  keep = plain(1).v;
+  old = keep;
+  keep = plain(3).v;
+  f = fill();
+  assert(f == 80 && s.n == 90 && w == [6, 6] && u == [7, 7] && x == [6, 6], "{s} {w} {u} {x}");
+  assert(old[0]!.n == 1 && keep[0]!.n == 3, "{old} {keep}");
+}
