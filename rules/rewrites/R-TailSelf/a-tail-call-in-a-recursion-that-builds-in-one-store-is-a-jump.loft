@@ -1,0 +1,169 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A TAIL SELF-CALL IS A JUMP WHERE THE RECURSION BUILDS ITS RESULTS IN ONE STORE
+// (`@FR-R-TailSelf`, `@FR-R-HostStore`'s result clause).  A function whose every answer is a
+// literal it builds or the result of a call to itself is split: one body makes the store, the
+// other holds the calls to itself.  The tail call is then the second body's, and it is that
+// body that loops.
+//
+// Axes it MOVES: what the tail call follows (nothing, a result it drops, two results a node
+// adopts), where it stands (a `return`, a match arm, two of them, a method), what the variants
+// hold (an integer, a text, two records) and the depth (200 000, past the 10 000 frames a call
+// stops at, and shallow).  HELD: the result is a struct enum, the one the clause splits for;
+// a struct with a text, a vector and a text keep one body and stand beside it.
+// Values hand-computed.
+//
+// Cross-backend; `main` runs every cell so the leak gate reads the file.
+//
+// @falsified-at: 884c19d074 — interpret exit 101 -> 0, native exit 101 -> 0 (the compile stops
+//   with "calls itself in tail position, but the lowered body hides the call")
+// CHANNEL: exit — the internal compiler error; the asserts for the values.
+// ARMED: no instrument.
+// WITNESS: each message prints the value.
+// HOLDS: `named`, `listed` and `worded`, which are not split.
+
+enum Nd { Lf { n: integer }, Tx { t: text } }
+
+enum Tree { Leaf { n: integer }, Node { l: Tree, r: Tree } }
+
+struct Named { t: text, n: integer }
+
+struct Base { k: integer }
+
+fn beside(d: Nd, n: integer) -> Nd {
+  if n <= 0 { return Lf { n: n }; }
+  if n > 3 { return beside(d, n - 1); }
+  res = beside(d, n - 2);
+  if n < 0 { return Tx { t: "k{n}" }; }
+  res
+}
+
+fn drops(n: integer) -> Nd {
+  if n <= 0 { return Tx { t: "end{n}" }; }
+  res = drops(0 - n);
+  if n > 3 { return drops(n - 1); }
+  res
+}
+
+fn twice(n: integer, up: boolean) -> Nd {
+  if n <= 0 { return Lf { n: if up { 1 } else { 2 } }; }
+  if n % 2 == 0 { return twice(n - 1, !up); }
+  if n > 5 { return twice(n - 2, up); }
+  res = twice(n - 3, up);
+  if n < 0 { return Tx { t: "never" }; }
+  res
+}
+
+fn in_arm(k: integer, n: integer) -> Nd {
+  match k {
+    0 => { if n <= 0 { return Lf { n: n }; } },
+    _ => { if n > 3 { return in_arm(k, n - 1); } }
+  }
+  if n <= 0 { return in_arm(0, n); }
+  res = in_arm(k, n - 2);
+  if n < 0 { return Tx { t: "never" }; }
+  res
+}
+
+fn down(self: Base, n: integer) -> Nd {
+  if n <= 0 { return Lf { n: self.k + n }; }
+  if n > 3 { return self.down(n - 1); }
+  res = self.down(n - 2);
+  if n < 0 { return Tx { t: "never" }; }
+  res
+}
+
+fn grow(n: integer) -> Tree {
+  if n <= 0 { return Leaf { n: n }; }
+  if n > 3 { return grow(n - 1); }
+  a = grow(n - 2);
+  b = grow(n - 1);
+  if n == 1 { return a; }
+  Node { l: a, r: b }
+}
+
+fn named(n: integer) -> Named {
+  if n <= 0 { return Named { t: "z{n}", n: n }; }
+  if n > 3 { return named(n - 1); }
+  res = named(n - 2);
+  if n < 0 { return Named { t: "never", n: 0 }; }
+  res
+}
+
+fn listed(n: integer) -> vector<integer> {
+  if n <= 0 { return [n, 5]; }
+  if n > 3 { return listed(n - 1); }
+  res = listed(n - 2);
+  res
+}
+
+fn worded(n: integer) -> text {
+  if n <= 0 { return "z{n}"; }
+  if n > 3 { return worded(n - 1); }
+  res = worded(n - 2);
+  res
+}
+
+// 3 -> 1 -> -1.
+fn test_a_tail_call_beside_a_result() {
+  shallow = "{beside(Lf { n: 7 }, 5)}";
+  assert(shallow == "Lf {{n:-1}}", "shallow {shallow}");
+  deep = "{beside(Lf { n: 7 }, 200000)}";
+  assert(deep == "Lf {{n:-1}}", "deep {deep}");
+}
+
+// Every pass down to 4 drops a result; the pass at 3 answers its own.
+fn test_a_jump_drops_the_result_before_it() {
+  got = "{drops(200000)}";
+  assert(got == "Tx {{t:\"end-3\"}}", "drops {got}");
+}
+
+// 200000 -> 199999 turns `up` once; then by twos to 5, 5 -> 2, and 2 -> 1 turns it back.
+fn test_two_tail_calls() {
+  got = "{twice(200000, true)}";
+  assert(got == "Lf {{n:1}}", "twice {got}");
+}
+
+fn test_a_tail_call_in_a_match_arm() {
+  got = "{in_arm(1, 200000)}";
+  assert(got == "Lf {{n:-1}}", "in_arm {got}");
+}
+
+fn test_a_method() {
+  b = Base { k: 10 };
+  got = "{b.down(200000)}";
+  assert(got == "Lf {{n:9}}", "down {got}");
+}
+
+fn test_a_node_adopts_two_results() {
+  got = "{grow(200000)}";
+  assert(got == "Node {{l:Leaf {{n:-1}},r:Node {{l:Leaf {{n:0}},r:Leaf {{n:-1}}}}}}", "grow {got}");
+}
+
+fn test_a_struct_with_a_text() {
+  got = named(200000);
+  assert(got.t == "z-1" && got.n == -1, "named {got}");
+}
+
+fn test_a_vector() {
+  got = listed(200000);
+  assert(len(got) == 2 && got[0] == -1 && got[1] == 5, "listed {got}");
+}
+
+fn test_a_text() {
+  got = worded(200000);
+  assert(got == "z-1", "worded {got}");
+}
+
+fn main() {
+  test_a_tail_call_beside_a_result();
+  test_a_jump_drops_the_result_before_it();
+  test_two_tail_calls();
+  test_a_tail_call_in_a_match_arm();
+  test_a_method();
+  test_a_node_adopts_two_results();
+  test_a_struct_with_a_text();
+  test_a_vector();
+  test_a_text();
+}
