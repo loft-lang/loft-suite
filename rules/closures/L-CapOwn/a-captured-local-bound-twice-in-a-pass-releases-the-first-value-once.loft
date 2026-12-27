@@ -1,0 +1,107 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-L-CapOwn`, `@FR-O-Latest` — A CAPTURED LOCAL BOUND TWICE IN A PASS RELEASES ITS FIRST VALUE
+// ONCE.  In `for e in v { c = Rec { n: 7 }; c = e; f = fn() { c.n }; f() }` the second bind takes the
+// place of the record the literal made, and the closure's record holds the copy of `e`.
+//
+// Axes it MOVES: the kind of the value (a record, a list, a text, a record with a list); where the
+// second bind and the closure stand (in the pass, in an inner block, the bind alone in a block, a
+// bind on one pass only, a third bind); how the pass is left (its end, `break`, `continue`, `return`).
+// Axes it HOLDS FIXED: a loop over a vector of three; one closure of no argument, called in its pass.
+// Values by hand: the first value counts 7 in each pass, the elements 1, 2 and 3.
+//
+// @falsified-at: c58bc468e9 — interpret leaked kt=102 Rec×17, kt=103 Box×3, native leaked kt=102 Rec×17, kt=103 Box×3 -> clean
+// CHANNEL: the leak check, on both backends.
+// ARMED: LOFT_LEAK_CHECK=1 LOFT_NATIVE_LEAK_CHECK=1 LOFT_POISON=1.
+// WITNESS: a record literal that one bind follows stays behind in each pass: ten, seven and three.
+// HOLDS: every assertion passes on both backends, nothing leaks, nothing is freed twice.
+
+struct Rec { n: integer }
+struct Box { n: integer, l: vector<integer>, t: text }
+
+fn recs() -> vector<Rec> { [Rec { n: 1 }, Rec { n: 2 }, Rec { n: 3 }] }
+fn boxes() -> vector<Box> {
+  [Box { n: 1, l: [1], t: "a" }, Box { n: 2, l: [1, 1], t: "bb" }, Box { n: 3, l: [1, 1, 1], t: "ccc" }]
+}
+
+fn in_the_pass() -> integer {
+  t = 0;
+  for e in recs() { c = Rec { n: 7 }; t += c.n; c = e; f = fn() -> integer { c.n }; t += f(); }
+  t
+}
+fn in_an_inner_block() -> integer {
+  t = 0;
+  for e in recs() { if e.n > 0 { c = Rec { n: 7 }; t += c.n; c = e; f = fn() -> integer { c.n }; t += f(); } }
+  t
+}
+fn second_bind_in_a_block() -> integer {
+  t = 0;
+  for e in recs() { c = Rec { n: 7 }; t += c.n; if e.n > 0 { c = e; } f = fn() -> integer { c.n }; t += f(); }
+  t
+}
+fn bound_again_on_one_pass() -> integer {
+  t = 0;
+  for e in recs() { c = Rec { n: 7 }; if e.n == 2 { c = e; } f = fn() -> integer { c.n }; t += f(); }
+  t
+}
+fn bound_four_times() -> integer {
+  t = 0;
+  for e in recs() { c = Rec { n: 7 }; t += c.n; c = e; c = Rec { n: 8 }; c = e; f = fn() -> integer { c.n }; t += f(); }
+  t
+}
+
+#test
+fn a_record() {
+  assert(in_the_pass() == 27, "in the pass: {in_the_pass()}");
+  assert(in_an_inner_block() == 27, "in an inner block: {in_an_inner_block()}");
+  assert(second_bind_in_a_block() == 27, "the second bind in a block: {second_bind_in_a_block()}");
+  assert(bound_again_on_one_pass() == 16, "bound again on one pass: {bound_again_on_one_pass()}");
+  assert(bound_four_times() == 27, "bound four times: {bound_four_times()}");
+}
+
+fn by_break() -> integer {
+  t = 0;
+  for e in recs() { c = Rec { n: 7 }; t += c.n; c = e; f = fn() -> integer { c.n }; if e.n == 2 { break; } t += f(); }
+  t
+}
+fn by_continue() -> integer {
+  t = 0;
+  for e in recs() { c = Rec { n: 7 }; t += c.n; c = e; f = fn() -> integer { c.n }; if e.n == 2 { continue; } t += f(); }
+  t
+}
+fn by_return() -> integer {
+  t = 0;
+  for e in recs() { c = Rec { n: 7 }; t += c.n; c = e; f = fn() -> integer { c.n }; if e.n == 2 { return t; } t += f(); }
+  -1
+}
+
+#test
+fn a_pass_left_early() {
+  assert(by_break() == 15, "break: {by_break()}");
+  assert(by_continue() == 25, "continue: {by_continue()}");
+  assert(by_return() == 15, "return: {by_return()}");
+}
+
+fn a_list() -> integer {
+  t = 0;
+  for e in boxes() { c = [1, 1, 1, 1, 1, 1, 1]; t += len(c); c = e.l; f = fn() -> integer { len(c) }; t += f(); }
+  t
+}
+fn a_text() -> integer {
+  t = 0;
+  for e in boxes() { c = "seven {e.n}"; t += len(c); c = e.t; f = fn() -> integer { len(c) }; t += f(); }
+  t
+}
+fn a_record_with_a_list() -> integer {
+  t = 0;
+  for e in boxes() { c = Box { n: 0, l: [1, 1, 1, 1, 1, 1, 1], t: "x{e.n}" }; t += len(c.l); c = e; f = fn() -> integer { len(c.l) }; t += f(); }
+  t
+}
+
+#test
+fn other_kinds() {
+  assert(a_list() == 27, "a list: {a_list()}");
+  assert(a_text() == 27, "a text: {a_text()}");
+  assert(a_record_with_a_list() == 27, "a record with a list: {a_record_with_a_list()}");
+}

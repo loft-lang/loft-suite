@@ -1,0 +1,146 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3197, `@FR-B-Copy`, `@FR-H-FreeAll` — A VALUE STRUCT COPIED OUT BY A `??` LIVES WHILE ITS READER DOES.
+// `two(v[0] ?? d, mk(5))` copies the element when `v` is written in the function, and the call reads
+// that copy after its other arguments have made records of their own.
+//
+// In a loop a pass that finds nothing answers its default, never the copy of the pass before.
+//
+// Axes it MOVES: what is read (an element, a field that can be null, a hash entry, a tuple member, a
+// list in a field, a payload, a choice between two places); what follows it in the same statement (a
+// call that makes a record, a second `??`, a chain, a list literal, an operator, a method, a bind, a
+// `for`); present and absent; a loop that alternates the two; whether the container has a drop hook.
+// Axes it HOLDS FIXED: a value struct of two integers; a container written in the function.
+// Values by hand: `two(a, b)` is a hundred times the first and once the second.
+//
+// @falsified-at: 8baf7d9582 — interpret exit 1 -> 0, native exit 1 -> 0
+// CHANNEL: the assertions, on both backends, with no instrument.
+// ARMED: LOFT_LEAK_CHECK=1 LOFT_NATIVE_LEAK_CHECK=1.
+// WITNESS: `two(w[0] ?? d(9), d(5))` answers 505 for 705.  On the build before 9bdc7f14a3 that is right
+// and `alternating` answers 1133 for 1737, the value of the pass before.
+// HOLDS: `the_hooks_of_a_loop`; nothing leaks, nothing is freed twice.
+
+value struct V { x: integer, y: integer }
+
+fn d(n: integer) -> V { V { x: n, y: n } }
+fn two(a: V, b: V) -> integer { a.x * 100 + b.x }
+fn first(l: vector<V>) -> integer { l[0].x * 100 + l[1].x }
+fn plus(self: V, n: integer) -> integer { self.x + n }
+
+// Written here, so an element read out of it is copied.
+fn list(n: integer) -> vector<V> { w: vector<V> = [V { x: n, y: 8 }]; w += [d(1)]; w }
+
+#test
+fn beside_another_record() {
+  w: vector<V> = [d(7)];
+  w += [d(1)];
+  assert_eq(two(w[0] ?? d(9), d(5)), 705, "a call behind it");
+  assert_eq(two(w[0] ?? d(9), w[1] ?? d(9)), 701, "a second one behind it");
+  assert_eq(two(w[4] ?? d(9), w[1] ?? d(8)), 901, "absent, then present");
+  assert_eq(two(w[1] ?? d(9), w[4] ?? d(8)), 108, "present, then absent");
+}
+
+#test
+fn in_other_places() {
+  w: vector<V> = [d(7)];
+  w += list(3);
+  assert_eq(first([w[0] ?? d(9), d(5)]), 705, "a list literal");
+  assert_eq((w[0] ?? d(9)).plus(d(5).x), 12, "a method");
+  assert_eq(two(w[5] ?? w[0] ?? d(9), d(5)), 705, "a chain");
+  c = w[0] ?? d(9);
+  w[0] = d(6);
+  assert_eq(two(c, w[0] ?? d(9)), 706, "a bind keeps its value");
+
+  assert_eq((w[0] ?? d(9)).x * 100 + d(5).x, 605, "an operator");
+  t = 0;
+  for q in [w[0] ?? d(9), d(5)] { t = t * 100 + q.x; }
+  assert_eq(t, 605, "a `for`");
+}
+
+value struct K { id: integer, x: integer }
+struct Keyed { h: hash<K[id]> }
+struct Lists { l: vector<V> }
+enum E { No, Has { v: V } }
+
+fn dk(n: integer) -> K { K { id: n, x: n } }
+fn keyed(a: K, b: V) -> integer { a.x * 100 + b.x }
+
+fn hash_entry(k: integer) -> integer {
+  s = Keyed { h: [dk(7), dk(3)] };
+  s.h += [dk(4)];
+  keyed(s.h[k] ?? dk(9), d(5))
+}
+fn tuple_member(there: boolean) -> integer {
+  p: (V?, integer) = (d(7), 1);
+  if !there { p.0 = null; }
+  two(p.0 ?? d(9), d(5))
+}
+fn list_in_a_field(i: integer) -> integer {
+  b = Lists { l: [d(1), d(7)] };
+  b.l += [d(2)];
+  two(b.l[i] ?? d(9), d(5))
+}
+fn payload(there: boolean) -> integer {
+  e = Has { v: d(3) };
+  e = if there { Has { v: d(7) } } else { No };
+  two((if e is Has { v } { v } else { null }) ?? d(9), d(5))
+}
+fn choice(k: integer) -> integer {
+  w: vector<V> = [d(7)];
+  w += [d(1)];
+  two((if k > 0 { w[0] } else { null }) ?? d(9), d(5))
+}
+
+#test
+fn from_other_places() {
+  assert_eq("{hash_entry(7)} {hash_entry(8)}", "705 905", "a hash entry");
+  assert_eq("{tuple_member(true)} {tuple_member(false)}", "705 905", "a tuple member");
+  assert_eq("{list_in_a_field(1)} {list_in_a_field(8)}", "705 905", "a list in a field");
+  assert_eq("{payload(true)} {payload(false)}", "705 905", "a payload");
+  assert_eq("{choice(1)} {choice(0)}", "705 905", "a choice");
+}
+
+fn alternating() -> integer {
+  t = 0;
+  for i in 0..4 {
+    w: vector<V> = [d(1 + i)];
+    w += [d(8)];
+    t = t * 10 + two(w[if i % 2 == 0 { 0 } else { 9 }] ?? d(7), d(0)) / 100;
+  }
+  t
+}
+fn alternating_payload() -> integer {
+  t = 0;
+  for i in 0..4 {
+    e = No;
+    if i % 2 == 0 { e = Has { v: d(1 + i) }; }
+    t = t * 10 + two((if e is Has { v } { v } else { null }) ?? d(7), d(0)) / 100;
+  }
+  t
+}
+
+#test
+fn present_and_absent_in_a_loop() {
+  assert_eq(alternating(), 1737, "no pass reads the one before");
+  assert_eq(alternating_payload(), 1737, "nor of a payload");
+}
+
+struct Box { id: integer, v: V? }
+operator drop(self: Box) { println("drop {self.id}"); }
+
+fn boxes() -> integer {
+  t = 0;
+  for i in 0..3 {
+    b = Box { id: i, v: d(i) };
+    if i == 1 { b.v = null; }
+    t = t * 100 + two(b.v ?? d(7), d(5)) / 100;
+    println("pass {i}");
+  }
+  t
+}
+
+#test
+fn the_hooks_of_a_loop() {
+  assert_eq(boxes(), 702, "a nullable field of a record with a hook");
+}
