@@ -1,0 +1,106 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3152 — `@FR-H-Drop`: the closures of one pass of a loop are released in reverse declaration
+// order, also where one function value is copied to another and the pass keeps count of who holds
+// what.  A closure stands where the last name that holds it was declared, so the pass gives the
+// order the same statements give in a function.
+//
+// Axes this file MOVES:  how many closures the pass holds (2, 3, 5), the copy (last declared, of the
+//                        first, of a middle one, a chain), a rebuilt name.
+// Axes it HOLDS FIXED:   the closures come from a call, each over one droppable record.
+//
+// @falsified-at: 7a55ad76c6 — by hand, on both backends.
+//   CHANNEL: the asserts (each compares the whole trace).
+//   ARMED: no instrument — each hook writes this cell's trace file.
+//   WITNESS: `five` in a loop.
+//   HOLDS: `two`, and every shape in the function.
+
+struct Dr { n: integer }
+
+operator drop(self: Dr) { put("{file(trace_path()).content() ?? ""}{self.n} "); }
+
+fn trace_path() -> text { "loft_3152_trace.tmp" }
+
+fn put(s: text) {
+  bytes: vector<u8> = [];
+  for c in s { bytes += [c as u8 ?? 0]; }
+  assert(write_bytes(trace_path(), bytes), "the trace is written");
+}
+
+fn mk(n: integer) -> fn() -> integer { d = Dr { n: n }; fn() -> integer { d.n } }
+
+fn told(want: text, shape: text) {
+  got = file(trace_path()).content() ?? "";
+  put("");
+  assert_eq(got, want, shape);
+}
+
+fn two_plain() { a = mk(10); b = mk(11); c = b; assert(a() + c() == 21, "two"); }
+fn two_loop() { for _ in 0..1 { a = mk(10); b = mk(11); c = b; assert(a() + c() == 21, "two"); } }
+
+fn five_plain() {
+  a = mk(10); b = mk(11); c = mk(12); d = mk(13); e = mk(14);
+  g = a;
+  assert(g() + b() + c() + d() + e() == 60, "five");
+}
+fn five_loop() {
+  for _ in 0..1 {
+    a = mk(10); b = mk(11); c = mk(12); d = mk(13); e = mk(14);
+    g = a;
+    assert(g() + b() + c() + d() + e() == 60, "five");
+  }
+}
+
+fn middle_plain() {
+  a = mk(10); b = mk(11); c = mk(12);
+  g = b;
+  h = g;
+  assert(a() + h() + c() == 33, "middle");
+}
+fn middle_loop() {
+  for _ in 0..1 {
+    a = mk(10); b = mk(11); c = mk(12);
+    g = b;
+    h = g;
+    assert(a() + h() + c() == 33, "middle");
+  }
+}
+
+fn rebuilt_plain() {
+  a = mk(10); b = mk(11); c = mk(12);
+  assert(b() == 11, "rebuilt");
+  b = mk(15);
+  g = c;
+  assert(a() + b() + g() == 37, "rebuilt");
+}
+fn rebuilt_loop() {
+  for _ in 0..1 {
+    a = mk(10); b = mk(11); c = mk(12);
+    assert(b() == 11, "rebuilt");
+    b = mk(15);
+    g = c;
+    assert(a() + b() + g() == 37, "rebuilt");
+  }
+}
+
+fn main() {
+  put("");
+  two_plain();
+  told("11 10 ", "two in a function");
+  two_loop();
+  told("11 10 ", "two in a loop");
+  five_plain();
+  told("10 14 13 12 11 ", "five in a function");
+  five_loop();
+  told("10 14 13 12 11 ", "five in a loop");
+  middle_plain();
+  told("11 12 10 ", "middle in a function");
+  middle_loop();
+  told("11 12 10 ", "middle in a loop");
+  rebuilt_plain();
+  told("11 12 15 10 ", "rebuilt in a function");
+  rebuilt_loop();
+  told("11 12 15 10 ", "rebuilt in a loop");
+  _ = delete(trace_path());
+}
