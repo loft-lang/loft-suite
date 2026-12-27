@@ -1,0 +1,74 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A LOAD THAT READS PAGE BY PAGE RUNS NO EXPRESSION (`@FR-L-Upgrade-Null`, loft#3148).  A stored null in
+// a field that lost its `?` becomes the field's default.  Where the program computes that default, a
+// load of a part of the store is refused before anything is filed, and only when a record asked for
+// needs it; the whole store, loaded and saved again, answers by key.  A fixed default is given by key.
+//
+// One program has one `Row`, so the store of the older one is made of two: the records of `Was`, laid
+// out the same, under the sidecar of `Row` with the fact that its `n` could be null.
+//
+// Values hand-computed: record 7 holds null, whose default is 7 * 10; record 8 holds 5.
+//
+// @falsified-at: a393b2caf2 — interpret exit 1 -> 0, native exit 1 -> 0
+// CHANNEL: the asserts.
+// ARMED: no instrument.
+// WITNESS: each message names the loader, its answer and the length it left.
+
+struct Was { id: integer, n: integer? }
+struct Row { id: integer, n: integer = $.id * 10 }
+struct Set { id: integer, n: integer = 3 }
+
+fn older(p: text, name: text) {
+  h: hash<Was[id]> = [Was { id: 7, n: null }, Was { id: 8, n: 5 }];
+  assert(store_persist_copy(h, p), "the records are written");
+  if name == "Row" {
+    r: hash<Row[id]> = [];
+    assert(store_persist_copy(r, "{p}.now"), "the sidecar is written");
+  } else {
+    s: hash<Set[id]> = [];
+    assert(store_persist_copy(s, "{p}.now"), "the sidecar is written");
+  }
+  sidecar = file("{p}.now.dschema").content() ?? "";
+  assert(sidecar.contains("--facts--"), "a sidecar has facts: {sidecar}");
+  _ = delete("{p}.now");
+  _ = delete("{p}.now.dschema");
+  _ = delete("{p}.dschema");
+  out = file("{p}.dschema");
+  assert(out.write("{sidecar}{name}.n\tnullable\n"), "the older sidecar is written");
+}
+
+fn test_a_computed_default() {
+  p = "{temp_dir() ?? "/tmp"}/loft_3148k_{now()}_{ticks()}.store";
+  older(p, "Row");
+  h: hash<Row[id]> = [];
+  got = store_load_key(h, p, 7);
+  assert(!got && len(h) == 0, "by key: {got}, {len(h)} loaded");
+  both = store_load_keys(h, p, [8, 7]);
+  assert(both == 0 && len(h) == 0, "by keys: {both}, {len(h)} loaded");
+  own = store_load_key(h, p, 8);
+  assert(own && h[8]?.n == 5, "a record with its own value: {own}, {h}");
+  z: hash<Row[id]> = [];
+  assert(store_bind_lazy(z, p), "bound");
+  assert(z[7] == null, "through a lazy binding: {z}");
+  assert("{store_lazy_error(z)}".contains("`Row.n`"), "the refusal names the field: {store_lazy_error(z)}");
+  w: hash<Row[id]> = [];
+  assert(store_load(w, p) && w[7]?.n == 70 && w[8]?.n == 5, "the whole store: {w}");
+  assert(store_persist_copy(w, p), "saved again");
+  a: hash<Row[id]> = [];
+  again = store_load_keys(a, p, [7, 8]);
+  assert(again == 2 && a[7]?.n == 70 && a[8]?.n == 5, "from the store saved again: {again}, {a}");
+  _ = delete(p);
+  _ = delete("{p}.dschema");
+}
+
+fn test_a_fixed_default() {
+  p = "{temp_dir() ?? "/tmp"}/loft_3148f_{now()}_{ticks()}.store";
+  older(p, "Set");
+  h: hash<Set[id]> = [];
+  both = store_load_keys(h, p, [8, 7]);
+  assert(both == 2 && h[7]?.n == 3 && h[8]?.n == 5, "by keys: {both}, {h}");
+  _ = delete(p);
+  _ = delete("{p}.dschema");
+}
