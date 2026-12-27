@@ -1,0 +1,96 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// @FR-N-Cast — `T.parse` of a `JsonValue` reads each member as `T.parse` of the text does,
+// whatever kind of field takes it: an enum, a list in a list, a keyed collection, a nullable
+// record, a `single`.  A value that does not fit leaves its field at the default and is named in
+// `#errors` (@C148) by the innermost record around it, with both kinds or the value.
+//
+// The text parse stands beside each cell, so the two readers cannot part again; every expected
+// value is written out as well.
+//
+// loft#3163.
+//
+// @falsified-at: caea887418, interpret and native: four of the five tests fail; native prints memory nobody wrote.
+// CHANNEL: the asserts.
+// ARMED: no instrument.
+// WITNESS: each message prints the values and the misfits.
+// HOLDS: `layout/L-Narrow-Spare/a-parsed-number-the-width-cannot-hold-is-a-misfit`.
+
+enum Colour { Red, Green, Blue }
+enum Shape { Dot, Circle { r: float }, Box { w: integer, h: integer } }
+struct Point { x: integer, y: integer }
+struct Item { key: text, n: integer }
+
+struct Kinds {
+  c: Colour = Red,
+  s: Shape = Dot,
+  cs: vector<Colour>,
+  ss: vector<Shape>,
+  vv: vector<vector<integer>>,
+  h: hash<Item[key]>,
+  o: sorted<Item[-n]>,
+  p: Point?,
+  q: Point?,
+  ps: vector<Point?>,
+  f: single,
+  fs: vector<single>,
+  j: JsonValue
+}
+
+fn test_every_kind_of_field() {
+  t = `{{"c":"Green","s":{{"Circle":{{"r":1.5}}}},"cs":["Blue","Red"],"ss":["Dot",{{"Box":{{"w":2,"h":3}}}}],"vv":[[1,2],[],[3]],"h":[{{"key":"a","n":1}},{{"key":"b","n":2}}],"o":[{{"key":"a","n":1}},{{"key":"b","n":2}}],"p":{{"x":4,"y":5}},"ps":[{{"x":6,"y":7}},null],"f":0.5,"fs":[0.25,2],"j":{{"k":[1,2.5,3.0]}}}}`;
+  a = Kinds.parse(t);
+  b = Kinds.parse(json_parse(t));
+  assert_eq("{b.c} {b.cs}", "Green [Blue,Red]", "an enum, and a list of them");
+  assert_eq("{b.s} {b.ss}", "Circle {{r:1.5}} [Dot {{}},Box {{w:2,h:3}}]", "an enum with fields");
+  assert_eq("{b.vv} {len(b.vv)} {b.vv[2]?[0]}", "[[1,2],[],[3]] 3 3", "a list in a list");
+  assert_eq("{b.h["b"]?.n} {b.h["c"] == null} {len(b.h)}", "2 true 2", "a hash answers by key");
+  assert_eq("{b.o}", "[{{key:\"b\",n:2}},{{key:\"a\",n:1}}]", "a sorted list has its order");
+  assert_eq("{b.p} {b.q == null} {b.ps}", "{{x:4,y:5}} true [{{x:6,y:7}},null]", "a nullable record");
+  assert_eq("{b.f} {b.fs}", "0.5 [0.25,2]", "a single");
+  assert_eq(b.j.to_json(), `{{"k":[1,2.5,3]}}`, "a JsonValue is copied");
+  assert_eq("{b.j.field("k").item(0).kind()} {b.j.field("k").item(2).kind()}", "JInteger JNumber", "each number as the kind it had");
+  assert_eq("{b}", "{a}", "the text parse reads the same");
+  assert_eq("{len(a#errors)} {len(b#errors)}", "0 0", "nothing was refused");
+}
+
+struct Small { a: u8 = 9, b: integer limit(0, 100), l: vector<u8>, c: Colour = Red, p: Point, v: vector<Point>, k: character, vs: vector<vector<integer>> }
+
+fn test_each_misfit_is_named() {
+  t = `{{"a":300,"b":200,"l":[1,256],"c":"Pink","p":7,"v":{{"x":1}},"k":"ab","vs":[[1],["x"]]}}`;
+  a = Small.parse(t);
+  b = Small.parse(json_parse(t));
+  assert_eq("{b.a} {b.b} {b.l} {b.c} {b.p} {b.v} {b.vs}", "9 0 [1,0] Red {{x:0,y:0}} [] [[1],[null]]", "the defaults");
+  assert_eq("{b}", "{a}", "the text parse leaves the same");
+  assert_eq(len(b#errors), len(a#errors), "and names as many: {a#errors}");
+  want = ["Small.a: 300 does not fit", "Small.b: 200 does not fit", "Small.l[1]: 256 does not fit",
+    "Small.c: \"Pink\" does not fit", "Small.p: expected JObject, got JInteger", "Small.v: expected JArray, got JObject",
+    "Small.k: \"ab\" does not fit", "Small.vs[1][0]: expected JNumber, got JString"];
+  assert_eq("{b#errors}", "{want}", "each by its place");
+}
+
+struct Deep { s: Shape = Dot, ps: vector<Point?>, h: hash<Item[key]> }
+
+fn test_a_misfit_below_a_variant_and_a_nullable_record() {
+  b = Deep.parse(json_parse(`{{"s":{{"Box":{{"w":"x","h":3}}}},"ps":[null,{{"x":true,"y":2}}],"h":[{{"key":"a","n":[]}}]}}`));
+  assert_eq("{b.s} {b.ps[1]?.y} {b.h["a"]?.n}", "Box {{w:0,h:3}} 2 0", "what fits is read");
+  want = ["Box.w: expected JNumber, got JString", "Point.x: expected JNumber, got JBool", "Item.n: expected JNumber, got JArray"];
+  assert_eq("{b#errors}", "{want}", "named by the innermost record");
+}
+
+fn test_a_document_that_is_no_record() {
+  n = Point.parse(json_parse("null"));
+  assert_eq("{n} {len(n#errors)}", "{{x:0,y:0}} 0", "no document gives the defaults");
+  m = Point.parse(json_parse("[1]"));
+  assert_eq("{m} {m#errors}", "{{x:0,y:0}} [\"Point: expected JObject, got JArray\"]", "another kind is named");
+}
+
+fn test_the_register_keeps_what_was_there() {
+  first = Point.parse(json_parse(`{{"x":"a"}}`));
+  v = json_parse(`{{"y":"b"}}`);
+  second = Point.parse(v);
+  third = Point.parse(v);
+  assert_eq("{len(first#errors)} {len(second#errors)} {len(third#errors)}", "1 1 1", "each value has its own");
+  assert_eq(json_errors(), "Point.y: expected JNumber, got JString|Point.y: expected JNumber, got JString", "a parse of a tree adds to the register");
+}
