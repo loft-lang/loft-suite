@@ -1,0 +1,172 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-L-CapOwn`, `(B-Copy)`: a closure releases the store its capture names, once.  A plain bind
+// that views a container on one path and holds a value of its own on the other (`w[i] ?? d(9)`)
+// names one of several stores, so it is a copy, and the container stays its owner's (loft#3198).
+//
+// CHANNEL: the store check at a double free, the leak check at the program's end, and the values.
+// @falsified-at: 4f46e552e7 — interpret exit 1 -> 0, interpret 6 test failures -> 0, native exit 1 -> 0, native 6 test failures -> 0
+//   CHANNEL: the error a second release of a store ends the run with; for `an_optional_field` and
+//   `each_pass_of_a_loop` the leak check.  ARMED: LOFT_LEAK_CHECK=1, LOFT_NATIVE_LEAK_CHECK=1.
+//   WITNESS: `test_element — a store was freed twice`, `test_each_pass_of_a_loop — 6 stores not freed`.
+//   HOLDS: both trees compile the file, and the ten other tests pass on both.
+// @catches: LOFT_NO_JOINED_VIEW_CAPTURE
+
+struct V { k: integer, x: integer }
+struct T { v: V, n: integer }
+struct Box { v: V?, t: T? }
+struct Keyed { h: hash<V[k]> }
+enum E { No, Has { v: V } }
+
+fn made(n: integer) -> V { V { k: n, x: n } }
+fn may(there: boolean) -> V? { if there { made(7) } else { null } }
+fn box(there: boolean) -> Box {
+  Box { v: may(there), t: if there { T { v: made(7), n: 1 } } else { null } }
+}
+
+fn element(at: integer) -> text {
+  w = [made(7), made(8)];
+  c = w[at] ?? made(9);
+  f = fn() -> integer { c.x };
+  "{f()} {w[0].x} {w[1].x}"
+}
+fn test_element() { assert("{element(1)}|{element(5)}" == "8 7 8|9 7 8", "{element(1)}|{element(5)}"); }
+
+fn from_block(at: integer) -> integer {
+  w = [made(7), made(8)];
+  r = { c = w[at] ?? made(9); f = fn() -> integer { c.x }; f() };
+  r * 10 + w[1].x
+}
+fn test_the_answer_of_a_block() { assert("{from_block(1)} {from_block(5)}" == "88 98", "{from_block(1)} {from_block(5)}"); }
+
+fn call_in_block(there: boolean) -> integer {
+  other = made(5);
+  r = { c = may(there) ?? other; f = fn() -> integer { c.x }; f() };
+  r * 10 + other.x
+}
+fn test_a_call_or_a_local_in_a_block() { assert("{call_in_block(true)} {call_in_block(false)}" == "75 55", "{call_in_block(true)} {call_in_block(false)}"); }
+
+fn made_in_block(first: boolean) -> integer {
+  { c = if first { made(7) } else { made(9) }; f = fn() -> integer { c.x }; f() }
+}
+fn test_two_calls_in_a_block() { assert("{made_in_block(true)} {made_in_block(false)}" == "7 9", "{made_in_block(true)} {made_in_block(false)}"); }
+
+fn field(there: boolean) -> text {
+  b = box(there);
+  c = b.v ?? made(9);
+  f = fn() -> integer { c.x };
+  "{f()} {b.v?.x}"
+}
+fn test_field() { assert("{field(true)}|{field(false)}" == "7 7|9 0", "{field(true)}|{field(false)}"); }
+
+fn optional_field(there: boolean) -> integer {
+  b = box(there);
+  c = b.v;
+  f = fn() -> integer { if c == null { 3 } else { c!.x } };
+  f()
+}
+fn test_an_optional_field() { assert("{optional_field(true)} {optional_field(false)}" == "7 3", "{optional_field(true)} {optional_field(false)}"); }
+
+fn asserted(first: boolean) -> integer {
+  a = [made(7)];
+  b = [made(8)];
+  c = (if first { a[0] } else { b[0] })!;
+  f = fn() -> integer { c.x };
+  f() * 100 + a[0].x * 10 + b[0].x
+}
+fn test_an_asserted_branch() { assert("{asserted(true)} {asserted(false)}" == "778 878", "{asserted(true)} {asserted(false)}"); }
+
+fn part_of_a_choice(there: boolean) -> integer {
+  w = [box(there)];
+  c = w[0]?.t?.v;
+  f = fn() -> integer { c.x };
+  f() * 10 + len(w)
+}
+fn test_a_part_of_a_choice() { assert("{part_of_a_choice(true)} {part_of_a_choice(false)}" == "71 1", "{part_of_a_choice(true)} {part_of_a_choice(false)}"); }
+
+fn keyed(key: integer) -> integer {
+  s = Keyed { h: [made(7)] };
+  c = s.h[key] ?? made(9);
+  f = fn() -> integer { c.x };
+  f() * 10 + s.h[7]!.x
+}
+fn test_a_keyed_element() { assert("{keyed(7)} {keyed(4)}" == "77 97", "{keyed(7)} {keyed(4)}"); }
+
+fn member(there: boolean) -> integer {
+  t: (V?, integer) = (may(there), 1);
+  c = t.0 ?? made(9);
+  f = fn() -> integer { c.x };
+  f() * 10 + t.1
+}
+fn test_a_tuples_member() { assert("{member(true)} {member(false)}" == "71 91", "{member(true)} {member(false)}"); }
+
+fn payload(there: boolean) -> integer {
+  e = if there { Has { v: made(7) } } else { No };
+  other = made(5);
+  c = match e { Has { v } => v, _ => other };
+  f = fn() -> integer { c.x };
+  f() * 10 + other.x
+}
+fn test_a_match_over_a_payload() { assert("{payload(true)} {payload(false)}" == "75 55", "{payload(true)} {payload(false)}"); }
+
+fn from_a_parameter(w: vector<V>, other: V, at: integer) -> integer {
+  c = w[at] ?? other;
+  f = fn() -> integer { c.x };
+  f()
+}
+fn test_a_parameters_element() {
+  w = [made(7)];
+  other = made(5);
+  a = from_a_parameter(w, other, 0);
+  b = from_a_parameter(w, other, 3);
+  assert("{a} {b} {w[0].x} {other.x}" == "7 5 7 5", "{a} {b} {w[0].x} {other.x}");
+}
+
+fn each_pass(there: boolean) -> integer {
+  b = box(there);
+  w = [made(7)];
+  r = 0;
+  for i in 0..3 {
+    c = w[i] ?? made(9);
+    f = fn() -> integer { c.x };
+    p = b.t?.v;
+    g = fn() -> integer { p.x };
+    r = r * 100 + f() * 10 + g();
+  }
+  r
+}
+fn test_each_pass_of_a_loop() { assert("{each_pass(true)} {each_pass(false)}" == "779797 709090", "{each_pass(true)} {each_pass(false)}"); }
+
+fn optional_each_pass(there: boolean) -> integer {
+  w = [box(there)];
+  r = 0;
+  for _i in 0..2 {
+    c = w[0]?.v;
+    f = fn() -> integer { if c == null { 3 } else { c!.x } };
+    r = r * 10 + f();
+  }
+  r
+}
+fn test_an_optional_part_on_each_pass() {
+  assert("{optional_each_pass(true)} {optional_each_pass(false)}" == "77 33", "{optional_each_pass(true)} {optional_each_pass(false)}");
+}
+
+fn handed_out(at: integer) -> fn() -> integer {
+  w = [made(7)];
+  c = w[at] ?? made(9);
+  fn() -> integer { c.x }
+}
+fn test_a_closure_handed_out() {
+  f = handed_out(0);
+  g = handed_out(2);
+  assert("{f()} {g()} {f()}" == "7 9 7", "{f()} {g()} {f()}");
+}
+
+// Right before as well: the bind of one place, whose container the closure may take over.
+fn test_one_place() {
+  w = [made(7), made(8)];
+  c = w[1]!;
+  f = fn() -> integer { c.x };
+  assert("{f()} {w[0].x}" == "8 7", "{f()} {w[0].x}");
+}
