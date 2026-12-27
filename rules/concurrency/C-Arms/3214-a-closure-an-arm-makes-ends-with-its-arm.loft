@@ -1,0 +1,134 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3214, `@FR-C-Arms` / `@FR-L-CapOwn` / `@FR-O-Complete` — a closure made in an arm of a
+// `parallel { }` block over a value from outside the block answers as one made outside an arm
+// does, and leaves nothing behind.  The copy of an element such a closure keeps had no release.
+//
+// Axes it MOVES: what the closure keeps (an element of an outer list, an outer record, text,
+// number and list, a local of the arm, a loop's element), where it is held (a local, an argument,
+// a field, a field given one closure or another on two paths), the kind of function around the
+// block (plain, a generic's instance), and how often it is made (once, each pass).
+// Axes it HOLDS FIXED: no closure writes what it keeps (an arm may not), and each arm asserts
+// for itself.  Every value is written by hand.
+//
+// @catches: LOFT_NO_ARM_BODY — what an arm's closures keep is never released.
+// @falsified-at: 7a55ad76c6 — interpret leak 4 -> none, native leak 4 -> none; under `--tests` 2 of 4 tests fail -> 0 on both backends
+//   CHANNEL: the leaked stores.
+//   ARMED: LOFT_LEAK_CHECK=1, LOFT_NATIVE_LEAK_CHECK=1.
+//   WITNESS: "4 stores not freed at program exit: kt=109 main_vector<P3214>×2, …".
+//   HOLDS: the exit, the assertions, panics and refusals are clean on both trees and both backends.
+//
+// Cross-backend; `main` runs every cell so the leak gate reads the file.
+
+struct P3214 { x: integer, t: text }
+struct H3214 { f: fn(integer) -> integer, k: integer }
+
+fn ask3214(f: fn(integer) -> integer, n: integer) -> integer { f(n) + 1 }
+
+#test
+fn test_a_closure_over_what_is_around_the_block() {
+  v = [P3214 { x: 1, t: "a" }, P3214 { x: 2, t: "bb" }];
+  r = P3214 { x: 7, t: "seven" };
+  s = "word";
+  l = [4, 5, 6];
+  parallel {
+    {
+      p = v[0];
+      f = fn(n: integer) -> integer { p.x + n };
+      assert(f(3) == 4, "an element: {f(3)}");
+      g = fn(n: integer) -> text { "{v[n]!.t}{s}" };
+      assert(g(1) == "bbword", "a list and a text: {g(1)}");
+    }
+    {
+      f = fn(n: integer) -> integer { r.x * n };
+      assert(ask3214(f, 3) == 22, "a record, as an argument: {ask3214(f, 3)}");
+      assert(ask3214(fn(n: integer) -> integer { l[n]! + len(r.t) }, 2) == 12, "made as an argument");
+    }
+  }
+  assert("{v[0]!.x}{v[1]!.t}{r.t}{s}{len(l)}" == "1bbsevenword3", "what is around the block");
+}
+
+#test
+fn test_a_closure_of_each_pass() {
+  v = [P3214 { x: 1, t: "a" }, P3214 { x: 2, t: "bb" }, P3214 { x: 3, t: "ccc" }];
+  parallel {
+    {
+      seen = 0;
+      for p in v {
+        f = fn(n: integer) -> integer { p.x * n + len(p.t) };
+        seen = seen * 100 + f(10);
+      }
+      assert(seen == 112233, "each pass: {seen}");
+    }
+    {
+      held: H3214? = null;
+      for i in 0..3 {
+        own = P3214 { x: i * 10, t: "o" };
+        held = H3214 { f: fn(n: integer) -> integer { own.x + n }, k: i };
+      }
+      if held == null { panic("nothing kept"); }
+      assert((held.f)(1) == 21 && held.k == 2, "kept in a field");
+    }
+  }
+}
+
+fn first3214() -> integer {
+  p = P3214 { x: 3, t: "three" };
+  h = H3214 { f: fn(n: integer) -> integer { p.x + n }, k: 1 };
+  (h.f)(2)
+}
+
+// Two closures of two paths in one field share its record, with a slot of its own for the capture
+// whose name another function's closure took first.
+#test
+fn test_a_field_given_one_closure_or_another() {
+  assert(first3214() == 5, "outside an arm: {first3214()}");
+  for c in 0..2 {
+    parallel {
+      {
+        o = P3214 { x: 10, t: "o" };
+        h = H3214 { f: fn(n: integer) -> integer { o.x + n }, k: 1 };
+        if c == 1 {
+          p = P3214 { x: 4, t: "p" };
+          h = H3214 { f: fn(n: integer) -> integer { p.x * n + o.x }, k: 2 };
+        }
+        assert((h.f)(3) == if c == 1 { 22 } else { 13 }, "path {c}: {(h.f)(3)}");
+        assert(h.k == c + 1, "the field beside it: {h.k}");
+      }
+      {
+        o = "text";
+        assert(len(o) == 4);
+      }
+    }
+  }
+}
+
+fn both3214<T>(z: T) -> T {
+  w = z;
+  parallel {
+    {
+      p = P3214 { x: 4, t: "p" };
+      h = H3214 { f: fn(n: integer) -> integer { p.x * n }, k: 1 };
+      assert((h.f)(2) == 8, "in a generic: {(h.f)(2)}");
+    }
+    {
+      plain = fn(n: integer) -> integer { n + 1 };
+      assert(plain(1) == 2);
+    }
+  }
+  w
+}
+
+#test
+fn test_a_closure_in_an_arm_of_a_generic() {
+  assert(both3214("s") == "s");
+  assert(both3214(5) == 5);
+}
+
+fn main() {
+  test_a_closure_over_what_is_around_the_block();
+  test_a_closure_of_each_pass();
+  test_a_field_given_one_closure_or_another();
+  test_a_closure_in_an_arm_of_a_generic();
+}
