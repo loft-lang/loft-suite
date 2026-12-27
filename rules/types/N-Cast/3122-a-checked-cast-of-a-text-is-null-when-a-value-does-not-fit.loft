@@ -1,0 +1,95 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A CHECKED CAST OF A TEXT IS NULL WHEN A VALUE DOES NOT FIT (`@FR-N-Cast`, its checked form
+// `as T?`; loft#3122).
+//
+// It answered a record with the type's defaults in the places that did not fit, and a record for
+// a text that was no JSON at all.
+// Axes it MOVES: the target (a record, a struct enum, a vector of records, integers, enums); the
+// misfit (a wrong kind, a name no variant has, no JSON, an empty text, `null`); its depth (the
+// top, a field of a field, a row); the form (`as T?`, `as T ?? d`, `(t as T?) ?? d`, an early
+// return); what is no misfit (a field left out, an extra one, an empty list, loft's bare keys).
+// Values by hand.
+//
+// CHANNEL: the asserts and the leak check, on both backends.
+// WITNESS: `t as Conf?` is a record there for a port that is no number.
+// ARMED: LOFT_LEAK_CHECK=1 for the leaks.
+// @falsified-at: f5688e67f3 — interpret exit 1 -> 0, interpret 3 assertion failures -> 0, native exit 1 -> 0, native 6 assertion failures -> 0
+// HOLDS: `test_fits` and `test_without_the_mark`.
+
+enum Col { Red, Blue }
+enum Shape { Circle { r: integer }, Sq { s: integer, name: text } }
+struct In { a: integer, t: text }
+struct Conf { port: integer, host: text }
+struct Big { id: integer, inner: In, rows: vector<In>, sh: Shape }
+
+const GOOD = "{{\"port\":80,\"host\":\"a\"}}";
+const BAD = "{{\"port\":\"x\",\"host\":\"a\"}}";
+const HEAD = "{{\"id\":1,\"inner\":{{\"a\":2}}";
+const CIRCLE = "\"sh\":{{\"Circle\":{{\"r\":4}}}}}}";
+
+fn port(t: text) -> integer { k = t as Conf? ?? return -1; k.port }
+fn conf(t: text) -> Conf? { t as Conf? }
+
+fn test_fits() {
+  a = GOOD as Conf?;
+  assert(a != null && a.port == 80, "every value fits: {a}");
+  b = "{{\"port\":81}}" as Conf?;
+  assert(b != null && b.port == 81 && b.host == "", "a field left out: {b}");
+  c = "{{\"port\":82,\"z\":1}}" as Conf?;
+  assert(c != null && c.port == 82, "an extra field: {c}");
+  d = "{{port:83,host:\"a\"}}" as Conf?;
+  assert(d != null && d.port == 83, "bare keys: {d}");
+  e = "[]" as vector<In>?;
+  assert(e != null && len(e) == 0, "an empty list: {e}");
+  f = "[{{\"a\":1}},{{\"a\":2}}]" as vector<In>?;
+  assert(f != null && len(f) == 2, "rows that lack a field: {f}");
+  g = "{HEAD},\"rows\":[{{\"a\":3}}],{CIRCLE}" as Big?;
+  assert(g != null && g.inner.a == 2 && len(g.rows) == 1, "a nested record: {g}");
+  assert(json_errors() == "", "no error: {json_errors()}");
+}
+
+fn test_misfits() {
+  for t in [BAD, "no json", "", "[1]", "null", "{{port:\"x\"}}"] {
+    assert(t as Conf? == null, "a record from {t}");
+    assert(conf(t) == null, "returned, from {t}");
+    assert(port(t) == -1, "an early return, from {t}");
+  }
+  assert(BAD as Conf? == null && json_errors() != "", "the reason stays readable");
+  assert("{HEAD.replace("2", "\"x\"")},{CIRCLE}" as Big? == null, "a field of a field");
+  assert("{HEAD},\"rows\":[{{\"a\":3}},{{\"a\":\"x\"}}],{CIRCLE}" as Big? == null, "a row of a field");
+  for t in ["{{\"Circle\":{{\"r\":\"x\"}}}}", "{{\"Oval\":{{\"r\":1}}}}", "7", "null"] {
+    assert(t as Shape? == null, "a struct enum from {t}");
+  }
+}
+
+fn test_vectors() {
+  assert("[{{\"a\":1}},{{\"a\":\"x\"}}]" as vector<In>? == null, "one bad row");
+  assert("[1,\"x\"]" as vector<integer>? == null, "one bad number");
+  assert("[\"Red\",\"Pink\"]" as vector<Col>? == null, "a name no variant has");
+  assert("[{{\"Oval\":{{\"r\":1}}}}]" as vector<Shape>? == null, "a tag no variant has");
+  assert("{{\"a\":1}}" as vector<In>? == null, "no list");
+}
+
+fn test_a_default_takes_its_place() {
+  for i in 0..3 {
+    a = BAD as Conf? ?? Conf { port: i, host: "d" };
+    b = (BAD as Conf?) ?? Conf { port: i + 10, host: "d" };
+    c = BAD as Conf ?? Conf { port: i + 20, host: "d" };
+    assert(a.port == i && b.port == i + 10 && c.port == i + 20, "round {i}: {a} {b} {c}");
+    v = "[1,\"x\"]" as vector<integer> ?? [i, i];
+    assert(len(v) == 2 && v[0] == i, "a vector's default: {v}");
+    s = "{{\"Oval\":{{\"r\":1}}}}" as Shape ?? Circle { r: i };
+    assert("{s}" == "Circle {{r:{i}}}", "a struct enum's default: {s}");
+  }
+}
+
+fn test_without_the_mark() {
+  a = BAD as Conf;
+  assert(a.host == "a" && len(a#errors) == 1, "what fits is kept: {a}");
+  b = Conf.parse(BAD);
+  assert(b.host == "a" && len(b#errors) == 1, "by parse too: {b}");
+  v = "[{{\"a\":1}},{{\"a\":\"x\"}}]" as vector<In>;
+  assert(len(v) == 2 && len(v#errors) == 1, "every row is kept: {v}");
+}
