@@ -1,0 +1,88 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3150 — `@FR-Col-Assign`: a keyed field written in a struct literal takes what its assignment
+// takes: a list, a collection of its own type and a vector of its element, each also through a link,
+// `null` where the field is nullable, and records of an enum variant.  A hash moves into a hash under
+// another key.
+//
+// Axes this file MOVES:  the value (literal list, local, field, call, comprehension, link to a hash
+//                        and to a vector, null), the field (`hash`, `sorted`, `index`, nullable), the
+//                        literal (plain, nested, generic, from a `..base`).
+// Axes it HOLDS FIXED:   one key field, integer or text.
+//
+// @falsified-at: 7a55ad76c6 — by hand, on both backends.
+//   CHANNEL: panic — a store access out of bounds where the literal reads a link to a hash.
+//   WITNESS: `linked_hash`.
+// HOLDS: leak and free-refusal are clean on the cured tree.
+
+struct E { nr: integer, t: text }
+struct Hash { h: hash<E[nr]>, z: integer = 0 }
+struct ByText { h: hash<E[t]> }
+struct Sorted { s: sorted<E[nr]> }
+struct Index { i: index<E[nr]> }
+struct Maybe { h: hash<E[nr]>? }
+struct Outer { inner: Hash }
+struct Pair<T> { h: hash<E[nr]>, v: T }
+enum Shape { Circle { score: integer }, Box { w: integer } }
+struct Circles { c: sorted<Circle[score]> }
+
+fn rows(n: integer) -> vector<E> { [for i in 0..n { E { nr: i, t: "r{i}" } }] }
+fn table(n: integer) -> hash<E[nr]> { h = Hash { }; for i in 0..n { h.h += [E { nr: i, t: "t{i}" }]; } h.h }
+fn linked_hash(h: &hash<E[nr]>) -> Hash { h += [E { nr: 5, t: "five" }]; Hash { h: h } }
+fn linked_list(v: &vector<E>) -> Hash { v += [E { nr: 6, t: "six" }]; Hash { h: v } }
+fn at(h: Hash, n: integer) -> text { h.h[n]?.t ?? "-" }
+
+#test
+fn test_the_values_an_assignment_takes() {
+  a = Hash { h: [E { nr: 1, t: "a" }, E { nr: 2, t: "b" }] };
+  b = Hash { h: a.h };
+  c = Hash { h: rows(3) };
+  d = Hash { h: table(3) };
+  v = rows(4);
+  e = Hash { h: v };
+  f = Hash { h: [for i in 3..6 { E { nr: i, t: "c{i}" } }] };
+  got = "{at(b, 1)}{at(b, 2)} {at(c, 2)} {at(d, 2)} {at(e, 3)} {at(f, 5)} {len(a.h)}{len(v)}";
+  assert(got == "ab r2 t2 r3 c5 24", "values: {got}");
+}
+
+#test
+fn test_a_link_is_read_through() {
+  a = Hash { h: [E { nr: 1, t: "a" }] };
+  b = linked_hash(a.h);
+  v = [E { nr: 2, t: "b" }];
+  c = linked_list(v);
+  got = "{at(b, 1)} {at(b, 5)} {at(c, 2)} {at(c, 6)} {len(a.h)}{len(v)}";
+  assert(got == "a five b six 22", "links: {got}");
+}
+
+#test
+fn test_the_other_fields_and_literals() {
+  s = Sorted { s: rows(3) };
+  i = Index { i: rows(3) };
+  order = "";
+  for e in Sorted { s: s.s }.s { order += e.t; }
+  for e in Index { i: i.i }.i { order += e.t; }
+  assert(order == "r0r1r2r0r1r2", "order: {order}");
+  none = Maybe { h: null };
+  some = Maybe { h: rows(1) };
+  assert(none.h == null, "a null keyed field is absent");
+  assert(some.h != null, "a filled one is there");
+  t = ByText { h: table(9) };
+  assert("{t.h["t0"]?.nr ?? -1}{t.h["t8"]?.nr ?? -1} {len(t.h)}" == "08 9", "another key: {len(t.h)}");
+  o = Outer { inner: Hash { h: rows(2) } };
+  p = Pair { h: rows(2), v: "g" };
+  q = Hash { h: rows(8), ..o.inner };
+  assert("{at(o.inner, 1)} {p.h[1]?.t ?? "-"} {at(q, 7)}" == "r1 r1 r7", "literals: {at(q, 7)}");
+}
+
+#test
+fn test_records_of_a_variant() {
+  v = [Circle { score: 4 }, Circle { score: 3 }];
+  a = Circles { c: [Circle { score: 2 }, Circle { score: 1 }] };
+  b = Circles { c: v };
+  got = "";
+  for c in a.c { got += "{c.score}"; }
+  for c in b.c { got += "{c.score}"; }
+  assert(got == "1234", "variants: {got}");
+}
