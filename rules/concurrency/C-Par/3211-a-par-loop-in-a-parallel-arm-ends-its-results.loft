@@ -1,0 +1,140 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3211, `@FR-C-Par` / `@FR-C-Arms` / `@FR-O-Complete` — a `par` loop inside an arm of a
+// `parallel { }` block ends its results on every way out of it, as one outside an arm does.
+// They were left standing, so an outer `par` loop in the same arm read the inner loop's rows,
+// and a compiled program lost the memory of each such loop.
+//
+// Axes it MOVES: what follows the loop left (a `par` loop around it, a second loop, the end of the
+// arm), the way out (past the last row, a break of the loop, a break and a continue of a loop
+// around it), the result's type (integer, record, vector, function), how many `par` loops
+// are left at once (1, 2), and an arm inside an arm.
+// Axes it HOLDS FIXED: an arm writes no enclosing variable, so each cell asserts inside its arm;
+// the second arm of each block is there for the block alone.  Every value is written by hand.
+//
+// Each arm names its text for itself, and no result is a text: two arms with one name, and a
+// text bound in a loop of an arm, are loft#3215.
+//
+// Cross-backend; `main` runs every cell so the leak gate reads the file.
+//
+// @catches: LOFT_NO_PAR_ARM_DROP — the switch leaves the results of every `par` loop in an arm standing.
+// @falsified-at: 4f46e552e7 — interpret exit 1 -> 0, interpret 3 assertion failures -> 0, native exit 1 -> 0, native 3 assertion failures -> 0
+//   CHANNEL: the assertions, inside the arms.
+//   ARMED: nothing.
+//   WITNESS: under `--tests` the control fails 3 of 3 tests on both backends:
+//   "integers: -1,-2,-3,2;-1,-2,-3,-2;-1,-2,-3,-3;", where the outer results are 2, 4 and 6.
+//   HOLDS: panics, refusals and leaked stores are clean on both trees and both backends.
+
+struct S3211 { n: integer, t: text }
+
+fn two3211(x: integer) -> integer { x * 2 }
+fn neg3211(x: integer) -> integer { 0 - x }
+fn rec3211(x: integer) -> S3211 { S3211 { n: x + 50, t: "r{x}" } }
+fn oth3211(x: integer) -> S3211 { S3211 { n: x, t: "s{x}" } }
+fn vec3211(x: integer) -> vector<text> { ["v{x}", "w{x}"] }
+fn fun3211(x: integer) -> fn(integer) -> integer {
+  if x == 2 { fn(q: integer) -> integer { q + 200 } } else { fn(q: integer) -> integer { q + 100 } }
+}
+
+#test
+fn test_a_par_loop_in_a_par_loop() {
+  v = [1, 2, 3];
+  parallel {
+    {
+      ints = "";
+      for r in v par(d = two3211(r), 2) {
+        for q in v par(e = neg3211(q), 2) { ints += "{e},"; }
+        ints += "{d};";
+      }
+      assert(ints == "-1,-2,-3,2;-1,-2,-3,4;-1,-2,-3,6;", "integers: {ints}");
+    }
+    {
+      recs = "";
+      for r in v par(d = rec3211(r), 2) {
+        for q in v par(e = oth3211(q), 2) { if q == 2 { recs += "{e.t}{e.n},"; } }
+        recs += "{d.t}{d.n};";
+      }
+      assert(recs == "s22,r151;s22,r252;s22,r353;", "records: {recs}");
+    }
+  }
+}
+
+#test
+fn test_the_inner_loop_is_left() {
+  v = [1, 2, 3];
+  parallel {
+    {
+      left = "";
+      for r in v par(d = two3211(r), 2) {
+        for q in v par(e = neg3211(q), 2) { if q == 2 { break; } left += "{e},"; }
+        left += "{d};";
+      }
+      assert(left == "-1,2;-1,4;-1,6;", "a break: {left}");
+    }
+    {
+      between = "";
+      for r in v par(d = rec3211(r), 2) {
+        for o in 0..3 {
+          for q in v par(e = oth3211(q), 2) {
+            if q == 2 { if o == 1 { o#break; } o#continue; }
+            between += "{o}{e.t},";
+          }
+          between += "never";
+        }
+        between += "{d.t};";
+      }
+      assert(between == "0s1,1s1,r1;0s1,1s1,r2;0s1,1s1,r3;", "a loop between: {between}");
+    }
+    {
+      both = "";
+      for r in v par(d = two3211(r), 2) {
+        for o in 0..2 {
+          for q in v par(e = neg3211(q), 2) {
+            for p in v par(g = vec3211(p), 2) {
+              if p == 2 { o#continue; }
+              both += "{o}{e}{g[1]},";
+            }
+          }
+        }
+        both += "{d};";
+      }
+      assert(both == "0-1w1,1-1w1,2;0-1w1,1-1w1,4;0-1w1,1-1w1,6;", "two at once: {both}");
+    }
+  }
+}
+
+#test
+fn test_what_follows_the_loop() {
+  v = [1, 2, 3];
+  parallel {
+    {
+      sum = 0;
+      for round in 0..5 {
+        for r in v par(d = fun3211(r), 2) { sum += d(r); }
+        for r in v par(d = vec3211(r), 2) { sum += len(d); }
+        assert(round < 5, "round {round}");
+      }
+      // A round: 101 + 202 + 103, and three lists of two.
+      assert(sum == 2060, "one after another: {sum}");
+    }
+    parallel {
+      {
+        deep = 0;
+        for far in v par(outer = two3211(far), 2) {
+          for near in v par(inner = neg3211(near), 2) { deep = deep * 10 - inner; }
+          deep = deep * 10 + outer;
+        }
+        // Each round writes 1, 2, 3 and then its own result: 2, 4, 6.
+        assert(deep == 123212341236, "an arm in an arm: {deep}");
+      }
+      { one = 1; assert(one == 1, "one"); }
+    }
+  }
+}
+
+fn main() {
+  test_a_par_loop_in_a_par_loop();
+  test_the_inner_loop_is_left();
+  test_what_follows_the_loop();
+}
