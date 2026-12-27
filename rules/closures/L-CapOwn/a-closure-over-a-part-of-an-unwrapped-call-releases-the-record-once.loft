@@ -1,0 +1,127 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3182, `@FR-H-FreeTwice`, `@FR-L-CapOwn` — a closure over a part of a value (`w = m.i.xs`) holds
+// the value's store.  Where `m` itself reads a temporary (`m = made(x)!`, an element of a call's list,
+// one arm of a choice), the closure's record and the temporary do not both release that store.
+//
+// Axes it MOVES: what `m` is bound from (a `!`, a `??`, an element, a choice with one `!` arm); what
+// the closure takes (a list, a record, the value itself); where it is built (always, on one path, each
+// pass of a loop); a second closure over another part.
+// By hand: `Rec { n: x, i: { xs: [x], p: { a: x } } }` for `made(x)`; `many(x)` holds x and x + 1.
+//
+// @falsified-at: 678b5860b4 — by hand, `--tests` on each backend: 4 failed -> 0 failed.
+// ARMED: `LOFT_POISON=1`.
+// CHANNEL: the store's own guard against a second release, and the leak check.
+// WITNESS: "Double free store".
+// HOLDS: none.
+
+struct Point { a: integer }
+
+struct In { xs: vector<integer>, p: Point }
+
+struct Rec { n: integer, i: In }
+
+fn value(x: integer) -> Rec { Rec { n: x, i: In { xs: [x], p: Point { a: x } } } }
+
+fn made(x: integer) -> Rec? { if x < 0 { return null; } value(x) }
+
+fn many(x: integer) -> vector<Rec> { [value(x), value(x + 1)] }
+
+fn unwrapped(x: integer) -> integer {
+  m = made(x)!;
+  w = m.i.xs;
+  h = fn() -> integer { w[0]! + len(w) };
+  h() * 100 + m.n
+}
+
+fn with_default(x: integer) -> integer {
+  m = made(x) ?? value(3);
+  q = m.i.p;
+  h = fn() -> integer { q.a };
+  h() * 100 + m.n
+}
+
+fn element(x: integer) -> integer {
+  m = many(x)[1]!;
+  w = m.i.xs;
+  h = fn() -> integer { w[0]! };
+  h() * 100 + m.n
+}
+
+fn on_one_path(x: integer, c: boolean) -> integer {
+  m = made(x)!;
+  w = m.i.xs;
+  r = 0;
+  if c {
+    h = fn() -> integer { w[0]! };
+    r = h();
+  }
+  r * 100 + m.n
+}
+
+fn choice_on_one_path(x: integer, c: boolean) -> integer {
+  m = if x == 7 { made(x)! } else { value(x) };
+  r = 0;
+  if c {
+    h = fn() -> integer { m.n };
+    r = h();
+  }
+  r * 100 + m.n
+}
+
+fn each_pass(n: integer) -> integer {
+  r = 0;
+  for x in 1..n {
+    m = made(x)!;
+    w = m.i.xs;
+    h = fn() -> integer { w[0]! };
+    r += h() * 10 + m.n;
+  }
+  r
+}
+
+fn two_closures(x: integer) -> integer {
+  m = made(x)!;
+  w = m.i.xs;
+  q = m.i.p;
+  g = fn() -> integer { w[0]! };
+  h = fn() -> integer { q.a + 1 };
+  g() * 100 + h()
+}
+
+#test
+fn a_list_of_an_unwrapped_call() {
+  assert("{unwrapped(7)} {unwrapped(8)}" == "807 908", "unwrapped: {unwrapped(7)} {unwrapped(8)}");
+}
+
+#test
+fn a_record_of_a_call_with_a_default() {
+  assert("{with_default(7)} {with_default(-1)}" == "707 303", "default: {with_default(7)} {with_default(-1)}");
+}
+
+#test
+fn a_list_of_an_element() {
+  assert("{element(7)} {element(8)}" == "808 909", "element: {element(7)} {element(8)}");
+}
+
+#test
+fn a_closure_on_one_path() {
+  assert("{on_one_path(7, true)} {on_one_path(8, false)}" == "707 8", "path: {on_one_path(7, true)} {on_one_path(8, false)}");
+}
+
+#test
+fn a_choice_captured_on_one_path() {
+  assert("{choice_on_one_path(7, true)} {choice_on_one_path(8, true)}" == "707 808", "built: {choice_on_one_path(7, true)} {choice_on_one_path(8, true)}");
+  assert("{choice_on_one_path(7, false)} {choice_on_one_path(8, false)}" == "7 8", "not built: {choice_on_one_path(7, false)} {choice_on_one_path(8, false)}");
+}
+
+#test
+fn a_closure_each_pass() {
+  assert(each_pass(4) == 66, "passes: {each_pass(4)}");
+}
+
+#test
+fn two_closures_over_two_parts() {
+  assert("{two_closures(7)} {two_closures(8)}" == "708 809", "two: {two_closures(7)} {two_closures(8)}");
+}
