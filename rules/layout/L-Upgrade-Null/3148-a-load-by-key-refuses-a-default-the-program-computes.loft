@@ -15,33 +15,41 @@
 // CHANNEL: the asserts.
 // ARMED: no instrument.
 // WITNESS: each message names the loader, its answer and the length it left.
+// HOLDS: record 8 loads by key from the same store, and a fixed default is given by key.
 
 struct Was { id: integer, n: integer? }
 struct Row { id: integer, n: integer = $.id * 10 }
 struct Set { id: integer, n: integer = 3 }
 
-fn older(p: text, name: text) {
-  h: hash<Was[id]> = [Was { id: 7, n: null }, Was { id: 8, n: 5 }];
-  assert(store_persist_copy(h, p), "the records are written");
-  if name == "Row" {
-    r: hash<Row[id]> = [];
-    assert(store_persist_copy(r, "{p}.now"), "the sidecar is written");
-  } else {
-    s: hash<Set[id]> = [];
-    assert(store_persist_copy(s, "{p}.now"), "the sidecar is written");
-  }
+// A variant's field, and a field whose default is a variant with such a field.
+fn seven() -> integer { 7 }
+enum F { G { n: integer? }, H }
+struct WasHeld { id: integer, e: F? }
+enum E { V { n: integer = seven() }, U }
+struct Held { id: integer, e: E }
+
+// Gives the store at `p` the sidecar written at `{p}.now`, with `facts` added.
+fn older(p: text, facts: text) {
   sidecar = file("{p}.now.dschema").content() ?? "";
   assert(sidecar.contains("--facts--"), "a sidecar has facts: {sidecar}");
   _ = delete("{p}.now");
   _ = delete("{p}.now.dschema");
   _ = delete("{p}.dschema");
   out = file("{p}.dschema");
-  assert(out.write("{sidecar}{name}.n\tnullable\n"), "the older sidecar is written");
+  assert(out.write("{sidecar}{facts}"), "the older sidecar is written");
+}
+
+fn rows(p: text) {
+  h: hash<Was[id]> = [Was { id: 7, n: null }, Was { id: 8, n: 5 }];
+  assert(store_persist_copy(h, p), "the records are written");
 }
 
 fn test_a_computed_default() {
   p = "{temp_dir() ?? "/tmp"}/loft_3148k_{now()}_{ticks()}.store";
-  older(p, "Row");
+  rows(p);
+  now_rows: hash<Row[id]> = [];
+  assert(store_persist_copy(now_rows, "{p}.now"), "the sidecar is written");
+  older(p, "Row.n\tnullable\n");
   h: hash<Row[id]> = [];
   got = store_load_key(h, p, 7);
   assert(!got && len(h) == 0, "by key: {got}, {len(h)} loaded");
@@ -65,10 +73,35 @@ fn test_a_computed_default() {
 
 fn test_a_fixed_default() {
   p = "{temp_dir() ?? "/tmp"}/loft_3148f_{now()}_{ticks()}.store";
-  older(p, "Set");
+  rows(p);
+  now_rows: hash<Set[id]> = [];
+  assert(store_persist_copy(now_rows, "{p}.now"), "the sidecar is written");
+  older(p, "Set.n\tnullable\n");
   h: hash<Set[id]> = [];
   both = store_load_keys(h, p, [8, 7]);
   assert(both == 2 && h[7]?.n == 3 && h[8]?.n == 5, "by keys: {both}, {h}");
+  _ = delete(p);
+  _ = delete("{p}.dschema");
+}
+
+fn test_a_default_of_a_variant() {
+  p = "{temp_dir() ?? "/tmp"}/loft_3148v_{now()}_{ticks()}.store";
+  was: hash<WasHeld[id]> = [
+    WasHeld { id: 7, e: G { n: null } }, WasHeld { id: 8, e: G { n: 5 } }, WasHeld { id: 9, e: H }, WasHeld { id: 10, e: null }
+  ];
+  assert(store_persist_copy(was, p), "the records are written");
+  now_rows: hash<Held[id]> = [];
+  assert(store_persist_copy(now_rows, "{p}.now"), "the sidecar is written");
+  older(p, "Held.e\tnullable\nV.n\tnullable\n");
+  h: hash<Held[id]> = [];
+  for id in [7, 10] {
+    got = store_load_key(h, p, id);
+    assert(!got && len(h) == 0, "record {id} by key: {got}, {h}");
+  }
+  both = store_load_keys(h, p, [8, 9]);
+  assert(both == 2 && "{h[8]!.e} {h[9]!.e}" == "V {{n:5}} U {{}}", "records with their own values: {both}, {h}");
+  w: hash<Held[id]> = [];
+  assert(store_load(w, p) && "{w[7]!.e} {w[8]!.e} {w[9]!.e} {w[10]!.e}" == "V {{n:7}} V {{n:5}} U {{}} V {{n:7}}", "the whole store: {w}");
   _ = delete(p);
   _ = delete("{p}.dschema");
 }
