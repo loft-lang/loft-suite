@@ -1,0 +1,142 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-L-CapOwn`, `@FR-L-CapHeap` — a closure and its frame share a captured list, and a write of
+// either is seen by both, also where the list was read out of a value that has no name
+// (`w = maybe(x)!.mid.xs`).  `w` is a value of its own from its bind on, as `m = maybe(x)!;
+// w = m.mid.xs` makes it.
+//
+// Axes it MOVES: the value (a checked call, a `??`, a choice of two calls, an element of a call's
+// list, a tuple's member, a literal); one and two fields deep; the part (numbers, texts, records, a
+// record); who writes (the closure, the frame behind it, nobody); the closure called twice, passed on,
+// returned, built in one arm, beside a second one, in each pass of a loop.
+// By hand: `made(x)` holds [x, 5], and [x] one record deeper.
+//
+// @falsified-at: 980a09f3b5 — by hand, `--tests` on each backend: the file is refused, 16 errors.
+// ARMED: no instrument.
+// CHANNEL: the compiler's refusal of the file.
+// WITNESS: "a closure made in this loop cannot be kept after its pass", of `w`, `v` and `u`, where no
+//   loop is.
+// HOLDS: none; each test alone is refused as well.
+
+struct Pt { a: integer }
+struct Mid { xs: vector<integer>, ts: vector<text>, ps: vector<Pt>, one: Pt }
+struct Top { xs: vector<integer>, mid: Mid }
+
+fn made(x: integer) -> Top {
+  Top {
+    xs: [x, 5],
+    mid: Mid { xs: [x], ts: ["t{x}"], ps: [Pt { a: x }], one: Pt { a: x + 20 } }
+  }
+}
+fn maybe(x: integer) -> Top? { if x < 0 { return null; } made(x) }
+fn many(x: integer) -> vector<Top> { [made(x)] }
+fn twice(h: fn()) { h(); h(); }
+
+// Reads after each call, so a released store holds something else.
+fn fill() -> integer { k = [90, 91, 92]; len(k) }
+
+fn counted(x: integer) -> fn() -> text {
+  w = maybe(x)!.mid.xs;
+  fn() -> text { w += [9]; "{w}" }
+}
+
+#test
+fn a_checked_call() {
+  w = maybe(7)!.mid.xs;
+  h = fn() { w += [9]; };
+  h();
+  h();
+  assert(fill() == 3 && "{w}" == "[7,9,9]", "two fields deep: {w}");
+  v = maybe(7)!.xs;
+  g = fn() { v += [9]; };
+  twice(g);
+  assert(fill() == 3 && "{v}" == "[7,5,9,9]", "one field deep, passed on: {v}");
+}
+
+#test
+fn the_frame_writes() {
+  w = maybe(7)!.mid.xs;
+  h = fn() -> text { "{w}" };
+  w += [9];
+  assert(h() == "[7,9]" && "{w}" == "[7,9]", "behind the closure: {h()} {w}");
+  w[0] = 4;
+  assert(h() == "[4,9]", "an element: {h()}");
+}
+
+#test
+fn a_default_and_a_choice() {
+  w = (maybe(-1) ?? made(3)).mid.xs;
+  h = fn() { w += [9]; };
+  h();
+  c = len("a") == 1;
+  v = (if c { made(1) } else { made(2) }).mid.xs;
+  g = fn() { v += [9]; };
+  g();
+  assert(fill() == 3 && "{w} {v}" == "[3,9] [1,9]", "{w} {v}");
+}
+
+#test
+fn an_element_a_member_and_a_literal() {
+  w = many(7)[0]!.mid.xs;
+  h = fn() { w += [9]; };
+  h();
+  v = (maybe(8)!, 4).0.mid.xs;
+  g = fn() { v += [9]; };
+  g();
+  u = Mid { xs: [6], ts: [], ps: [], one: Pt { a: 1 } }.xs;
+  j = fn() { u += [9]; };
+  j();
+  assert(fill() == 3 && "{w} {v} {u}" == "[7,9] [8,9] [6,9]", "{w} {v} {u}");
+}
+
+#test
+fn texts_records_and_a_record() {
+  w = maybe(7)!.mid.ts;
+  h = fn() { w += ["n"]; };
+  h();
+  v = maybe(7)!.mid.ps;
+  g = fn() { v += [Pt { a: 9 }]; };
+  g();
+  u = maybe(7)!.mid.one;
+  j = fn() { u.a = 9; };
+  j();
+  assert(fill() == 3 && "{w} {v} {u}" == "[\"t7\",\"n\"] [{{a:7}},{{a:9}}] {{a:9}}", "{w} {v} {u}");
+}
+
+#test
+fn returned_in_an_arm_and_beside_another() {
+  h = counted(7);
+  g = counted(8);
+  first = h();
+  again = h();
+  assert(fill() == 3 && "{first} {again} {g()}" == "[7,9] [7,9,9] [8,9]", "returned: {first} {again}");
+  w = maybe(7)!.mid.xs;
+  if len(w) == 1 {
+    a = fn() { w += [9]; };
+    a();
+  }
+  if len(w) == 5 {
+    a = fn() { w += [1]; };
+    a();
+  }
+  assert("{w}" == "[7,9]", "in an arm: {w}");
+  v = maybe(7)!.mid.xs;
+  j = fn() { v += [9]; };
+  k = fn() -> integer { len(v) };
+  j();
+  assert(fill() == 3 && k() == 2 && "{v}" == "[7,9]", "beside another: {k()} {v}");
+}
+
+#test
+fn in_each_pass_of_a_loop() {
+  out = "";
+  for i in 0..3 {
+    w = maybe(i)!.mid.xs;
+    h = fn() { w += [9]; };
+    h();
+    out += "{w}";
+  }
+  assert(fill() == 3 && out == "[0,9][1,9][2,9]", "{out}");
+}
+
