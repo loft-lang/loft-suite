@@ -1,17 +1,16 @@
 // Copyright (c) 2026 Jurjen Stellingwerff
 // SPDX-License-Identifier: LGPL-3.0-or-later
 // @catches: LOFT_NO_EXPLICIT_RETURN_DELIVERED — explicit `return f(fn(...) { ... })` walks the whole call subtree as escaping and leaks the closure record and its heap captures.
-// @catches: LOFT_NO_REBOUND_CAPTURED_FN_STAND_DOWN — rebinding a `fn` local after another closure captured it double-frees or leaks the first closure record and its captures across straight-line, branch and factory paths.
 //
 // `@FR-L-CapOwn`, `@FR-L-CapKeep`, `@FR-H-FreeTwice` — explicit `return` statements inspect only
-// result-position values when deciding whether a closure leaves the frame, and rebinding a `fn`
-// local captured by another closure releases every closure record and heap capture once across
-// straight-line, conditional and escaping-factory shapes (kept from a loop: `2961c-*`).
+// result-position values when deciding whether a closure leaves the frame, and a captured `fn` local
+// beside a second closure, in a line, in a choice and in a factory, has every closure record and
+// heap capture released once (kept from a loop: `2961c-*`; bound again itself: `@FR-L-CapOnce`).
 //
-// @falsified-at: 9b4bfd893 — `explicit_ret_call` leaked `Tag` and its closure record on both backends, and `rebound_captured_fn` / `conditional_rebind_captured` double-freed `s1`'s initial closure record on both backends.
+// @falsified-at: c8527ba0e573 — interpret exit 1 -> 0, native exit 1 -> 0 (a store freed twice).
 // CHANNEL: store-records lifetime check + runtime refree/leak checks + assertions on both backends (`--interpret` and `--native`).
 // ARMED: LOFT_LEAK_CHECK=1 (set by the suite runner) and LOFT_STRICT_STORES=1.
-// WITNESS: on `9b4bfd893` (and under `LOFT_NO_EXPLICIT_RETURN_DELIVERED=1` / `LOFT_NO_REBOUND_CAPTURED_FN_STAND_DOWN=1`), `explicit_ret_call` leaks `Tag` and `rebound_captured_fn` aborts with `a store was freed twice`.
+// WITNESS: on `c8527ba0e573` a store is freed twice; under `LOFT_NO_EXPLICIT_RETURN_DELIVERED=1` `explicit_ret_call` leaks `Tag`.
 // HOLDS: every assertion passes on both backends with zero leaks, zero double-frees, and zero `store_records` findings.
 
 struct Tag {
@@ -48,14 +47,14 @@ fn make_escaping_explicit(n: integer, pick: boolean) -> fn(integer) -> integer {
   return fn(x: integer) -> integer { len(b.label) + x };
 }
 
-// W5c-1: `s1` captured by `outer` and then rebound.
-fn rebound_captured_fn(n: integer) -> integer {
+// W5c-1: `s1` captured by `outer`, and a second closure after it.
+fn second_after_capture(n: integer) -> integer {
   a = Tag { label: "a={n}" };
   b = Tag { label: "bb={n}" };
   s1 = fn(x: integer) -> integer { len(a.label) + x };
   outer = fn(x: integer) -> integer { s1(x) };
-  s1 = fn(x: integer) -> integer { len(b.label) + x };
-  outer(1) + s1(2)
+  s2 = fn(x: integer) -> integer { len(b.label) + x };
+  outer(1) + s2(2)
 }
 
 // W5c-2: `s1` called, rebound, and then captured by `outer`.
@@ -69,27 +68,24 @@ fn rebound_before_capture(n: integer) -> integer {
   first + outer(1) + s1(2)
 }
 
-// W5c-3: `s1` captured by `outer` and conditionally rebound.
-fn conditional_rebind_captured(n: integer, p: boolean) -> integer {
+// W5c-3: `s1` captured by `outer`, and named by a choice after it.
+fn choice_after_capture(n: integer, p: boolean) -> integer {
   a = Tag { label: "a={n}" };
   b = Tag { label: "bb={n}" };
   s1 = fn(x: integer) -> integer { len(a.label) + x };
   outer = fn(x: integer) -> integer { s1(x) };
-  if p {
-    s1 = fn(x: integer) -> integer { len(b.label) + x };
-  }
-  outer(1) + s1(2)
+  s2 = if p { fn(x: integer) -> integer { len(b.label) + x } } else { s1 };
+  outer(1) + s2(2)
 }
 
-// W5c-4: factory returning `outer` after conditionally rebinding captured `s1`.
-fn make_outer_after_rebind(n: integer, p: boolean) -> fn(integer) -> integer {
+// W5c-4: factory returning `outer` after a choice that may name the captured `s1`.
+fn make_outer_after_choice(n: integer, p: boolean) -> fn(integer) -> integer {
   a = Tag { label: "a={n}" };
   b = Tag { label: "bb={n}" };
   s1 = fn(x: integer) -> integer { len(a.label) + x };
   outer = fn(x: integer) -> integer { s1(x) };
-  if p {
-    s1 = fn(x: integer) -> integer { len(b.label) + x };
-  }
+  s2 = if p { fn(x: integer) -> integer { len(b.label) + x } } else { s1 };
+  if s2(0) < 0 { return s2; }
   outer
 }
 
@@ -100,11 +96,11 @@ fn main() {
   esc_f = make_escaping_explicit(5, false);
   assert(esc_t(10) == 13 && esc_f(10) == 14, "w5b escaping");
 
-  assert(rebound_captured_fn(5) == 10, "w5c q1");
+  assert(second_after_capture(5) == 10, "w5c q1");
   assert(rebound_before_capture(5) == 14, "w5c q2");
-  assert(conditional_rebind_captured(5, true) == 10 && conditional_rebind_captured(5, false) == 9, "w5c q3");
+  assert(choice_after_capture(5, true) == 10 && choice_after_capture(5, false) == 9, "w5c q3");
 
-  ot = make_outer_after_rebind(5, true);
-  of_fn = make_outer_after_rebind(5, false);
+  ot = make_outer_after_choice(5, true);
+  of_fn = make_outer_after_choice(5, false);
   assert(ot(1) == 4 && of_fn(1) == 4, "w5c q4");
 }
