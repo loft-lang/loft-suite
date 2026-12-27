@@ -1,0 +1,89 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3220, `@FR-H-Drop` — a vector that a call answers and nobody names, read in the answer of a
+// function (`len(mk(i))` as the last value, `return len(mk(i));`, `mk(i)[0]!.id`), runs its elements'
+// hooks before the function answers.  The buffer was freed behind the answer and ran none.
+//
+// Axes it MOVES: how the answer is written (last value, `return`, an early `return`, an arm, a match), what
+// is read (a length, a length in a sum, an element's field, a test, a text), how many calls stand in it.
+// Axes it HOLDS FIXED: a call that mints its vector, one element.
+//
+// Each trace is the ids released, `nK` where the caller has the answer K.
+//
+// Cross-backend; `main` runs every cell so the leak gate reads the file.
+//
+// @falsified-at: f5688e67f3 — interpret and native exit 1 -> 0, one assertion failure -> 0
+//   CHANNEL: the assertion on each trace.
+//   WITNESS: `test_last_value` traces `n1,n1`: neither element ran its hook.
+//   ARMED: no instrument.
+//   HOLDS: leak and panic are unmoved; `main` stops at the first test on the control.
+// @catches: LOFT_NO_UNNAMED_VECTOR — the list read on the spot has no name, and its buffer no hook.
+fn trace_path() -> text { return "loft_3220_release_trace.tmp"; }
+
+fn note(s: text) {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  if cur != "" { cur += ","; }
+  cur += s;
+  bytes: vector<u8> = [];
+  for c in cur { bytes += [c as u8 ?? 0]; }
+  if !write_bytes(trace_path(), bytes) { println("trace write failed"); }
+}
+
+fn drain() -> text {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  empty: vector<u8> = [];
+  if !write_bytes(trace_path(), empty) { println("trace clear failed"); }
+  return cur;
+}
+
+// The harness runs the functions under test by themselves too, and those leave a trace.
+fn begin() { left = drain(); assert(len(left) < 200, "the trace of one function: {left}"); }
+fn check(want: text) { got = drain(); assert(got == want, "got {got}, want {want}"); }
+
+struct Res3220 { id: integer }
+operator drop(self: Res3220) { note("{self.id}"); }
+fn mk(i: integer) -> vector<Res3220> { [Res3220 { id: i }] }
+
+fn last_value3220(i: integer) -> integer { len(mk(i)) }
+fn returned3220(i: integer) -> integer { return len(mk(i)); }
+fn in_a_sum3220(i: integer) -> integer { len(mk(i)) + 1 }
+fn element3220(i: integer) -> integer { mk(i)[0]!.id }
+fn returned_element3220(i: integer) -> integer { return mk(i)[0]!.id; }
+fn optional_element3220(i: integer) -> integer? { mk(i)[0]?.id }
+fn early3220(i: integer) -> integer { if i == 1 { return len(mk(i)); } 7 }
+fn arm3220(i: integer) -> integer { if i == 1 { len(mk(i)) } else { len(mk(i)) + 4 } }
+fn matched3220(i: integer) -> integer { match len(mk(i)) { 1 => 11, _ => 0 } }
+fn tested3220(i: integer) -> boolean { len(mk(i)) == 1 }
+fn text3220(i: integer) -> text { "{len(mk(i))}" }
+fn two_calls3220(i: integer) -> integer { len(mk(i)) + len(mk(i + 5)) }
+
+fn test_last_value() { begin(); for i in 1..3 { n = last_value3220(i); note("n{n}"); } check("1,n1,2,n1"); }
+fn test_returned() { begin(); for i in 1..3 { n = returned3220(i); note("n{n}"); } check("1,n1,2,n1"); }
+fn test_in_a_sum() { begin(); for i in 1..3 { n = in_a_sum3220(i); note("n{n}"); } check("1,n2,2,n2"); }
+fn test_element() { begin(); for i in 1..3 { n = element3220(i); note("n{n}"); } check("1,n1,2,n2"); }
+fn test_returned_element() { begin(); for i in 1..3 { n = returned_element3220(i); note("n{n}"); } check("1,n1,2,n2"); }
+fn test_optional_element() { begin(); for i in 1..3 { n = optional_element3220(i); note("n{n}"); } check("1,n1,2,n2"); }
+fn test_early() { begin(); for i in 1..3 { n = early3220(i); note("n{n}"); } check("1,n1,n7"); }
+fn test_arm() { begin(); for i in 1..3 { n = arm3220(i); note("n{n}"); } check("1,n1,2,n5"); }
+fn test_matched() { begin(); for i in 1..3 { n = matched3220(i); note("n{n}"); } check("1,n11,2,n11"); }
+fn test_tested() { begin(); for i in 1..3 { n = tested3220(i); note("n{n}"); } check("1,ntrue,2,ntrue"); }
+fn test_text() { begin(); for i in 1..3 { n = text3220(i); note("n{n}"); } check("1,n1,2,n1"); }
+fn test_two_calls() { begin(); for i in 1..3 { n = two_calls3220(i); note("n{n}"); } check("1,6,n2,2,7,n2"); }
+
+fn main() {
+  test_last_value();
+  test_returned();
+  test_in_a_sum();
+  test_element();
+  test_returned_element();
+  test_optional_element();
+  test_early();
+  test_arm();
+  test_matched();
+  test_tested();
+  test_text();
+  test_two_calls();
+}
