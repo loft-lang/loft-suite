@@ -1,0 +1,68 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3136, loft#3135, `@FR-L-CapOwn` — THE CLOSURE A RETURN HANDS OUT IS NOT RELEASED WITH ONE THAT
+// CALLS IT.  `g` calls `f` and stays in the function; what the function returns is `f`, or a closure
+// that captures nothing.  `g`'s record goes, `f`'s goes with it only where `f` stays too.
+//
+// Axes it MOVES: what is returned (`f`, a closure without captures); where the return stands (the end,
+// one path, inside a block, inside a loop pass); whether another return follows.
+// Axes it HOLDS FIXED: `g` calls one closure, and is called before the return.
+// Values by hand: `f` answers `w.a`, `g` one more; `h` calls what came back.
+//
+// @falsified-at: 4f46e552e7 — interpret exit 1 -> 0, native exit 1 -> 0
+//   CHANNEL: a store freed twice, and the leak check, on both backends.
+//   ARMED: LOFT_LEAK_CHECK=1 LOFT_NATIVE_LEAK_CHECK=1 LOFT_POISON=1.
+//   HOLDS: every assertion passes on both backends, nothing leaks, nothing is freed twice.
+
+struct R { a: integer }
+
+fn at_the_end(n: integer) -> fn() -> integer {
+  w = R { a: n };
+  f = fn() -> integer { w.a };
+  g = fn() -> integer { f() + 1 };
+  assert_eq(g(), n + 1, "the closure that stays");
+  f
+}
+
+fn on_one_path(n: integer) -> fn() -> integer {
+  w = R { a: n };
+  f = fn() -> integer { w.a };
+  g = fn() -> integer { f() + 1 };
+  if g() == 2 { return f; }
+  fn() -> integer { 9 }
+}
+
+fn from_a_block(n: integer) -> fn() -> integer {
+  if n < 5 {
+    w = R { a: n };
+    f = fn() -> integer { w.a };
+    g = fn() -> integer { f() + 1 };
+    t = g();
+    if t > 1 { return f; }
+  }
+  fn() -> integer { 9 }
+}
+
+fn from_a_pass(n: integer) -> fn() -> integer {
+  for i in 0..n {
+    w = R { a: i };
+    f = fn() -> integer { w.a };
+    g = fn() -> integer { f() + 1 };
+    if g() == 2 { return fn() -> integer { 6 }; }
+  }
+  fn() -> integer { 9 }
+}
+
+#test
+fn the_captured_closure_leaves() {
+  h = at_the_end(1);
+  assert_eq(h(), 1, "at the end");
+  assert_eq("{on_one_path(1)()} {on_one_path(2)()}", "1 9", "on one path");
+  assert_eq("{from_a_block(0)()} {from_a_block(2)()} {from_a_block(7)()}", "9 2 9", "from a block");
+}
+
+#test
+fn neither_leaves() {
+  assert_eq("{from_a_pass(1)()} {from_a_pass(3)()}", "9 6", "from a loop pass");
+}
