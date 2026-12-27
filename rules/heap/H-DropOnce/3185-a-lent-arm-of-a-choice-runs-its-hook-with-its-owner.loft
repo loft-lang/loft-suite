@@ -1,0 +1,122 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3185, `@FR-H-DropOnce` / `@FR-B-RefType-Return` — in `y = if c { one(s) } else { make(3) }` with
+// `fn one(s: S) -> &R`, the lent arm is a view of the record in `s`: its hook runs once, where `s`
+// ends.  The arm was copied, and the hook ran for the copy too.  And in `(if c { place } else { call })!`
+// the made record's hook ran never, and the record leaked (`@FR-O-Complete`).
+//
+// Axes it MOVES: the shape of the choice, what stands beside the lent record, whether it may be absent, a
+// method and a function value, and where the value goes (a bind, a rebind, a loop, a read, an argument).
+// Axes it HOLDS FIXED: a record of one number with a hook and no copy of its own, lent from a local.
+//
+// Each trace is the ids released by a call that takes the lent arm, then by one that takes the other.
+//
+// Cross-backend; `main` runs every cell so the leak gate reads the file.
+//
+// @falsified-at: f5688e67f3 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 1 assertion failures -> 0
+// CHANNEL: the trace, identically on both backends.
+// ARMED: no instrument.  `LOFT_NO_LENT_ANSWER_COPY=1` copies the lent arm again, and
+//   `LOFT_NO_HOLDER_ARM_OWNERS=1` takes the owner from the call arm of a choice under a `!`.
+// WITNESS: with the first switch `if_else3185` releases the lent id once more; with the second
+//   `checked3185` never releases 3.  13 and 8 of the functions fail.
+// HOLDS: `bound3185` and `by_a_function_value3185` answer the same on both trees.  Leak and panic are unmoved.
+// @catches: LOFT_NO_LENT_ANSWER_COPY
+// @catches: LOFT_NO_HOLDER_ARM_OWNERS
+fn trace_path() -> text { return "loft_3185_release_trace.tmp"; }
+
+fn note(s: text) {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  if cur != "" { cur += ","; }
+  cur += s;
+  bytes: vector<u8> = [];
+  for c in cur { bytes += [c as u8 ?? 0]; }
+  if !write_bytes(trace_path(), bytes) { println("trace write failed"); }
+}
+
+fn drain() -> text {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  empty: vector<u8> = [];
+  if !write_bytes(trace_path(), empty) { println("trace clear failed"); }
+  return cur;
+}
+
+// The harness runs the functions under test by themselves too, and those leave a trace.
+fn begin() { left = drain(); assert(len(left) < 100, "the trace of one function: {left}"); }
+fn check(got: text, want: text) { assert(got == want, "got {got}, want {want}"); }
+
+struct R3185 { id: integer }
+struct S3185 { r: R3185, v: vector<R3185> }
+operator drop(self: R3185) { note("{self.id}"); }
+fn fresh3185() -> S3185 { S3185 { r: R3185 { id: 2 }, v: [R3185 { id: 1 }] } }
+fn one3185(s: S3185) -> &R3185 { s.r }
+fn first3185(s: S3185) -> const &R3185? { s.v[0] }
+fn part3185(self: S3185) -> &R3185 { self.r }
+fn make3185(i: integer) -> R3185 { R3185 { id: i } }
+fn maybe3185(i: integer) -> R3185? { if i > 0 { R3185 { id: i } } else { null } }
+fn see3185(r: const R3185) -> integer { r.id }
+
+fn bound3185() -> integer { s = fresh3185(); y = one3185(s); y.id }
+fn if_else3185(c: boolean) -> integer { s = fresh3185(); y = if c { one3185(s) } else { make3185(3) }; y.id }
+fn beside_a_literal3185(c: boolean) -> integer { s = fresh3185(); y = if c { one3185(s) } else { R3185 { id: 3 } }; y.id }
+fn beside_a_place3185(c: boolean) -> integer { s = fresh3185(); y = if c { one3185(s) } else { s.v[0]! }; y.id }
+fn under_a_default3185(c: boolean) -> integer { s = fresh3185(); y = (if c { first3185(s) } else { null }) ?? make3185(4); y.id }
+fn over_two_calls3185(c: boolean) -> integer { s = fresh3185(); y = (if c { first3185(s) } else { maybe3185(3) }) ?? R3185 { id: 5 }; y.id }
+fn checked3185(c: boolean) -> integer { s = fresh3185(); y = (if c { first3185(s) } else { maybe3185(3) })!; y.id }
+fn by_match3185(c: boolean) -> integer { s = fresh3185(); y = match c { true => one3185(s), _ => make3185(3) }; y.id }
+fn rebound3185(c: boolean) -> integer { s = fresh3185(); y = make3185(8); y = if c { one3185(s) } else { make3185(3) }; y.id }
+fn in_a_loop3185(c: boolean) -> integer { s = fresh3185(); t = 0; for i in 0..2 { y = if c { one3185(s) } else { make3185(i + 3) }; t += y.id; } t }
+fn read_in_place3185(c: boolean) -> integer { s = fresh3185(); (if c { one3185(s) } else { make3185(3) }).id }
+fn as_an_argument3185(c: boolean) -> integer { s = fresh3185(); see3185(if c { one3185(s) } else { make3185(3) }) }
+fn by_a_method3185(c: boolean) -> integer { s = fresh3185(); y = if c { s.part3185() } else { make3185(3) }; y.id }
+fn by_a_function_value3185(c: boolean) -> integer { s = fresh3185(); f = fn(q: S3185) -> &R3185 { q.r }; y = if c { f(s) } else { make3185(3) }; y.id }
+
+fn checked_places3185(c: boolean) -> integer { s = fresh3185(); y = (if c { s.v[0] } else { maybe3185(3) })!; y.id }
+fn or_return3185(c: boolean) -> integer { s = fresh3185(); y = (if c { s.v[0] } else { maybe3185(3) }) ?? return 9; y.id }
+fn checked_in_a_loop3185(c: boolean) -> integer { s = fresh3185(); t = 0; for _i in 0..2 { y = (if c { s.v[0] } else { maybe3185(3) })!; t += y.id; } t }
+fn checked_rebound3185(c: boolean) -> integer { s = fresh3185(); y = make3185(8); y = (if c { s.v[0] } else { maybe3185(3) })!; y.id }
+fn checked_as_an_argument3185(c: boolean) -> integer { s = fresh3185(); see3185((if c { s.v[0] } else { maybe3185(3) })!) }
+
+fn test_bound3185() { begin(); a = bound3185(); b = bound3185(); check("{a} {b}: {drain()}", "2 2: 1,2,1,2"); }
+fn test_if_else3185() { begin(); a = if_else3185(true); b = if_else3185(false); check("{a} {b}: {drain()}", "2 3: 1,2,3,1,2"); }
+fn test_beside_a_literal3185() { begin(); a = beside_a_literal3185(true); b = beside_a_literal3185(false); check("{a} {b}: {drain()}", "2 3: 1,2,1,2,3"); }
+fn test_beside_a_place3185() { begin(); a = beside_a_place3185(true); b = beside_a_place3185(false); check("{a} {b}: {drain()}", "2 1: 1,2,1,2"); }
+fn test_under_a_default3185() { begin(); a = under_a_default3185(true); b = under_a_default3185(false); check("{a} {b}: {drain()}", "1 4: 1,2,1,2,4"); }
+fn test_over_two_calls3185() { begin(); a = over_two_calls3185(true); b = over_two_calls3185(false); check("{a} {b}: {drain()}", "1 3: 1,2,1,2,3"); }
+fn test_checked3185() { begin(); a = checked3185(true); b = checked3185(false); check("{a} {b}: {drain()}", "1 3: 1,2,1,2,3"); }
+fn test_by_match3185() { begin(); a = by_match3185(true); b = by_match3185(false); check("{a} {b}: {drain()}", "2 3: 1,2,3,1,2"); }
+fn test_rebound3185() { begin(); a = rebound3185(true); b = rebound3185(false); check("{a} {b}: {drain()}", "2 3: 8,1,2,8,3,1,2"); }
+fn test_in_a_loop3185() { begin(); a = in_a_loop3185(true); b = in_a_loop3185(false); check("{a} {b}: {drain()}", "4 7: 1,2,3,4,1,2"); }
+fn test_read_in_place3185() { begin(); a = read_in_place3185(true); b = read_in_place3185(false); check("{a} {b}: {drain()}", "2 3: 1,2,1,2,3"); }
+fn test_as_an_argument3185() { begin(); a = as_an_argument3185(true); b = as_an_argument3185(false); check("{a} {b}: {drain()}", "2 3: 1,2,1,2,3"); }
+fn test_by_a_method3185() { begin(); a = by_a_method3185(true); b = by_a_method3185(false); check("{a} {b}: {drain()}", "2 3: 1,2,3,1,2"); }
+fn test_by_a_function_value3185() { begin(); a = by_a_function_value3185(true); b = by_a_function_value3185(false); check("{a} {b}: {drain()}", "2 3: 1,2,3,1,2"); }
+fn test_checked_places3185() { begin(); a = checked_places3185(true); b = checked_places3185(false); check("{a} {b}: {drain()}", "1 3: 1,2,1,2,3"); }
+fn test_or_return3185() { begin(); a = or_return3185(true); b = or_return3185(false); check("{a} {b}: {drain()}", "1 3: 1,2,1,2,3"); }
+fn test_checked_in_a_loop3185() { begin(); a = checked_in_a_loop3185(true); b = checked_in_a_loop3185(false); check("{a} {b}: {drain()}", "2 6: 1,2,3,1,2,3"); }
+fn test_checked_rebound3185() { begin(); a = checked_rebound3185(true); b = checked_rebound3185(false); check("{a} {b}: {drain()}", "1 3: 8,1,2,8,1,2,3"); }
+fn test_checked_as_an_argument3185() { begin(); a = checked_as_an_argument3185(true); b = checked_as_an_argument3185(false); check("{a} {b}: {drain()}", "1 3: 1,2,1,2,3"); }
+
+fn main() {
+  test_bound3185();
+  test_if_else3185();
+  test_beside_a_literal3185();
+  test_beside_a_place3185();
+  test_under_a_default3185();
+  test_over_two_calls3185();
+  test_checked3185();
+  test_by_match3185();
+  test_rebound3185();
+  test_in_a_loop3185();
+  test_read_in_place3185();
+  test_as_an_argument3185();
+  test_by_a_method3185();
+  test_by_a_function_value3185();
+  test_checked_places3185();
+  test_or_return3185();
+  test_checked_in_a_loop3185();
+  test_checked_rebound3185();
+  test_checked_as_an_argument3185();
+}
