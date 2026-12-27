@@ -1,0 +1,173 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3133, `@FR-H-Drop` / `@FR-H-DropOnce` — in `v = maybe(i) ?? [R { … }]` the elements of the literal
+// run their drop hook once, where `v` ends, as those of the call's answer do.  The literal's hooks
+// never ran.  A literal in a branch that fills a member or an element ran them twice.
+//
+// Axes it MOVES: which side answers, how the default is written (bare, in braces, empty, two
+// elements, behind a second `??`), what holds the value (a local, a tuple, a record's field, nullable or
+// not, a vector's element, a function's answer, an arm of an `if`), a rebind, an append, a closure, a loop.
+//
+// `n<k>` is the length while the value lives and `<id>` a release, in the order they happen.  Locals
+// are released in the reverse of the order they were declared in, elements from the first.
+//
+// Cross-backend; `main` runs every cell so the leak gate reads the file.
+//
+// @catches: LOFT_NO_BINDS_IN_ARMS — the switch binds the choice as one value.
+// @falsified-at: f5688e67f3 — interpret and native exit 1 -> 0; 15 of 24 cases fail on the control
+//   CHANNEL: the assertions on each trace of releases.
+//   WITNESS: `test_bind` traces `n1,1,n1`: the hook of the literal's `9` never ran;
+//            `test_branch_in_a_record` traces `n1,1,n1,9,9`: it ran twice.
+//   ARMED: no instrument.
+//   HOLDS: `braces`, `empty`, `tail`, `in_a_record` and the like pass on both builds.
+fn trace_path() -> text { return "loft_3133_release_trace.tmp"; }
+
+fn note(s: text) {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  if cur != "" { cur += ","; }
+  cur += s;
+  bytes: vector<u8> = [];
+  for c in cur { bytes += [c as u8 ?? 0]; }
+  if !write_bytes(trace_path(), bytes) { println("trace write failed"); }
+}
+
+fn drain() -> text {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  empty: vector<u8> = [];
+  if !write_bytes(trace_path(), empty) { println("trace clear failed"); }
+  return cur;
+}
+
+// The harness runs the functions under test by themselves too, and those leave a trace.
+fn begin() { left = drain(); assert(len(left) < 100, "the trace of one function: {left}"); }
+fn check(got: text, want: text) { assert(got == want, "got {got}, want {want}"); }
+
+struct R3133 { id: integer }
+operator drop(self: R3133) { note("{self.id}"); }
+struct Box3133 { v: vector<R3133> }
+fn maybe3133(i: integer) -> vector<R3133>? { if i > 5 { return null; } d = [R3133 { id: i }]; d }
+fn made3133(i: integer) -> vector<R3133> { d = [R3133 { id: i }]; d }
+
+fn go_bind3133(i: integer) { v = maybe3133(i) ?? [R3133 { id: 9 }]; note("n{len(v)}"); }
+fn bind3133() { go_bind3133(1); go_bind3133(6); }
+fn test_bind() { begin(); bind3133(); check(drain(), "n1,1,n1,9"); }
+
+fn go_braces3133(i: integer) { v = maybe3133(i) ?? { [R3133 { id: 9 }] }; note("n{len(v)}"); }
+fn braces3133() { go_braces3133(1); go_braces3133(6); }
+fn test_braces() { begin(); braces3133(); check(drain(), "n1,1,n1,9"); }
+
+fn go_two3133(i: integer) { v = maybe3133(i) ?? [R3133 { id: 8 }, R3133 { id: 9 }]; note("n{len(v)}"); }
+fn two3133() { go_two3133(1); go_two3133(6); }
+fn test_two() { begin(); two3133(); check(drain(), "n1,1,n2,8,9"); }
+
+fn go_empty3133(i: integer) { v = maybe3133(i) ?? []; note("n{len(v)}"); }
+fn empty3133() { go_empty3133(1); go_empty3133(6); }
+fn test_empty() { begin(); empty3133(); check(drain(), "n1,1,n0"); }
+
+fn go_chain3133(i: integer) { v = maybe3133(i) ?? maybe3133(i + 1) ?? [R3133 { id: 9 }]; note("n{len(v)}"); }
+fn chain3133() { go_chain3133(1); go_chain3133(6); }
+fn test_chain() { begin(); chain3133(); check(drain(), "n1,1,n1,9"); }
+
+fn go_tuple3133(i: integer) { t = (maybe3133(i) ?? [R3133 { id: 9 }], 7); note("n{len(t.0)}"); }
+fn tuple3133() { go_tuple3133(1); go_tuple3133(6); }
+fn test_tuple() { begin(); tuple3133(); check(drain(), "n1,1,n1,9"); }
+
+fn go_rebind3133(i: integer) { v = [R3133 { id: 4 }]; note("n{len(v)}"); v = maybe3133(i) ?? [R3133 { id: 9 }]; note("m{len(v)}"); }
+fn rebind3133() { go_rebind3133(1); go_rebind3133(6); }
+fn test_rebind() { begin(); rebind3133(); check(drain(), "n1,4,m1,1,n1,4,m1,9"); }
+
+fn go_grow3133(i: integer) { v = maybe3133(i) ?? [R3133 { id: 9 }]; v += [R3133 { id: 2 }]; note("n{len(v)}"); }
+fn grow3133() { go_grow3133(1); go_grow3133(6); }
+fn test_grow() { begin(); grow3133(); check(drain(), "n2,1,2,n2,9,2"); }
+
+fn go_captured3133(i: integer) { v = maybe3133(i) ?? [R3133 { id: 9 }]; f = fn() -> integer { len(v) }; note("n{f()}"); }
+fn captured3133() { go_captured3133(1); go_captured3133(6); }
+fn test_captured() { begin(); captured3133(); check(drain(), "n1,1,n1,9"); }
+
+fn go_in_an_arm3133(i: integer) { v = if i > 0 { maybe3133(i) ?? [R3133 { id: 9 }] } else { [R3133 { id: 8 }] }; note("n{len(v)}"); }
+fn in_an_arm3133() { go_in_an_arm3133(0); go_in_an_arm3133(1); go_in_an_arm3133(6); }
+fn test_in_an_arm() { begin(); in_an_arm3133(); check(drain(), "n1,8,n1,1,n1,9"); }
+
+fn go_tail3133(i: integer) -> vector<R3133> { maybe3133(i) ?? [R3133 { id: 9 }] }
+fn tail3133() { a = go_tail3133(1); note("n{len(a)}"); b = go_tail3133(6); note("n{len(b)}"); }
+fn test_tail() { begin(); tail3133(); check(drain(), "n1,n1,9,1"); }
+
+fn go_early_return3133(i: integer) -> vector<R3133> { if i > 7 { return []; } return maybe3133(i) ?? [R3133 { id: 9 }]; }
+fn early_return3133() { a = go_early_return3133(1); note("n{len(a)}"); b = go_early_return3133(6); note("n{len(b)}"); }
+fn test_early_return() { begin(); early_return3133(); check(drain(), "n1,n1,9,1"); }
+
+fn go_returned_local3133(i: integer) -> vector<R3133> { v = maybe3133(i) ?? [R3133 { id: 9 }]; note("n{len(v)}"); v }
+fn returned_local3133() { a = go_returned_local3133(1); b = go_returned_local3133(6); note("m{len(a)}{len(b)}"); }
+fn test_returned_local() { begin(); returned_local3133(); check(drain(), "n1,n1,m11,9,1"); }
+
+fn go_in_a_record3133(i: integer) { b = Box3133 { v: maybe3133(i) ?? [R3133 { id: 9 }] }; note("n{len(b.v)}"); }
+fn in_a_record3133() { go_in_a_record3133(1); go_in_a_record3133(6); }
+fn test_in_a_record() { begin(); in_a_record3133(); check(drain(), "n1,1,n1,9"); }
+
+fn go_into_a_field3133(i: integer) { b = Box3133 { v: [] }; b.v = maybe3133(i) ?? [R3133 { id: 9 }]; note("n{len(b.v)}"); }
+fn into_a_field3133() { go_into_a_field3133(1); go_into_a_field3133(6); }
+fn test_into_a_field() { begin(); into_a_field3133(); check(drain(), "n1,1,n1,9"); }
+
+fn go_branch_in_a_record3133(i: integer) { b = Box3133 { v: if i > 5 { [R3133 { id: 9 }] } else { made3133(i) } }; note("n{len(b.v)}"); }
+fn branch_in_a_record3133() { go_branch_in_a_record3133(1); go_branch_in_a_record3133(6); }
+fn test_branch_in_a_record() { begin(); branch_in_a_record3133(); check(drain(), "n1,1,n1,9"); }
+
+fn go_branch_in_an_element3133(i: integer) { o = [if i > 5 { [R3133 { id: 9 }] } else { made3133(i) }]; note("n{len(o[0])}"); }
+fn branch_in_an_element3133() { go_branch_in_an_element3133(1); go_branch_in_an_element3133(6); }
+fn test_branch_in_an_element() { begin(); branch_in_an_element3133(); check(drain(), "n1,1,n1,9"); }
+
+fn loop3133() { for i in 5..8 { v = maybe3133(i) ?? [R3133 { id: 9 }]; note("n{len(v)}"); } }
+fn test_loop() { begin(); loop3133(); check(drain(), "n1,5,n1,9,n1,9"); }
+
+fn element_in_a_loop3133() { for i in 5..8 { o = [maybe3133(i) ?? [R3133 { id: 9 }]]; note("n{len(o[0])}"); } }
+fn test_element_in_a_loop() { begin(); element_in_a_loop3133(); check(drain(), "n1,5,n1,9,n1,9"); }
+
+fn record_in_a_loop3133() { for i in 5..8 { b = Box3133 { v: maybe3133(i) ?? [R3133 { id: 9 }] }; note("n{len(b.v)}"); } }
+fn test_record_in_a_loop() { begin(); record_in_a_loop3133(); check(drain(), "n1,5,n1,9,n1,9"); }
+
+struct Opt3133 { v: vector<R3133>? }
+fn go_nullable3133(i: integer) { b = Opt3133 { v: maybe3133(i) ?? [R3133 { id: 9 }] }; note("n{len(b.v ?? [])}"); }
+fn nullable3133() { go_nullable3133(1); go_nullable3133(6); }
+fn test_into_a_nullable_field() { begin(); nullable3133(); check(drain(), "n1,1,n1,9"); }
+
+fn go_null_arm3133(i: integer) { b = Opt3133 { v: if i == 2 { null } else { [R3133 { id: i }] } }; note("n{len(b.v ?? [])}"); }
+fn null_arm3133() { go_null_arm3133(1); go_null_arm3133(2); }
+fn test_a_null_arm() { begin(); null_arm3133(); check(drain(), "n1,1,n0"); }
+
+fn go_written3133(i: integer) { b = Opt3133 { v: null }; b.v = if i == 2 { null } else { [R3133 { id: i }] }; note("n{len(b.v ?? [])}"); }
+fn written3133() { go_written3133(1); go_written3133(2); }
+fn test_written_to_a_nullable_field() { begin(); written3133(); check(drain(), "n1,1,n0"); }
+
+fn go_local_arm3133(i: integer) { k = [R3133 { id: 5 }]; b = Opt3133 { v: if i == 2 { k } else { [R3133 { id: i }] } }; note("n{len(b.v ?? [])}"); }
+fn local_arm3133() { go_local_arm3133(1); go_local_arm3133(2); }
+fn test_a_local_or_a_literal() { begin(); local_arm3133(); check(drain(), "n1,1,5,n1,5"); }
+
+fn main() {
+  test_bind();
+  test_braces();
+  test_two();
+  test_empty();
+  test_chain();
+  test_tuple();
+  test_rebind();
+  test_grow();
+  test_captured();
+  test_in_an_arm();
+  test_tail();
+  test_early_return();
+  test_returned_local();
+  test_in_a_record();
+  test_into_a_field();
+  test_branch_in_a_record();
+  test_branch_in_an_element();
+  test_loop();
+  test_element_in_a_loop();
+  test_record_in_a_loop();
+  test_into_a_nullable_field();
+  test_a_null_arm();
+  test_written_to_a_nullable_field();
+  test_a_local_or_a_literal();
+}
