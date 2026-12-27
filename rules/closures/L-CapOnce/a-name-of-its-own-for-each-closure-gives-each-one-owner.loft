@@ -1,0 +1,125 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3075, `@FR-L-CapOnce`, `@FR-L-CapOwn` — WITH A NAME OF ITS OWN FOR EACH CLOSURE EACH HAS ONE
+// OWNER.  The programs the refusal's cure leads to, and the binds it leaves free: one ahead of the
+// capture, any bind of a closure no closure captured, and both names bound anew in each pass.
+//
+// Axes it MOVES: which closure leaves the function; from where it leaves (the end, a loop pass, a
+// block); how a closure came about (a lambda, a call's answer); where a second bind stands.
+// Axes it HOLDS FIXED: closures of no argument, over one record.
+// Values by hand.
+//
+// @falsified-at: b61eeb1b7b — interpret exit 1 -> 0, native exit 1 -> 0, native leaked kt=102 P×4, kt=103 __closure_made_0×2 -> clean
+// CHANNEL: the leak check and a store freed twice (a run-time error), on both backends.
+// ARMED: LOFT_LEAK_CHECK=1 LOFT_NATIVE_LEAK_CHECK=1 LOFT_POISON=1.
+// WITNESS: `a_closure_that_leaves_early` leaves four records and two closure records behind, and
+// `a_return_ahead_of_the_second_closure` a record and its closure record.
+// HOLDS: every assertion passes on both backends, nothing leaks, nothing is freed twice.
+
+struct P { a: integer }
+
+fn made(j: integer) -> fn() -> integer { p = P { a: j }; fn() -> integer { p.a } }
+
+fn one_of_three(k: integer) -> fn() -> integer {
+  f = made(1);
+  a = fn() -> integer { f() };
+  f2 = made(2);
+  b = fn() -> integer { f2() };
+  f3 = made(3);
+  d = fn() -> integer { f3() };
+  if k == 0 { a } else if k == 1 { b } else { d }
+}
+
+fn bound_ahead_of_the_capture(c: boolean) -> integer {
+  f = made(1);
+  if c { f = made(2); }
+  g = fn() -> integer { f() };
+  g() * 10 + f()
+}
+
+fn bound_ahead_in_a_loop(n: integer) -> integer {
+  f = made(1);
+  for i in 0..3 {
+    if i == n { f = made(40 + i); break; }
+    f = made(i + 5);
+  }
+  g = fn() -> integer { f() };
+  g()
+}
+
+fn no_closure_captured_it() -> integer {
+  f = made(1);
+  s = f();
+  for i in 0..3 { f = made(i + 5); s = s * 10 + f(); }
+  s
+}
+
+fn anew_in_each_pass() -> integer {
+  s = 0;
+  for i in 0..4 { f = made(i); g = fn() -> integer { f() * 10 }; s += g(); }
+  s
+}
+
+#test
+fn each_closure_has_a_name() {
+  assert_eq("{one_of_three(0)()} {one_of_three(1)()} {one_of_three(2)()}", "1 2 3", "one of three leaves");
+}
+
+#test
+fn the_binds_that_are_free() {
+  assert_eq("{bound_ahead_of_the_capture(true)} {bound_ahead_of_the_capture(false)}", "22 11", "ahead of the capture");
+  assert_eq("{bound_ahead_in_a_loop(1)} {bound_ahead_in_a_loop(9)}", "41 7", "ahead of it, in a loop");
+  assert_eq(no_closure_captured_it(), 1567, "of a closure nothing captured");
+  assert_eq(anew_in_each_pass(), 60, "both in each pass");
+}
+
+fn outer_from_a_pass(n: integer) -> fn() -> integer {
+  for i in 0..n {
+    w = P { a: i };
+    f = fn() -> integer { w.a };
+    g = fn() -> integer { f() + 1 };
+    if i == 2 { return g; }
+  }
+  fn() -> integer { 9 }
+}
+
+fn of_a_call_from_a_pass(n: integer) -> fn() -> integer {
+  for i in 0..n {
+    f = made(i);
+    g = fn() -> integer { f() + 1 };
+    if i == 2 { return g; }
+  }
+  fn() -> integer { 9 }
+}
+
+fn outer_from_a_block(n: integer) -> fn() -> integer {
+  if n > 0 {
+    w = P { a: n };
+    f = fn() -> integer { w.a };
+    g = fn() -> integer { f() + 1 };
+    if n == 2 { return g; }
+  }
+  fn() -> integer { 9 }
+}
+
+#test
+fn a_closure_that_leaves_early() {
+  assert_eq("{outer_from_a_pass(4)()} {outer_from_a_pass(1)()}", "3 9", "a pass");
+  assert_eq("{of_a_call_from_a_pass(4)()} {of_a_call_from_a_pass(1)()}", "3 9", "a call's answer, a pass");
+  assert_eq("{outer_from_a_block(2)()} {outer_from_a_block(1)()} {outer_from_a_block(0)()}", "3 9 9", "a block");
+}
+
+fn leaves_ahead_of_the_second(k: integer) -> fn() -> integer {
+  v = P { a: 3 };
+  f = fn() -> integer { 0 };
+  if k < 5 { f = fn() -> integer { k * 10 + v.a }; }
+  if k == 3 { return fn() -> integer { 9 }; }
+  g = fn() -> integer { f() + 1 };
+  g
+}
+
+#test
+fn a_return_ahead_of_the_second_closure() {
+  assert_eq("{leaves_ahead_of_the_second(1)()} {leaves_ahead_of_the_second(3)()} {leaves_ahead_of_the_second(7)()}", "14 9 1", "each path");
+}
