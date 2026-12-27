@@ -1,0 +1,115 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A TEMPLATE IN AN ARM BUILDS THE TYPE ITS PLACE NAMES (`@FR-F-Target-Pos`): each arm of an `if` or a
+// `match` answers into the position the whole expression stands in, so a template there builds that
+// type in a binding, a reassignment, a call argument, a struct's field, a list's element, a tuple's
+// member and a returned value — a block arm, a nested choice and an arm beside a literal included.
+// The record a template builds is the frame's (`@FR-O-Complete`): the choice borrows it, whichever arm
+// comes first (loft#3205, loft#3206).
+//
+// @falsified-at: f5688e67f3 — interpret exit 3 -> 0, native exit 3 -> 0
+// @catches: LOFT_NO_MATCH_ARM_TEMPLATE_DEP — a store freed twice
+// CHANNEL: the refusal and the assertion at compile and run, and the store count (`LOFT_LEAK_CHECK=1`).
+// WITNESS: `arg` prints how many holes and every part in order, so an arm, its text and its numbers show.
+// ARMED: no instrument.
+// HOLDS: every position over both arms, a second pass over each, the other order of the arms, a call
+//   that makes the record, no store left and none released twice.
+
+pub struct Cmd { words: vector<text>, holes: integer }
+pub operator lit(self: Cmd, part: text) { self.words += [part]; }
+pub operator hole_int(self: Cmd, part: integer) { self.words += ["{part}"]; self.holes += 1; }
+
+struct Box { c: Cmd, k: integer }
+
+fn arg(c: Cmd) -> text {
+  out = "{c.holes}:";
+  for w in c.words { out += w; out += "|"; }
+  out
+}
+
+fn made(n: integer) -> Cmd { match n { 0 => "a{n}", _ => "b{n}{n}" } }
+fn early(n: integer) -> Cmd {
+  if n > 0 { return match n { 1 => "a{n}", _ => "b{n}{n}" }; }
+  return if n == 0 { "z{n}" } else { "never" };
+}
+
+fn test_a_binding() {
+  for n in 0..3 {
+    c: Cmd = match n { 0 => "a{n}", 1 => "plain", _ => "b{n}{n}" };
+    want = ["1:a|0|", "0:plain|", "2:b|2|2|"][n];
+    assert(arg(c) == want, "arm {n}: {arg(c)}");
+    d: Cmd = match n { 0 => { m = n + 5; "a{m}" }, _ => { "b{n}" } };
+    assert(arg(d) == if n == 0 { "1:a|5|" } else { "1:b|{n}|" }, "block {n}: {arg(d)}");
+  }
+}
+
+fn mk(n: integer) -> Cmd { Cmd { holes: n } }
+
+fn test_beside_a_call() {
+  for n in 0..3 {
+    c: Cmd = match n { 0 => mk(4), _ => "b{n}" };
+    assert(arg(c) == if n == 0 { "4:" } else { "1:b|{n}|" }, "first {n}: {arg(c)}");
+    d: Cmd = match n { 0 => "b{n}", _ => mk(4) };
+    assert(arg(d) == if n == 0 { "1:b|0|" } else { "4:" }, "second {n}: {arg(d)}");
+    e: Cmd = match n { 0 => c, _ => "e{n}" };
+    assert(arg(e) == if n == 0 { "4:" } else { "1:e|{n}|" }, "viewed {n}: {arg(e)}");
+  }
+}
+
+fn test_beside_a_literal() {
+  for n in 0..2 {
+    c: Cmd = match n { 0 => Cmd { holes: 7 }, _ => "b{n}" };
+    assert(arg(c) == if n == 0 { "7:" } else { "1:b|1|" }, "first {n}: {arg(c)}");
+    d: Cmd = match n { 0 => "b{n}", _ => Cmd { holes: 7 } };
+    assert(arg(d) == if n == 0 { "1:b|0|" } else { "7:" }, "second {n}: {arg(d)}");
+  }
+}
+
+fn test_a_choice_in_an_arm() {
+  for n in 0..3 {
+    c: Cmd = match n { 0 => if n == 0 { "x{n}" } else { "y" }, _ => match n { 1 => "z{n}", _ => "{n}{n}" } };
+    want = ["1:x|0|", "1:z|1|", "2:2|2|"][n];
+    assert(arg(c) == want, "match {n}: {arg(c)}");
+    d: Cmd = if n > 0 { match n { 1 => "z{n}", _ => "{n}{n}" } } else { if n == 0 { "x{n}" } else { "y" } };
+    assert(arg(d) == want, "if {n}: {arg(d)}");
+  }
+}
+
+fn test_every_place() {
+  for n in 0..2 {
+    want = if n == 0 { "1:a|0|" } else { "2:b|1|1|" };
+    assert(arg(match n { 0 => "a{n}", _ => "b{n}{n}" }) == want, "argument {n}");
+    assert(arg(made(n)) == want, "tail {n}: {arg(made(n))}");
+    c: Cmd = "s";
+    assert(arg(c) == "0:s|", "start {arg(c)}");
+    c = match n { 0 => "a{n}", _ => "b{n}{n}" };
+    assert(arg(c) == want, "reassigned {n}: {arg(c)}");
+    b = Box { k: n, c: match n { 0 => "a{n}", _ => "b{n}{n}" } };
+    assert(arg(b.c) == want && b.k == n, "field {n}: {arg(b.c)}");
+    i = Box { k: n, c: if n == 0 { "a{n}" } else { "b{n}{n}" } };
+    assert(arg(i.c) == want, "field of an if {n}: {arg(i.c)}");
+    i.c = match n { 0 => "z", _ => "y{n}" };
+    assert(arg(i.c) == if n == 0 { "0:z|" } else { "1:y|1|" }, "written {n}: {arg(i.c)}");
+    v: vector<Cmd> = [match n { 0 => "a{n}", _ => "b{n}{n}" }, if n == 1 { "x" } else { "{n}" }, "t{n}"];
+    assert(len(v) == 3 && arg(v[0]) == want && arg(v[2]) == "1:t|{n}|", "element {n}: {arg(v[0])}");
+    assert(arg(v[1]) == if n == 1 { "0:x|" } else { "1:0|" }, "second element {n}: {arg(v[1])}");
+    p: (Cmd, integer) = (if n == 0 { "a{n}" } else { "b{n}{n}" }, 3);
+    assert(arg(p.0) == want && p.1 == 3, "member {n}: {arg(p.0)}");
+  }
+}
+
+fn test_a_return() {
+  assert(arg(early(0)) == "1:z|0|", "none {arg(early(0))}");
+  assert(arg(early(1)) == "1:a|1|", "first {arg(early(1))}");
+  assert(arg(early(2)) == "2:b|2|2|", "second {arg(early(2))}");
+}
+
+fn main() {
+  test_a_binding();
+  test_beside_a_call();
+  test_beside_a_literal();
+  test_a_choice_in_an_arm();
+  test_every_place();
+  test_a_return();
+}
