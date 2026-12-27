@@ -1,0 +1,102 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// @FR-N-Dense — an element of a list without `?` is never null, so what a text gives for it is
+// read as for a field of the same type (@C148): a value that does not fit leaves the default and
+// is listed in `#errors` with its place, a written `null` leaves the default and is not listed.
+// An element of a `vector<τ?>` is null for both, and only the first is listed.
+//
+// Each list holds a value that fits, a null, one of another type and one that fits after it, for
+// every type an element can have; the list is a field, an element, and the whole of a cast.  The
+// two backends have a reader each, so every value is written out.
+//
+// @falsified-at: 7a55ad76c6, interpret and native: the five tests fail; an element that does not fit is null.
+// CHANNEL: the asserts.
+// ARMED: no instrument.
+// WITNESS: each message prints the values and the misfits.
+// HOLDS: `types/N-Cast/3170-a-misfit-in-a-variant-or-a-nullable-element-leaves-the-rest-read`.
+
+enum Rank { Low, Mid, High }
+enum Shape { Dot, Circle { r: integer = 2 } }
+enum Late { First { n: integer = 6 }, Second }
+struct Point { x: integer = 4, name: text = "p" }
+
+struct Scalars {
+  i: vector<integer>, u: vector<u8>, l: vector<integer limit(5, 9)>, f: vector<float>, s: vector<single>,
+  b: vector<boolean>, t: vector<text>, c: vector<character>,
+}
+struct Wholes {
+  r: vector<Rank>, h: vector<Shape>, e: vector<Late>, p: vector<Point>, v: vector<vector<integer>>, m: vector<(integer, text)>,
+}
+struct Nullables {
+  i: vector<integer?>, u: vector<u8?>, f: vector<float?>, b: vector<boolean?>, t: vector<text?>, r: vector<Rank?>,
+  p: vector<Point?>, v: vector<vector<integer?>>,
+}
+
+// The places `#errors` names, in the order of the text.
+fn places(errors: vector<text>) -> text {
+  t = "";
+  for e in errors {
+    at = e.find("path:") ?? 0;
+    t += "{e[at + 5..]} ";
+  }
+  t
+}
+
+fn test_a_scalar() {
+  a = Scalars.parse(`{{"i":[1,null,"x",3],"u":[1,null,300,3],"l":[6,null,2,7],"f":[1.5,null,true,3],"s":[1.5,null,[],3]}}`);
+  assert_eq("{a.i} {a.u} {a.l} {a.f} {a.s}", "[1,0,0,3] [1,0,0,3] [6,5,5,7] [1.5,0,0,3] [1.5,0,0,3]", "numbers");
+  assert_eq(places(a#errors), "i[2] u[2] l[2] f[2] s[2] ", "a null is not listed");
+  b = Scalars.parse(`{{"b":[true,null,1,true],"t":["a",null,5,"b"],"c":["a",null,"xy","b"]}}`);
+  assert_eq("{b.b} {b.t:j}", `[true,false,false,true] ["a","","","b"]`, "a boolean and a text");
+  assert_eq("{b.c[0]!}{b.c[3]!}", "ab", "characters after a misfit");
+  assert_eq(places(b#errors), "b[2] t[2] c[2] ", "each with its place");
+}
+
+fn test_an_enum_a_record_and_a_list() {
+  a = Wholes.parse(`{{"r":["High",null,"Nope",5,"Mid"],"h":[{{"Circle":{{}}}},null,"Nope",{{"No":1}},"Circle"],"e":[null,"No","Second"]}}`);
+  assert_eq("{a.r}", "[High,Low,Low,Low,Mid]", "the first variant");
+  assert_eq("{a.h}", "[Circle {{r:2}},Dot {{}},Dot {{}},Dot {{}},Circle {{r:2}}]", "also of an enum with fields");
+  assert_eq("{a.e}", "[First {{n:6}},First {{n:6}},Second {{}}]", "with the defaults of its fields");
+  assert_eq(places(a#errors), "r[2] r[3] h[2] h[3] e[1] ", "a name the enum does not have is listed");
+  b = Wholes.parse(`{{"p":[{{"x":1}},null,5,{{"x":"q","name":"n"}}],"v":[[1],null,5,["x",2]],"m":[[1,"a"],null,5,[2,"b"]]}}`);
+  assert_eq("{b.p}", `[{{x:1,name:"p"}},{{x:4,name:"p"}},{{x:4,name:"p"}},{{x:4,name:"n"}}]`, "a record");
+  assert_eq("{b.v}", "[[1],[],[],[0,2]]", "a list, and an element of it");
+  assert_eq(len(b.m), 4, "a tuple keeps its place");
+  assert_eq(places(b#errors)[0..27], "p[2] p[3].x v[2] v[3][0] m[", "the place of each");
+}
+
+fn test_an_element_that_may_be_null() {
+  a = Nullables.parse(`{{"i":[1,null,"x",3],"u":[1,null,300],"f":[null,true,2],"b":[null,1,true],"t":[null,5,"b"],"r":[null,"No","Mid"]}}`);
+  assert_eq("{a.i} {a.u} {a.f} {a.b} {a.r}", "[1,null,null,3] [1,null,null] [null,null,2] [null,null,true] [null,null,Mid]", "null");
+  assert_eq("{a.t:j}", `[null,null,"b"]`, "a text");
+  assert_eq(places(a#errors), "i[2] u[2] f[1] b[1] t[1] r[1] ", "a misfit is listed here too");
+  b = Nullables.parse(`{{"p":[null,5,{{"x":"q"}}],"v":[null,[null,"x",3]]}}`);
+  assert_eq("{b.p}", `[null,null,{{x:4,name:"p"}}]`, "a record that is there has its defaults");
+  assert_eq("{b.v}", "[[],[null,null,3]]", "the `?` is of the level it is written at");
+  assert_eq(places(b#errors), "p[1] p[2].x v[1][1] ", "each with its place");
+}
+
+fn test_a_cast_of_the_whole_list() {
+  t = `[1,null,"x",3]`;
+  a = t as vector<integer>;
+  assert_eq("{a} {places(a#errors)}", "[1,0,0,3] [2] ", "a list of numbers");
+  b = t as vector<integer?>;
+  assert_eq("{b} {places(b#errors)}", "[1,null,null,3] [2] ", "one that may hold null");
+  c = `["Mid",null,"No"]` as vector<Rank>;
+  assert_eq("{c} {places(c#errors)}", "[Mid,Low,Low] [2] ", "a list of an enum");
+  d = `[[1,null],null]` as vector<vector<integer?>>;
+  assert_eq("{d}", "[[1,null],[]]", "a list of lists");
+  e = vector<text>.parse(`["a",null,5]`);
+  assert_eq("{e:j} {places(e#errors)}", `["a","",""] [2] `, "and `parse`");
+  assert((t as vector<integer>?) == null, "the checked cast is null for a misfit");
+}
+
+fn test_the_read_of_a_tree_answers_the_same() {
+  t = `{{"i":[1,null,"x"],"u":[300,2],"b":[1,true],"t":[5,"a"]}}`;
+  assert_eq("{Scalars.parse(json_parse(t)):j}", "{Scalars.parse(t):j}", "scalars");
+  w = `{{"r":["No",null,"Mid"],"h":[{{"No":1}},"Circle"],"v":[null,["x",2]]}}`;
+  assert_eq("{Wholes.parse(json_parse(w)):j}", "{Wholes.parse(w):j}", "an enum and a list");
+  n = `{{"i":[1,null,"x"],"r":["No",null,"Mid"],"p":[5,{{"x":1}}],"v":[[null]]}}`;
+  assert_eq("{Nullables.parse(json_parse(n)):j}", "{Nullables.parse(n):j}", "elements that may be null");
+}
