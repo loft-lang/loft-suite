@@ -1,0 +1,125 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3161 — `@FR-B-Ref-Uniform`: a tuple is written whole through a link, whatever makes it.  The
+// answer of a call was dropped: the write did nothing, and nothing said so.
+//
+// Axes this file MOVES:  what makes the tuple (a call by name, a method, a generic, a call through a
+//                        function value, a member of another tuple, a field, an element, a `??`,
+//                        a name, a link, a literal), where it stands (alone, in an `if`, a block, a
+//                        `match`), the link (a parameter, a local over a variable, one over a field,
+//                        one over an element), a tuple that reads what it replaces.
+// Axes it HOLDS FIXED:   two members, of the link's own types.
+//
+// @falsified-at: 7a55ad76c6 — by hand, on both backends.
+//   CHANNEL: value — the old members are read back.
+//   WITNESS: `by_call` leaves 1 2.
+//   HOLDS: `test_what_was_written_before` passes there on the interpreter; native builds nothing
+//   of the file, for `by_member`.
+
+struct H { p: (integer, integer) }
+
+fn two() -> (integer, integer) { (5, 6) }
+fn mixed() -> (float, boolean) { (2.5, true) }
+fn turn(t: (integer, integer)) -> (integer, integer) { (t.1, t.0) }
+fn pair<T>(x: T, y: T) -> (T, T) { (x, y) }
+fn tick(c: &integer) -> (integer, integer) { c += 1; (c, c * 2) }
+fn method(self: H) -> (integer, integer) { turn(self.p) }
+
+fn by_call(w: &(integer, integer)) { w = two(); }
+fn by_method(w: &(integer, integer), h: H) { w = h.method(); }
+fn by_generic(w: &(integer, integer)) { w = pair(5, 6); }
+fn by_if(w: &(integer, integer), b: boolean) { w = if b { two() } else { (7, 8) }; }
+fn by_block(w: &(integer, integer)) { w = { t = two(); turn(t) }; }
+fn by_match(w: &(integer, integer), n: integer) { w = match n { 1 => two(), _ => (3, 4) }; }
+fn by_member(w: &(integer, integer)) { n = ((5, 6), 7); w = n.0; }
+fn by_itself(w: &(integer, integer)) { w = turn(w); }
+fn by_mixed(w: &(float, boolean)) { w = mixed(); }
+fn by_counter(w: &(integer, integer), c: &integer) { w = tick(c); }
+
+fn by_value(w: &(integer, integer), f: fn() -> (integer, integer)) { w = f(); }
+fn by_name(w: &(integer, integer), t: (integer, integer)) { w = t; }
+fn by_link(w: &(integer, integer), v: &(integer, integer)) { w = v; }
+fn by_field(w: &(integer, integer), h: H) { w = h.p; }
+fn by_element(w: &(integer, integer), v: vector<(integer, integer)>) { w = v[1] ?? (0, 0); }
+fn by_literal(w: &(integer, integer)) { w = (w.1, w.0); }
+
+fn show(t: (integer, integer)) -> text { "{t.0} {t.1}" }
+
+#test
+fn test_a_call_is_written() {
+  a = (1, 2);
+  by_call(a);
+  assert(show(a) == "5 6", "call: {show(a)}");
+  by_method(a, H { p: (3, 4) });
+  assert(show(a) == "4 3", "method: {show(a)}");
+  by_generic(a);
+  assert(show(a) == "5 6", "generic: {show(a)}");
+  by_itself(a);
+  assert(show(a) == "6 5", "itself: {show(a)}");
+  f = (1.5, false);
+  by_mixed(f);
+  assert("{f.0} {f.1}" == "2.5 true", "mixed: {f.0} {f.1}");
+}
+
+#test
+fn test_the_call_runs_once() {
+  a = (1, 2);
+  c = 4;
+  by_counter(a, c);
+  assert("{show(a)} {c}" == "5 10 5", "counter: {show(a)} {c}");
+}
+
+#test
+fn test_a_call_inside_another_form() {
+  a = (1, 2);
+  by_if(a, true);
+  assert(show(a) == "5 6", "if: {show(a)}");
+  by_if(a, false);
+  assert(show(a) == "7 8", "else: {show(a)}");
+  by_block(a);
+  assert(show(a) == "6 5", "block: {show(a)}");
+  by_match(a, 1);
+  assert(show(a) == "5 6", "match: {show(a)}");
+  by_match(a, 2);
+  assert(show(a) == "3 4", "other arm: {show(a)}");
+  by_member(a);
+  assert(show(a) == "5 6", "member: {show(a)}");
+}
+
+#test
+fn test_the_link_names_any_place() {
+  x = (1, 2);
+  l = &x;
+  l = two();
+  assert(show(x) == "5 6", "local: {show(x)}");
+  h = H { p: (1, 2) };
+  by_call(h.p);
+  assert(show(h.p) == "5 6", "field: {show(h.p)}");
+  v = [(1, 2), (3, 4)];
+  by_call(v[0]);
+  assert("{v[0].0} {v[0].1} {v[1].0}" == "5 6 3", "element: {v[0].0} {v[0].1} {v[1].0}");
+  for i in 0..3 {
+    y = (i, i);
+    by_call(y);
+    assert(show(y) == "5 6", "pass {i}: {show(y)}");
+  }
+}
+
+#test
+fn test_what_was_written_before() {
+  a = (1, 2);
+  by_value(a, two);
+  assert(show(a) == "5 6", "function value: {show(a)}");
+  by_name(a, (3, 4));
+  assert(show(a) == "3 4", "name: {show(a)}");
+  b = (8, 9);
+  by_link(a, b);
+  assert(show(a) == "8 9", "link: {show(a)}");
+  by_field(a, H { p: (2, 3) });
+  assert(show(a) == "2 3", "field: {show(a)}");
+  by_element(a, [(1, 1), (6, 7)]);
+  assert(show(a) == "6 7", "element: {show(a)}");
+  by_literal(a);
+  assert(show(a) == "7 6", "literal: {show(a)}");
+}
