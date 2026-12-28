@@ -1,0 +1,106 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// The rule this cell guards: `@FR-O-Opaque`, with `@FR-H-Free`.
+//
+// A RECORD A FUNCTION VALUE ANSWERS HAS AN OWNER, ALSO BEHIND A BLOCK.  A call through a parameter
+// `f: fn(R) -> R` answers a store the caller owns, whatever `f` holds.  Written alone, `y = f(x)`
+// released it.  Where a block stood between (`[for x in v { f(x) }]`, `y = { f(x) }`) or a `!`
+// checked it (`f(x)!`), the answer read as a view of `x` and nothing released it: one record per
+// element was left behind.
+//
+// Axes this file MOVES:  what the function answers (its argument, a new record, either, a part of
+//                        a record, a payload enum, a null); a named function or a lambda; where
+//                        the answer goes (an element of a list, a local, a field, a read).
+// Axes it HOLDS FIXED:   the function value is a parameter; one record argument.
+//
+// CHANNEL: the leak, with `LOFT_LEAK_CHECK=1`, which the runner sets.  The values say that no
+//          answer aliases its argument and none was released early.
+//
+// Values by hand: the list holds 1, 2, 3; a sum over the answers is 6.
+struct R { a: integer }
+struct H { r: R, n: integer }
+enum E { None, One { k: integer } }
+
+fn same(e: R) -> R { e }
+fn fresh(e: R) -> R { R { a: e.a } }
+fn either(e: R) -> R { if e.a % 2 == 0 { e } else { R { a: e.a } } }
+fn part(h: H) -> R { h.r }
+fn same_e(e: E) -> E { e }
+fn odd(e: R) -> R? { if e.a % 2 == 0 { null } else { e } }
+
+fn list() -> vector<R> { [R { a: 1 }, R { a: 2 }, R { a: 3 }] }
+fn total(v: vector<R>) -> integer { s = 0; for x in v { s += x.a; } s }
+
+fn in_a_list(v: vector<R>, f: fn(R) -> R) -> integer {
+  o = [for x in v { f(x) }];
+  o[0]!.a += 10;
+  total(o) - 10
+}
+fn answered(v: vector<R>, f: fn(R) -> R) -> vector<R> { [for x in v if x.a > 0 { f(x) }] }
+fn by_index(v: vector<R>, f: fn(R) -> R) -> integer { total([for i in 0..len(v) { f(v[i]!) }]) }
+fn in_a_block(v: vector<R>, f: fn(R) -> R) -> integer {
+  s = 0;
+  for x in v { y = { f(x) }; y.a += 100; s += y.a - 100; }
+  s
+}
+fn checked(v: vector<R>, f: fn(R) -> R) -> integer { total([for x in v { f(x)! }]) }
+fn in_a_field(v: vector<R>, f: fn(R) -> R) -> integer {
+  s = 0;
+  for x in v { h = H { r: { f(x) }, n: 1 }; s += h.r.a; }
+  s
+}
+fn read_at_once(v: vector<R>, f: fn(R) -> R) -> integer { s = 0; for x in v { s += { f(x) }.a; } s }
+
+fn every_place(v: vector<R>, f: fn(R) -> R) -> boolean {
+  in_a_list(v, f) == 6 && total(answered(v, f)) == 6 && by_index(v, f) == 6
+    && in_a_block(v, f) == 6 && checked(v, f) == 6 && in_a_field(v, f) == 6
+    && read_at_once(v, f) == 6 && total(v) == 6
+}
+
+#test
+fn test_its_argument() { v = list(); assert(every_place(v, same), "the argument itself"); }
+
+#test
+fn test_a_new_record() { v = list(); assert(every_place(v, fresh), "a new record"); }
+
+#test
+fn test_either() { v = list(); assert(every_place(v, either), "either, by the element"); }
+
+#test
+fn test_a_lambda() { v = list(); assert(every_place(v, |e| { e }), "a lambda"); }
+
+fn parts(hs: vector<H>, f: fn(H) -> R) -> integer { total([for h in hs { f(h) }]) }
+
+#test
+fn test_a_part() {
+  hs = [H { r: R { a: 4 }, n: 1 }, H { r: R { a: 5 }, n: 2 }];
+  assert(parts(hs, part) == 9 && hs[0]!.r.a == 4, "a part of the argument");
+}
+
+fn payloads(v: vector<E>, f: fn(E) -> E) -> integer {
+  s = 0;
+  for x in [for e in v { f(e) }] { s += match x { One { k } => k, None => 50 }; }
+  s
+}
+
+#test
+fn test_an_enum() { assert(payloads([One { k: 7 }, None], same_e) == 57, "a payload enum"); }
+
+fn nulls(v: vector<R>, f: fn(R) -> R?) -> integer {
+  s = 0;
+  for x in v { y = { f(x) }; s += if y == null { 20 } else { y.a }; }
+  s
+}
+
+#test
+fn test_a_null() { assert(nulls(list(), odd) == 24, "an answer that may be null"); }
+
+fn main() {
+  test_its_argument();
+  test_a_new_record();
+  test_either();
+  test_a_lambda();
+  test_a_part();
+  test_an_enum();
+  test_a_null();
+}

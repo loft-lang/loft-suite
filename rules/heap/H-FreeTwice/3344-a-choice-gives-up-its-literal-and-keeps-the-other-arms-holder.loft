@@ -1,0 +1,102 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// The rule this cell guards: `@FR-H-FreeTwice`, with `@FR-O-Owner`.
+//
+// A CHOICE GIVES UP ITS LITERAL AND KEEPS THE OTHER ARM'S HOLDER.  `x = if c { E {…} } else
+// { pass(made(n)) }`, bound again below: the literal's record moves into `x`, so the owner that
+// releases what a later bind displaces takes it.  The other arm's answer may be the record
+// `made(n)` gave, which a temporary holds and releases at the end of the block.  Taken over by the
+// owner of `x` as well, that record was released twice.
+//
+// Axes this file MOVES:  the arm beside the literal (a call that may hand its argument back, over
+//                        one call or two; a call that never does); which arm holds the literal;
+//                        the binds below (none, one, two; behind a test or not); where the local
+//                        lives (a block, a loop body, the function).
+// Axes it HOLDS FIXED:   the local is a struct-enum; the call answers a store of its own on some runs.
+//
+// CHANNEL: the double release on both backends; the leak with `LOFT_LEAK_CHECK=1`, which the
+//          runner sets.
+//
+// Values by hand: worth(None) is 0, worth(Many) is 10 * k + the length of the list.
+enum E { None, Many { b: vector<integer>, k: integer } }
+
+fn made(n: integer) -> E { if n == 0 { None } else { Many { b: [n], k: n } } }
+fn pass(e: E, s: vector<integer>) -> E { if len(s) == 0 { return e; } Many { b: s, k: 0 } }
+fn with(e: E, k: integer) -> E { match e { Many { b } => Many { b: b, k: k }, _ => e } }
+fn worth(e: E) -> integer { match e { None => 0, Many { b, k } => k * 10 + len(b) } }
+
+fn in_a_block(deep: boolean, n: integer, s: vector<integer>, k: integer) -> integer {
+  r = 0;
+  if n >= 0 {
+    x = if deep { None } else { pass(made(n), s) };
+    if k > 1 { x = with(x, k); }
+    if k > 0 { x = with(x, k + 1); }
+    r = worth(x);
+  }
+  r
+}
+
+fn in_a_loop(n: integer, s: vector<integer>) -> integer {
+  r = 0;
+  for i in 0..3 {
+    x = if i == 1 { Many { b: [], k: 5 } } else { pass(pass(made(n), s), []) };
+    x = with(x, i + 1);
+    r = r * 100 + worth(x);
+  }
+  r
+}
+
+fn literal_last(c: boolean, n: integer) -> integer {
+  x = if c { pass(made(n), []) } else { Many { b: [1, 2], k: 3 } };
+  x = with(x, 4);
+  worth(x)
+}
+
+fn never_the_argument(c: boolean, n: integer) -> integer {
+  x = if c { Many { b: [], k: 1 } } else { made(n) };
+  x = with(x, 7);
+  worth(x)
+}
+
+fn never_bound_again(c: boolean, n: integer) -> integer {
+  x = if c { None } else { pass(made(n), []) };
+  worth(x)
+}
+
+#test
+fn test_a_block() {
+  assert(in_a_block(true, 4, [], 0) == 0 && in_a_block(true, 4, [], 2) == 0, "the literal");
+  // made(4) handed back is Many { [4], 4 }: 41; k + 1 is 2, then 3: 21 and 31.
+  assert(in_a_block(false, 4, [], 0) == 41, "handed back");
+  assert(in_a_block(false, 4, [], 1) == 21 && in_a_block(false, 4, [], 2) == 31, "and bound again");
+  // A record of its own: Many { [8, 9], 0 } is 2, then 22 and 32.
+  assert(in_a_block(false, 4, [8, 9], 0) == 2, "a record of its own");
+  assert(in_a_block(false, 4, [8, 9], 1) == 22 && in_a_block(false, 4, [8, 9], 2) == 32, "bound again");
+  assert(in_a_block(false, 0, [], 2) == 0, "no payload");
+}
+
+#test
+fn test_a_loop() {
+  // 11, then the literal's 20, then 31.
+  assert(in_a_loop(4, []) == 112031, "handed back {in_a_loop(4, [])}");
+  // 12, 20, 32.
+  assert(in_a_loop(4, [8, 9]) == 122032, "of its own {in_a_loop(4, [8, 9])}");
+}
+
+#test
+fn test_the_literal_last() {
+  assert(literal_last(true, 5) == 41 && literal_last(false, 5) == 42, "the literal last");
+}
+
+#test
+fn test_the_controls() {
+  assert(never_the_argument(true, 3) == 70 && never_the_argument(false, 3) == 71, "a fresh call");
+  assert(never_bound_again(true, 3) == 0 && never_bound_again(false, 3) == 31, "bound once");
+}
+
+fn main() {
+  test_a_block();
+  test_a_loop();
+  test_the_literal_last();
+  test_the_controls();
+}
