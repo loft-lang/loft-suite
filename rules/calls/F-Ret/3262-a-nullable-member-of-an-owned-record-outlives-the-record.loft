@@ -1,0 +1,66 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3262: A NULLABLE MEMBER OF A RECORD THE FRAME OWNS OUTLIVES THE RECORD (`@FR-F-Ret`: the
+// returned whole value is owned by the caller, never a view; `@FR-L-Null`: a copy of an absent
+// value is absent).  `fn f(k) -> vector<T>? { r = mk(k); if … { return r.ys; } null }` answered
+// `ys` as a view into the store the frame frees on that path: the next record the caller made took
+// the store, and the answer read that record's values, with nothing said.  Read through a
+// loop over the argument it was a view into the argument, which the caller's `+=` then changed.
+//
+// Axes this file MOVES:  what the member is read from (an owned record, an element of a list the
+//                        frame owns, a link to the record, a call's temporary, a loop's variable
+//                        that views the argument); present and absent.
+// Axes it HOLDS FIXED:   the member and the result are `vector<integer>?`; the read stands in a
+//                        `return` before the body's end; a record is made after each call.
+//
+// @ARMED: LOFT_STRICT_STORES=1 LOFT_POISON=1
+// @falsified-at: 2026-12-28 on 4f6cec91bc (before the fix) — on both backends the first two stop with
+//   the use after free of the owned record, and the third finds the argument changed.
+//   CHANNEL: the VALUES (hand-computed) and the strict-store use-after-free gate.
+//   HOLDS: every cell, on every backend.
+
+struct P { k: integer, ys: vector<integer>? }
+
+fn mk(k: integer) -> P { P { k: k, ys: if k == 1 { null } else { [k * 10] } } }
+
+fn owned(k: integer) -> vector<integer>? { r = mk(k); if k > 0 { return r.ys; } null }
+fn element(k: integer) -> vector<integer>? { l = [mk(k), mk(4)]; if k > 0 { return l[0]!.ys; } null }
+fn linked(k: integer) -> vector<integer>? { r = mk(k); if k > 0 { p = &r; return p.ys; } null }
+fn of_a_call(k: integer) -> vector<integer>? { if k > 0 { return mk(k).ys; } null }
+fn of_the_argument(ps: vector<P>, k: integer) -> vector<integer>? { for p in ps { if p.k == k { return p.ys; } } [0] }
+
+#test
+fn test_an_owned_record() {
+  a = "";
+  for k in 0..4 {
+    o = owned(k);
+    later = mk(70);
+    a += "{o} {later.ys}|";
+  }
+  assert(a == "null [700]|null [700]|[20] [700]|[30] [700]|", a);
+}
+
+#test
+fn test_an_element_a_link_and_a_temporary() {
+  a = "";
+  for k in 0..4 {
+    e = element(k);
+    l = linked(k);
+    c = of_a_call(k);
+    later = mk(70);
+    a += "{e} {l} {c} {later.ys}|";
+  }
+  assert(a == "null null null [700]|null null null [700]|[20] [20] [20] [700]|[30] [30] [30] [700]|", a);
+}
+
+#test
+fn test_the_answer_out_of_an_argument_is_the_callers_own() {
+  ps = [mk(1), mk(2)];
+  a = "{of_the_argument(ps, 1)} {of_the_argument(ps, 2)} {of_the_argument(ps, 5)}";
+  assert(a == "null [20] [0]", a);
+  got = of_the_argument(ps, 2) ?? [];
+  got += [5];
+  b = "{got} {ps[1]!.ys}";
+  assert(b == "[20,5] [20]", b);
+}
