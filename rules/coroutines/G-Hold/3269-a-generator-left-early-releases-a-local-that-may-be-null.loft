@@ -1,0 +1,76 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3269 — `@FR-G-Hold`, `@FR-O-Complete`, `@FR-N-Shape`: a generator left before its end releases every local it
+// holds at that `yield`, one whose type has a `?` as one without.
+//
+// Axes this file MOVES:  the local (a record, a list; bound in the loop, at the head), its value (present, null), the
+//                        `yield` the walk stops at, a stream over nullable lists.
+// Axes it HOLDS FIXED:   the walk is a `for` that breaks.
+//
+// @falsified-at: 4f46e552e7 — by hand, on both backends.
+//   CHANNEL: the leak report, both backends.
+//   WITNESS: "stores not freed at program exit".
+//   ARMED: every run.
+//   HOLDS: each step answers its value, and no store is left at the end.
+
+struct R { a: integer }
+
+fn record(k: integer) -> R? { if k == 1 { null } else { R { a: k } } }
+fn list(k: integer) -> vector<integer>? { if k == 1 { null } else { [k] } }
+
+fn in_loop(n: integer) -> iterator<integer> {
+  for k in 0..n {
+    x = record(k);
+    y = list(k);
+    yield k;
+    yield len(y ?? []) + (if x == null { 50 } else { x!.a });
+  }
+}
+
+fn at_head(n: integer) -> iterator<integer> {
+  v: vector<integer>? = list(4);
+  r: R? = record(7);
+  yield n;
+  yield len(v ?? []) + (if r == null { 0 } else { r!.a });
+}
+
+fn src<T>(l: vector<T>) -> iterator<T> { for x in l { yield x; } }
+fn keep<T>(g: iterator<T>, f: fn(T) -> boolean) -> iterator<T> { for x in g { if f(x) { yield x; } } }
+
+fn taken(g: iterator<integer>, n: integer) -> text {
+  c = 0;
+  out = "";
+  for q in g {
+    out += "{q} ";
+    c += 1;
+    if c == n { break; }
+  }
+  out
+}
+
+#test
+fn test_every_stop() {
+  assert(taken(in_loop(3), 1) == "0 ", "first");
+  assert(taken(in_loop(3), 2) == "0 1 ", "second");
+  assert(taken(in_loop(3), 3) == "0 1 1 ", "third");
+  assert(taken(in_loop(3), 4) == "0 1 1 50 ", "a null local");
+  assert(taken(in_loop(3), 9) == "0 1 1 50 2 3 ", "the end {taken(in_loop(3), 9)}");
+}
+
+#test
+fn test_locals_of_the_head() {
+  assert(taken(at_head(3), 1) == "3 ", "stopped");
+  assert(taken(at_head(3), 9) == "3 8 ", "ended");
+}
+
+#test
+fn test_a_stream_of_lists() {
+  l: vector<vector<integer>?> = [[3], null, [1, 2]];
+  out = "";
+  for q in keep(src(l), |e| { e != null }) {
+    out += "{q}";
+    break;
+  }
+  assert(out == "[3]", "stream {out}");
+}
