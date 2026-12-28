@@ -1,0 +1,96 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-H-FreeTwice`, `@FR-H-FreeAll`, `@FR-N-Coal` — the default of a `??` may be a call that answers
+// its own argument, and that argument may be another call's answer: `f(a) ?? same(g(2))`.  The
+// collection `g(2)` answers then is the value of the `??`; it is released once, after the value was
+// read from it.  A default that is a value call (`r(2)`, `r` a function in a variable) is released
+// once the same way.
+//
+// Axes it MOVES: how the default is written (bare, in a block, in an `if`, in a chain, under a `!`,
+// of a value call, of a choice of two arguments), and what takes the value (a name, a name bound
+// again, an argument, a field, a loop, a length read inline).
+//
+// @falsified-at: f5688e67f3 — interpret exit 1 -> 0, native exit 1 -> 0
+//
+// Cross-backend; `main` runs every cell so the leak gate reads the file.
+//
+// CHANNEL: the exit; the second free stops the program, and the asserts read what the value holds.
+// ARMED: no instrument.
+// WITNESS: each message names the shape; a collection is told apart by its length.
+// HOLDS: `g` answers a new collection of `n` elements, `f` one of one element or null.
+//
+// @catches: LOFT_NO_NCC_ARGUMENT_ARM — the value's owner releases the argument's collection as well.
+// @catches: LOFT_NO_KEYED_ARGUMENT_HOIST — the `!` releases the argument before the value is read.
+// @catches: LOFT_NO_KEYED_JOIN_OWNS — the name's own collection is left behind.
+//
+struct K { k: integer }
+struct H { h: hash<K[k]> }
+
+fn f(n: integer) -> hash<K[k]>? {
+  if n == 0 { return null; }
+  h: hash<K[k]> = [K { k: n }];
+  h
+}
+fn g(n: integer) -> hash<K[k]> { h: hash<K[k]> = []; for i in 0..n { h += [K { k: i }]; } h }
+fn same(h: hash<K[k]>) -> hash<K[k]> { h }
+fn maybe(h: hash<K[k]>) -> hash<K[k]>? { h }
+fn pick(c: boolean, h: hash<K[k]>, j: hash<K[k]>) -> hash<K[k]> { if c { h } else { j } }
+fn held(h: hash<K[k]>) -> integer { len(h) }
+fn sorted_of(n: integer) -> sorted<K[k]> { s: sorted<K[k]> = []; for i in 0..n { s += [K { k: i }]; } s }
+fn sorted_maybe(n: integer) -> sorted<K[k]>? { if n == 0 { null } else { sorted_of(n) } }
+fn sorted_same(s: sorted<K[k]>) -> sorted<K[k]> { s }
+
+fn bound(a: integer) -> integer { x = f(a) ?? same(g(2)); x += [K { k: 9 }]; len(x) - 1 }
+fn checked(a: integer) -> integer { x = f(a) ?? maybe(g(2))!; len(x) }
+fn in_a_block(a: integer) -> integer { x = f(a) ?? { same(g(2)) }; len(x) }
+fn in_an_if(a: integer) -> integer { x = f(a) ?? if a > 7 { g(5) } else { same(g(2)) }; len(x) }
+fn in_a_chain(a: integer) -> integer { x = f(a) ?? f(0) ?? same(g(2)); len(x) }
+fn of_two(a: integer) -> integer { x = f(a) ?? pick(a > 1, g(5), g(2)); len(x) }
+fn beside_a_name(a: integer) -> integer { d = g(3); x = f(a) ?? pick(a > 1, d, g(2)); len(x) * 10 + len(d) }
+fn of_a_value(a: integer) -> integer { p = same; x = f(a) ?? p(g(2)); len(x) }
+fn by_value(a: integer) -> integer { r = g; x = f(a) ?? r(2); len(x) }
+fn by_values(a: integer) -> integer { p = f; r = g; x = p(a) ?? p(0) ?? r(2); len(x) }
+fn again(a: integer) -> integer { x = g(7); x = f(a) ?? same(g(2)); len(x) }
+fn passed(a: integer) -> integer { held(f(a) ?? same(g(2))) }
+fn read_inline(a: integer) -> integer { len(f(a) ?? same(g(2))) }
+fn in_a_field(a: integer) -> integer { r = H { h: f(a) ?? same(g(2)) }; len(r.h) }
+fn each_pass(a: integer) -> integer {
+  t = 0;
+  for i in 0..3 {
+    r = g;
+    x = f(a) ?? maybe(g(i + 1))!;
+    y = f(a) ?? r(i);
+    t = t * 10 + len(x) + len(y);
+  }
+  t
+}
+fn sorted_bound(a: integer) -> integer { x = sorted_maybe(a) ?? sorted_same(sorted_of(2)); len(x) }
+fn alone() -> integer { x = { maybe(g(2))! }; len(x) + len(maybe(g(3))!) }
+
+#test
+fn test_the_default() {
+  assert(bound(0) == 2 && checked(0) == 2, "bound: {bound(0)} {checked(0)}");
+  assert(in_a_block(0) == 2 && in_an_if(0) == 2 && in_a_chain(0) == 2, "arms: {in_a_block(0)} {in_an_if(0)} {in_a_chain(0)}");
+  assert(of_two(0) == 2 && beside_a_name(0) == 23, "two: {of_two(0)} {beside_a_name(0)}");
+  assert(of_a_value(0) == 2 && by_value(0) == 2 && by_values(0) == 2, "values: {of_a_value(0)} {by_value(0)} {by_values(0)}");
+  assert(again(0) == 2 && passed(0) == 2 && read_inline(0) == 2 && in_a_field(0) == 2, "taken: {again(0)} {passed(0)} {read_inline(0)} {in_a_field(0)}");
+  assert(each_pass(0) == 135, "loop: {each_pass(0)}");
+  assert(sorted_bound(0) == 2 && alone() == 5, "sorted: {sorted_bound(0)}, no default: {alone()}");
+}
+
+#test
+fn test_the_value() {
+  assert(bound(3) == 1 && checked(3) == 1, "bound: {bound(3)} {checked(3)}");
+  assert(in_a_block(3) == 1 && in_an_if(3) == 1 && in_a_chain(3) == 1, "arms: {in_a_block(3)} {in_an_if(3)} {in_a_chain(3)}");
+  assert(of_two(3) == 1 && beside_a_name(3) == 13, "two: {of_two(3)} {beside_a_name(3)}");
+  assert(of_a_value(3) == 1 && by_value(3) == 1 && by_values(3) == 1, "values: {of_a_value(3)} {by_value(3)} {by_values(3)}");
+  assert(again(3) == 1 && passed(3) == 1 && read_inline(3) == 1 && in_a_field(3) == 1, "taken: {again(3)} {passed(3)} {read_inline(3)} {in_a_field(3)}");
+  assert(each_pass(3) == 222, "loop: {each_pass(3)}");
+  assert(sorted_bound(3) == 3, "sorted: {sorted_bound(3)}");
+}
+
+fn main() {
+  test_the_default();
+  test_the_value();
+}
