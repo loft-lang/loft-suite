@@ -1,0 +1,162 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3338 — `@FR-B-Ref-Uniform`, `@FR-L-Null-Tag`, `@FR-C-Ref`: a `&Record` or `&Record?` link
+// stored into a tagged nullable-record slot (`vector<Record?>` element, `Record?` field, or
+// `(Record?, …)` tuple member) sets the `__nullable<Record>` discriminant to `Some` (2) and copies
+// the dense record into `payload` when present, or clears and marks the slot absent (0) when null.
+//
+// Covers:
+// - `k.opt += [x]` (the issue's single-item field append with `s == 1`, whose low byte equals the
+//   `Null` discriminant when copied untagged) and `k.opt += [x, y]` / `k.opt = [x, y]`
+// - `Keep { opt: [x, y] }` record literal vector field and `k.opt[i] = x` / `k.opt[i] = y` writes
+// - nullable record field `item: Spot?` and heap-carrying `note: Note?` in struct literal, struct
+//   update (`..base`), and field assignment (`b.item = x`, `b.item = y` present and absent)
+// - local `vector<Spot?>` (`= [x, y]`, `+= [x, y]`), inferred `[y]` from `&Spot?`, and tuple
+//   slots (`(Spot?, integer)` field and `vector<(Spot?, integer)>`)
+//
+// @falsified-at: 30b869ca77 — Rust wrote dense record bytes over `__nullable<Spot>` tag (`k.opt` printed `[]` for `s: 1`), and loft-in-loft refused with "an item of a vector of nullable records that is no record of it: RefVar" -> assertion failure / compile error
+//   CHANNEL: assertions at run time on `--interpret` and `--native`; compile refusal on loft-in-loft.
+//   ARMED: no instrument.
+//   WITNESS: `k.opt += [x]` with `x: &Spot` (`Spot { s: 1, r: 2 }`) answered `[]` on Rust because `needs_nullable_wrap` returned `false` for `Type::RefVar`.
+//   HOLDS: every assertion passes on both halves and backends, and heap-carrying payloads release cleanly.
+
+struct Spot { s: integer, r: integer }
+
+struct Note { tag: integer, body: text }
+
+struct Keep { opt: vector<Spot?> }
+
+struct Boxed {
+  head: integer,
+  item: Spot?,
+  note: Note?
+}
+
+struct PairKeep {
+  pair: (Spot?, integer),
+  rows: vector<(Spot?, integer)>
+}
+
+fn put_issue_3338(k: Keep, x: &Spot) {
+  k.opt += [x];
+  x.r += 1;
+}
+
+fn put_and_replace_vec_field(k: Keep, x: &Spot, y: &Spot?) -> Keep {
+  k.opt += [x, y];
+  lit = Keep { opt: [y, x] };
+  x = Spot { s: 77, r: 88 };
+  y = null;
+  lit
+}
+
+fn overwrite_vec_elems(k: Keep, x: &Spot, y: &Spot?) {
+  k.opt = [null, x];
+  k.opt[0] = x;
+  k.opt[1] = y;
+  x = Spot { s: 91, r: 92 };
+  y = Spot { s: 93, r: 94 };
+}
+
+fn write_nullable_fields(
+  base: Boxed,
+  x: &Spot,
+  y: &Spot?,
+  n1: &Note,
+  n2: &Note?
+) -> (Boxed, Boxed, Boxed) {
+  b1 = Boxed { head: 10, item: x, note: n1 };
+  b2 = Boxed { item: y, note: n2, ..base };
+  b3 = Boxed { head: 30, item: null, note: n1 };
+  b3.item = x;
+  b3.note = n2;
+  x = Spot { s: 900, r: 901 };
+  y = null;
+  n1 = Note { tag: 99, body: "mutated-after-copy" };
+  n2 = null;
+  (b1, b2, b3)
+}
+
+fn local_and_tuple_slots(x: &Spot, y: &Spot?) -> (text, PairKeep) {
+  loc: vector<Spot?> = [x, y];
+  loc += [y, x];
+  inf = [y];
+  pk = PairKeep {
+    pair: (x, 11),
+    rows: [(x, 1), (y, 2)]
+  };
+  pk.rows += [(y, 3), (x, 4)];
+  x = Spot { s: 55, r: 66 };
+  y = Spot { s: 57, r: 68 };
+  ("{loc}|{inf}", pk)
+}
+
+fn test_issue_3338_vector_of_nullable_records() {
+  k = Keep { opt: [] };
+  a = Spot { s: 1, r: 2 };
+  put_issue_3338(k, a);
+  assert("{k.opt} {a}" == "[{{s:1,r:2}}] {{s:1,r:3}}", "issue 3338 single append: {k.opt} {a}");
+
+  m_some: Spot? = Spot { s: 1, r: 9 };
+  lit_some = put_and_replace_vec_field(k, a, m_some);
+  assert("{k.opt}" == "[{{s:1,r:2}},{{s:1,r:3}},{{s:1,r:9}}]", "append &Spot and present &Spot?: {k.opt}");
+  assert("{lit_some.opt}" == "[{{s:1,r:9}},{{s:1,r:3}}]", "record literal vector<Spot?> from links: {lit_some.opt}");
+  assert("{a}" == "{{s:77,r:88}}", "caller &Spot rebound: {a}");
+  assert(m_some == null, "caller &Spot? cleared to null");
+
+  b = Spot { s: 1, r: 40 };
+  m_none: Spot? = null;
+  lit_none = put_and_replace_vec_field(lit_some, b, m_none);
+  assert("{lit_some.opt}" == "[{{s:1,r:9}},{{s:1,r:3}},{{s:1,r:40}},null]", "append absent &Spot?: {lit_some.opt}");
+  assert("{lit_none.opt}" == "[null,{{s:1,r:40}}]", "literal with absent &Spot?: {lit_none.opt}");
+
+  c = Spot { s: 1, r: 50 };
+  m_two: Spot? = Spot { s: 1, r: 60 };
+  overwrite_vec_elems(k, c, m_two);
+  assert("{k.opt}" == "[{{s:1,r:50}},{{s:1,r:60}}]", "element overwrite with present links: {k.opt}");
+  c2 = Spot { s: 1, r: 50 };
+  m_none2: Spot? = null;
+  overwrite_vec_elems(k, c2, m_none2);
+  assert("{k.opt}" == "[{{s:1,r:50}},null]", "element overwrite with absent &Spot?: {k.opt}");
+}
+
+fn test_nullable_record_fields_and_updates() {
+  base = Boxed { head: 1, item: null, note: null };
+  x = Spot { s: 1, r: 12 };
+  y_some: Spot? = Spot { s: 1, r: 34 };
+  n1 = Note { tag: 1, body: "first-payload-text" };
+  n2_some: Note? = Note { tag: 2, body: "second-payload-text" };
+
+  res1 = write_nullable_fields(base, x, y_some, n1, n2_some);
+  assert("{res1.0.item} {res1.0.note}" == "{{s:1,r:12}} {{tag:1,body:\"first-payload-text\"}}", "literal from &Spot and &Note: {res1.0}");
+  assert(res1.1.head == 1 && "{res1.1.item} {res1.1.note}" == "{{s:1,r:34}} {{tag:2,body:\"second-payload-text\"}}", "update from present &Spot? and &Note?: {res1.1}");
+  assert("{res1.2.item} {res1.2.note}" == "{{s:1,r:12}} {{tag:2,body:\"second-payload-text\"}}", "assign from &Spot and present &Note?: {res1.2}");
+  assert("{x} {n1}" == "{{s:900,r:901}} {{tag:99,body:\"mutated-after-copy\"}}", "caller links mutated independently");
+  assert(y_some == null && n2_some == null, "caller nullable links cleared");
+
+  base2 = Boxed { head: 2, item: Spot { s: 1, r: 99 }, note: Note { tag: 8, body: "old-base-note" } };
+  x2 = Spot { s: 1, r: 78 };
+  y_none: Spot? = null;
+  n3 = Note { tag: 3, body: "third-payload-text" };
+  n2_none: Note? = null;
+  res2 = write_nullable_fields(base2, x2, y_none, n3, n2_none);
+  assert(res2.1.head == 2 && res2.1.item == null && res2.1.note == null, "update from absent &Spot? and &Note? clears slots: {res2.1}");
+  assert("{res2.2.item}" == "{{s:1,r:78}}" && res2.2.note == null, "assign absent &Note? releases previous Note and sets null: {res2.2}");
+}
+
+fn test_local_vectors_inferred_literal_and_tuples() {
+  x = Spot { s: 1, r: 5 };
+  y_some: Spot? = Spot { s: 1, r: 6 };
+  got1 = local_and_tuple_slots(x, y_some);
+  assert(got1.0 == "[{{s:1,r:5}},{{s:1,r:6}},{{s:1,r:6}},{{s:1,r:5}}]|[{{s:1,r:6}}]", "local & inferred vector<Spot?>: {got1.0}");
+  assert("{got1.1.pair.0} {got1.1.pair.1}" == "{{s:1,r:5}} 11", "tuple field with Spot? from &Spot");
+  assert(len(got1.1.rows) == 4 && "{got1.1.rows[0].0} {got1.1.rows[1].0} {got1.1.rows[2].0} {got1.1.rows[3].0}" == "{{s:1,r:5}} {{s:1,r:6}} {{s:1,r:6}} {{s:1,r:5}}", "vector of tuples with Spot?");
+  assert("{x} {y_some}" == "{{s:55,r:66}} {{s:57,r:68}}", "caller links rebound after tuple/local stores");
+
+  x2 = Spot { s: 1, r: 7 };
+  y_none: Spot? = null;
+  got2 = local_and_tuple_slots(x2, y_none);
+  assert(got2.0 == "[{{s:1,r:7}},null,null,{{s:1,r:7}}]|[null]", "local & inferred vector<Spot?> with absent &Spot?: {got2.0}");
+  assert(got2.1.rows[1].0 == null && got2.1.rows[2].0 == null && "{got2.1.rows[3].0}" == "{{s:1,r:7}}", "vector of tuples with absent &Spot?");
+}
