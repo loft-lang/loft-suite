@@ -1,0 +1,110 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// AN `if` THAT CHOOSES BETWEEN TWO PLACES GIVES A COPY OF THE ONE TAKEN (`@FR-F-Ret`: the caller
+// owns what a call answers; `@FR-B-Copy`: a field is filled with a copy).  As the tail of a
+// function, `if sub != null { sub } else { n }` chooses between a local that may be absent and a
+// parameter, and no single borrow names both.  As the value of a vector field,
+// `St { par: if c { b.par } else { a.par } }` reads the place in the arm taken.
+//
+// Axes this file MOVES:  the answered type (an enum with fields, a struct); the arms (a nullable
+//                        local, the parameter, a third arm, `null`, a deeper `if`, inside a
+//                        `match` arm); for the field, where each arm reads (a parameter's field, a
+//                        field of a field, a loop variable's, an asserted parameter's, a call's
+//                        answer beside a place) and where the record stands (answered, bound, a
+//                        list's element).
+// Axes it HOLDS FIXED:   the answer is nullable; the chosen field is `vector<integer>`.
+//
+// @ARMED: LOFT_STRICT_STORES=1 LOFT_POISON=1
+// @falsified-at: cc5dbec497 — loft in loft, both halves: refused, "a function returning a record
+//   from something other than a literal: if" and "a vector field written from something other than
+//   a literal or a vector place"; the Rust compiler accepts every function here on both backends.
+//   CHANNEL: the VALUES (hand-computed), what the sources still hold after the answer is written
+//   into, and the refusals of the compiler written in loft.
+//   WITNESS: `a function returning a record from something other than a literal: if`.
+//   HOLDS: every cell, on every backend.
+
+enum Nd { Sp { inner: Nd }, Se { var: integer, inner: Nd }, Lf { k: integer } }
+
+fn given(n: Nd, v: integer) -> Nd? { if v == 9 { null } else { n } }
+fn made(v: integer) -> Nd? { if v == 9 { null } else { Se { var: v * 10, inner: Lf { k: 1 } } } }
+fn viewed(n: Nd, v: integer) -> Nd? { sub = given(n, v); if sub != null { sub } else { n } }
+fn owned(n: Nd, v: integer) -> Nd? { sub = made(v); if sub != null { sub } else { n } }
+fn three(n: Nd, v: integer) -> Nd? { sub = given(n, v); if sub != null { sub } else if v == 9 { n } else { null } }
+fn inside(n: Nd, v: integer) -> Nd? {
+  match n {
+    Se { inner: val } => { sub = given(val, v); if sub != null { sub } else { n } },
+    _ => n
+  }
+}
+fn find(n: Nd, v: integer) -> Nd? {
+  match n {
+    Sp { inner } => find(inner, v),
+    Se { var: x, inner: val } => { sub = find(val, v); if sub != null { sub } else if x == v { n } else { null } },
+    _ => null
+  }
+}
+fn var_of(n: Nd?) -> integer { if n == null { return -1; } match n! { Se { var: x } => x, _ => 0 } }
+
+#test
+fn test_a_nullable_local_or_the_parameter() {
+  q = Se { var: 4, inner: Se { var: 5, inner: Lf { k: 0 } } };
+  a = "{var_of(viewed(q, 5))} {var_of(viewed(q, 9))} {var_of(owned(q, 3))} {var_of(owned(q, 9))}";
+  assert(a == "4 4 30 4", a);
+  b = "{var_of(three(q, 5))} {var_of(three(q, 9))} {var_of(inside(q, 5))} {var_of(inside(q, 9))} {var_of(inside(Lf { k: 3 }, 1))}";
+  assert(b == "4 4 5 4 0", b);
+  c = "{var_of(find(q, 4))} {var_of(find(Sp { inner: q }, 5))} {var_of(find(q, 7))}";
+  assert(c == "4 5 -1", c);
+}
+
+struct Rec { n: integer, xs: vector<integer> }
+fn rec_given(r: Rec, v: integer) -> Rec? { if v == 9 { null } else { r } }
+fn rec_or(r: Rec, v: integer) -> Rec? { sub = rec_given(r, v); if sub != null { sub } else { r } }
+
+#test
+fn test_the_answer_is_the_callers_own() {
+  r = Rec { n: 1, xs: [1] };
+  h: Rec? = null;
+  for v in 7..11 {
+    h = rec_or(r, v);
+    h!.xs += [v];
+  }
+  a = "{h!.n}{h!.xs} {r.n}{r.xs}";
+  assert(a == "1[1,10] 1[1]", a);
+}
+
+struct In { xs: vector<integer> }
+struct St { a: vector<integer>, par: vector<integer>, inn: In }
+
+fn mk(k: integer) -> St { St { a: [k], par: [k, 7], inn: In { xs: [k, k, k] } } }
+fn two(k: integer) -> vector<integer> { [k, 2] }
+fn plain(a: St, b: St, c: boolean) -> St { St { a: [], par: if c { b.par } else { a.par }, inn: In { xs: [] } } }
+fn nested(a: St, b: St, c: boolean) -> St { q = St { a: [], par: if c { b.inn.xs } else { a.par }, inn: In { xs: [] } }; q }
+fn called(a: St, c: boolean) -> St { St { a: [], par: if c { two(4) } else { a.par }, inn: In { xs: [] } } }
+fn asserted(a: St, b: St?) -> St { St { a: [], par: if b != null { b!.par } else { a.par }, inn: In { xs: [] } } }
+fn listed(a: St, b: St, c: boolean) -> vector<In> {
+  r: vector<In> = [];
+  for s in [a, b] { r += [In { xs: if c { s.par } else { s.a } }]; }
+  r
+}
+
+#test
+fn test_a_vector_field_from_the_arm_taken() {
+  x = mk(1);
+  y = mk(3);
+  p = plain(x, y, true);
+  q = plain(x, y, false);
+  p.par += [9];
+  q.par += [8];
+  a = "{p.par} {q.par} {x.par} {y.par}";
+  assert(a == "[3,7,9] [1,7,8] [1,7] [3,7]", a);
+  b = "{nested(x, y, true).par} {nested(x, y, false).par} {called(x, true).par} {called(x, false).par}";
+  assert(b == "[3,3,3] [1,7] [4,2] [1,7]", b);
+  c = "{asserted(x, y).par} {asserted(x, null).par}";
+  assert(c == "[3,7] [1,7]", c);
+  m = listed(x, y, true);
+  n = listed(x, y, false);
+  m[1]!.xs += [6];
+  d = "{m[0]!.xs}{m[1]!.xs} {n[0]!.xs}{n[1]!.xs} {y.par}";
+  assert(d == "[1,7][3,7,6] [1][3] [3,7]", d);
+}
