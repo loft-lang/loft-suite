@@ -1,0 +1,125 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// AN EARLY `return` OF A MEMBER READ THROUGH A LOCAL IS THE CALLER'S COPY (`@FR-F-Ret`: the
+// returned whole value is owned by the caller, never a view).  In
+// `fn f(ps) -> vector<T>? { for p in ps { if … { return p.xs; } } null }` the member is copied
+// into the caller's buffer where it is returned: `p` views the argument,
+// and a local that owns its record releases it after the copy.  loft's own compiler written in
+// loft refused every one of these with "a `return` with a value of this type: TyOptional".
+//
+// Axes this file MOVES:  the local (a loop's variable, a link, a record the frame owns, an element
+//                        of a list it owns); the member (of the record, of a nested one); the
+//                        element (a number, a text, a record); the other exits (null, a literal, a
+//                        local, a slice, a comprehension, a call, a parameter, a view's name).
+// Axes it HOLDS FIXED:   the result is a `vector<T>?`; the member is read in a `return` before the
+//                        body's end.
+//
+// @ARMED: LOFT_STRICT_STORES=1 LOFT_POISON=1
+// @falsified-at: 49f3cf74cc — loft in loft, both halves: refused, "a `return` with a value of this
+//   type: TyOptional"; the Rust compiler accepts all five on both backends.
+//   CHANNEL: the VALUES (hand-computed), the length of what the caller then appends to, and the
+//   refusal of the compiler written in loft.
+//   The exits beside the member are held by the LEAK as well: with the member delivered into the
+//   caller's buffer and the other exit handed over in a store of its own, loft in loft answered
+//   the right values and left that store behind.
+//   HOLDS: every cell, on every backend.
+
+struct Inner { xs: vector<integer> }
+struct P {
+  k: integer,
+  xs: vector<integer>,
+  inner: Inner,
+  ts: vector<text>,
+  rs: vector<Inner>
+}
+
+fn mk(k: integer) -> P {
+  P { k: k, xs: [k, 2], inner: Inner { xs: [k, 7, 7] }, ts: ["a{k}"], rs: [Inner { xs: [k] }] }
+}
+
+fn dense(ps: vector<P>, k: integer) -> vector<integer>? { for p in ps { if p.k == k { return p.xs; } } null }
+fn nested(ps: vector<P>, k: integer) -> vector<integer>? { for p in ps { if p.k == k { return p.inner.xs; } } null }
+fn texts(ps: vector<P>, k: integer) -> vector<text>? { for p in ps { if p.k == k { return p.ts; } } null }
+fn records(ps: vector<P>, k: integer) -> vector<Inner>? { for p in ps { if p.k == k { return p.rs; } } null }
+fn beside_a_literal(ps: vector<P>, k: integer) -> vector<integer>? {
+  for p in ps {
+    if p.k == k { return p.xs; }
+    if p.k > 8 { return [9]; }
+  }
+  null
+}
+fn linked(ps: vector<P>, k: integer) -> vector<integer>? { p = &ps[0]!; if k > 0 { return p.xs; } null }
+fn owned(k: integer) -> vector<integer>? { r = mk(k); if k > 0 { return r.xs; } null }
+fn owned_element(k: integer) -> vector<integer>? { l = [mk(k), mk(4)]; if k > 0 { return l[1]!.xs; } null }
+fn twice(k: integer) -> vector<integer> { [k, k] }
+fn beside_a_local(k: integer) -> vector<integer>? {
+  r = mk(k);
+  if k == 2 { l = [9]; l += [k]; return l; }
+  if k == 1 { return r.xs; }
+  null
+}
+fn beside_a_slice(k: integer) -> vector<integer>? { r = mk(k); if k == 2 { return r.xs[0..1]; } if k == 1 { return r.xs; } null }
+fn beside_a_comprehension(k: integer) -> vector<integer>? { r = mk(k); if k == 2 { return [for x in r.xs { x + 1 }]; } if k == 1 { return r.xs; } null }
+fn beside_a_call(k: integer) -> vector<integer>? { r = mk(k); if k == 2 { return twice(k); } if k == 1 { return r.xs; } null }
+fn beside_a_parameter(p: vector<integer>, k: integer) -> vector<integer>? { r = mk(k); if k == 2 { return p; } if k == 1 { return r.xs; } null }
+fn through_a_name(k: integer) -> vector<integer>? { r = mk(k); if k == 2 { return [9]; } if k == 1 { v = r.xs; return v; } null }
+fn of_a_parameter(q: P, k: integer) -> vector<integer>? { if k == 1 { return q.xs; } if k == 2 { l = [9]; l += [k]; return l; } null }
+fn texts_beside_a_local(k: integer) -> vector<text>? { r = mk(k); if k == 2 { l = ["b"]; l += ["{k}"]; return l; } if k == 1 { return r.ts; } null }
+
+#test
+fn test_a_member_of_a_loops_variable() {
+  ps = [mk(1), mk(2)];
+  a = "{dense(ps, 2)} {dense(ps, 5)} {nested(ps, 2)} {nested(ps, 5)}";
+  assert(a == "[2,2] null [2,7,7] null", a);
+}
+
+#test
+fn test_a_member_of_texts_or_records() {
+  ps = [mk(1), mk(2)];
+  a = "{texts(ps, 2)} {texts(ps, 5)} {records(ps, 2)} {records(ps, 5)}";
+  assert(a == "[\"a2\"] null [{{xs:[2]}}] null", a);
+}
+
+#test
+fn test_beside_a_literal_and_through_a_link() {
+  a = "{beside_a_literal([mk(1), mk(2)], 2)} {beside_a_literal([mk(9)], 5)} {beside_a_literal([mk(1)], 5)} {linked([mk(1)], 3)} {linked([mk(1)], 0)}";
+  assert(a == "[2,2] [9] null [1,2] null", a);
+}
+
+#test
+fn test_beside_an_exit_with_a_store_of_its_own() {
+  a = "{beside_a_local(1)} {beside_a_local(2)} {beside_a_local(3)}";
+  assert(a == "[1,2] [9,2] null", a);
+  b = "{beside_a_slice(1)} {beside_a_slice(2)} {beside_a_slice(3)}";
+  assert(b == "[1,2] [2] null", b);
+  c = "{beside_a_comprehension(1)} {beside_a_comprehension(2)} {beside_a_comprehension(3)}";
+  assert(c == "[1,2] [3,3] null", c);
+  d = "{beside_a_call(1)} {beside_a_call(2)} {beside_a_call(3)}";
+  assert(d == "[1,2] [2,2] null", d);
+  e = "{beside_a_parameter([7], 1)} {beside_a_parameter([7], 2)} {beside_a_parameter([7], 3)}";
+  assert(e == "[1,2] [7] null", e);
+  f = "{through_a_name(1)} {through_a_name(2)} {through_a_name(3)}";
+  assert(f == "[1,2] [9] null", f);
+  g = "{of_a_parameter(mk(5), 1)} {of_a_parameter(mk(5), 2)} {of_a_parameter(mk(5), 3)}";
+  assert(g == "[5,2] [9,2] null", g);
+  h = "{texts_beside_a_local(1)} {texts_beside_a_local(2)} {texts_beside_a_local(3)}";
+  assert(h == "[\"a1\"] [\"b\",\"2\"] null", h);
+}
+
+#test
+fn test_a_member_of_what_the_frame_owns() {
+  a = "{owned(3)} {owned(0)} {owned_element(3)} {owned_element(0)}";
+  assert(a == "[3,2] null [4,2] null", a);
+}
+
+#test
+fn test_the_answer_is_the_callers_own() {
+  ps = [mk(1), mk(2)];
+  got = dense(ps, 2) ?? [];
+  got += [5];
+  deep = nested(ps, 2) ?? [];
+  deep += [6];
+  a = "{got} {deep} {ps[1]!.xs} {ps[1]!.inner.xs}";
+  assert(a == "[2,2,5] [2,7,7,6] [2,2] [2,7,7]", a);
+}
