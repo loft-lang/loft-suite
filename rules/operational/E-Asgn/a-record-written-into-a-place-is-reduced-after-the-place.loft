@@ -1,0 +1,69 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// Its rule: `@FR-E-Asgn`, crossed with `@FR-E-Left`.
+// `place = value` reduces the place first, then the value, for a record or a struct-enum as for a
+// number: the index's code runs before the value's, and a value that changes what the index reads
+// still writes the element the index named before.
+//
+// Every answer by hand: `at` logs `i`, a value logs `v`, so each log reads `iv`; the value is 9 and
+// lands in element 0, element 1 stays 2.
+//
+// @falsified-at: 0bfeeca048 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 1 assertion failures -> 0
+// CHANNEL: assertion failures, both backends.
+// ARMED: `LOFT_NO_RECORD_PLACE_TURN=1` re-creates the defect.
+// WITNESS: on 0bfeeca048 it fails `an element: vi 92, not iv 92`.
+// HOLDS: nothing leaks, halts or is freed twice on either tree.
+struct P { a: integer }
+enum S { C { r: integer }, D { s: integer } }
+struct W { p: P, q: P?, s: S, t: (P?, integer) }
+struct L { n: text, a: integer }
+struct G { by: hash<L[n]> }
+struct H { log: text, k: integer, ps: vector<P>, qs: vector<P?>, ss: vector<S>, os: vector<S?>, ws: vector<W>, ls: vector<L> }
+
+fn at(h: H, n: integer) -> integer { h.log += "i"; n }
+fn next(h: H) -> integer { h.k += 1; h.k - 1 }
+fn dense(h: H) -> P { h.log += "v"; P { a: 9 } }
+fn maybe(h: H) -> P? { h.log += "v"; if h.k > 90 { return null; } P { a: 9 } }
+fn shape(h: H) -> S { h.log += "v"; C { r: 9 } }
+fn linked(h: H) -> L { h.log += "v"; L { n: "x", a: 9 } }
+fn step(h: H) -> P { h.k += 1; P { a: 9 } }
+fn bump(k: &integer) -> P { k += 1; P { a: 9 } }
+fn w(n: integer) -> W { W { p: P { a: n }, q: P { a: n }, s: C { r: n }, t: (P { a: n }, n) } }
+fn host() -> H {
+  H { log: "", k: 0, ps: [P { a: 1 }, P { a: 2 }], qs: [P { a: 1 }, P { a: 2 }], ss: [C { r: 1 }, C { r: 2 }], os: [C { r: 1 }, C { r: 2 }], ws: [w(1), w(2)], ls: [L { n: "a", a: 1 }, L { n: "b", a: 2 }] }
+}
+
+fn check(name: text, got: text, want: text) {
+  assert(got == want, "{name}: {got}, not {want}");
+}
+
+fn main() {
+  h = host(); h.ps[at(h, 0)] = dense(h); check("an element", "{h.log} {h.ps[0].a}{h.ps[1].a}", "iv 92");
+  h = host(); h.qs[at(h, 0)] = maybe(h); check("a nullable element", "{h.log} {h.qs[0].a ?? 0}{h.qs[1].a ?? 0}", "iv 92");
+  h = host(); h.ss[at(h, 0)] = shape(h); check("an enum element", "{h.log} {h.ss[0]} {h.ss[1]}", "iv C {{r:9}} C {{r:2}}");
+  h = host(); h.os[at(h, 0)] = shape(h); check("a nullable enum element", "{h.log} {h.os[0]} {h.os[1]}", "iv C {{r:9}} C {{r:2}}");
+  h = host(); h.ws[at(h, 0)].p = dense(h); check("a field", "{h.log} {h.ws[0].p.a}{h.ws[1].p.a}", "iv 92");
+  h = host(); h.ws[at(h, 0)].q = maybe(h); check("a nullable field", "{h.log} {h.ws[0].q.a ?? 0}{h.ws[1].q.a ?? 0}", "iv 92");
+  h = host(); h.ws[at(h, 0)].s = shape(h); check("an enum field", "{h.log} {h.ws[0].s} {h.ws[1].s}", "iv C {{r:9}} C {{r:2}}");
+  h = host(); h.ws[at(h, 0)].t.0 = maybe(h); check("a tuple member", "{h.log} {h.ws[0].t.0.a ?? 0}{h.ws[1].t.0.a ?? 0}", "iv 92");
+  h = host(); h.ps[at(h, 0)] = P { a: dense(h).a }; check("a literal with a call", "{h.log} {h.ps[0].a}{h.ps[1].a}", "iv 92");
+  h = host(); h.ps[at(h, 0)] = P { a: len(h.log) }; check("a literal that reads the log", "{h.log} {h.ps[0].a}{h.ps[1].a}", "i 12");
+  h = host(); f = dense; h.ps[at(h, 0)] = f(h); check("a function value", "{h.log} {h.ps[0].a}{h.ps[1].a}", "iv 92");
+  h = host(); h.ps[at(h, 0)] = if h.k == 0 { dense(h) } else { P { a: 3 } }; check("a branch", "{h.log} {h.ps[0].a}{h.ps[1].a}", "iv 92");
+  h = host(); h.ws[at(h, 0)].p = P { a: dense(h).a }; check("a literal into a field", "{h.log} {h.ws[0].p.a}{h.ws[1].p.a}", "iv 92");
+  h = host(); h.ws[at(h, 0)].p = P { a: len(h.log) }; check("a literal into a field that reads the log", "{h.log} {h.ws[0].p.a}{h.ws[1].p.a}", "i 12");
+  h = host(); h.ps[at(h, 0)] = maybe(h) ?? P { a: 4 }; check("a coalesce", "{h.log} {h.ps[0].a}{h.ps[1].a}", "iv 92");
+  h = host(); h.ps[at(h, 0)]! = dense(h); check("a discharged element", "{h.log} {h.ps[0].a}{h.ps[1].a}", "iv 92");
+  // A keyed collection over `L` stands in the program, so its elements are read as linked ones.
+  h = host(); h.ls[at(h, 0)] = linked(h); check("an element of a linked type", "{h.log} {h.ls[0].a}{h.ls[1].a}", "iv 92");
+  // The place reads element 0 and the value element 1, or the other way round.
+  h = host(); h.ps[next(h)] = h.ps[next(h)]; check("both sides count", "{h.k} {h.ps[0].a}{h.ps[1].a}", "2 22");
+  h = host(); h.qs[next(h)] = h.qs[next(h)]; check("both sides count, nullable", "{h.k} {h.qs[0].a ?? 0}{h.qs[1].a ?? 0}", "2 22");
+  h = host(); h.ps[h.k] = step(h); check("the value moves the field the index reads", "{h.k} {h.ps[0].a}{h.ps[1].a}", "1 92");
+  h = host(); h.ps[h.k] = P { a: step(h).a }; check("a literal moves the field the index reads", "{h.k} {h.ps[0].a}{h.ps[1].a}", "1 92");
+  g = G { by: [L { n: "a", a: 1 }] }; assert_eq(g.by["a"]?.a ?? 0, 1, "the keyed collection");
+  // Controls, right before the rule was kept for records: a local the value writes, a plain index.
+  h = host(); k = 0; h.ps[k] = bump(k); check("the value moves the local the index reads", "{k} {h.ps[0].a}{h.ps[1].a}", "1 92");
+  h = host(); h.ps[0] = dense(h); check("a constant index", "{h.log} {h.ps[0].a}{h.ps[1].a}", "v 92");
+}

@@ -1,0 +1,372 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3295, `@FR-H-Move`, `@FR-H-FreeTwice` — a local bound to `made(10) ?? made(11)!` owns the record the
+// `??` answers, as it does with the default `made(11)`.  The hidden holder in which the `!` checks its call
+// kept the record beside the local, so a new value for the local released it twice.
+//
+// Axes it MOVES: which side answers (the default, the subject, the last of three), what the `??` stands in
+// (the bind itself, an arm beside null, a call or a literal), what follows the bind (nothing, a new value,
+// null, the same bind again, a value made of the old one), and a hook on the record or none.
+// Axes it HOLDS FIXED: a nullable local declared in the body of a loop of two passes.
+//
+// `made(n)` answers null where n ends in 0.  A trace: `dN` where record N runs its hook, `vN` the value
+// read, `n` a null read.
+//
+// Cross-backend; `main` runs every cell so the leak gate reads the file.
+//
+// @falsified-at: f5688e67f3 — interpret exit 1 -> 0, native exit 1 -> 0
+//   CHANNEL: the exit status.
+//   ARMED: LOFT_LEAK_CHECK=1.
+//   WITNESS: "a store was freed twice".
+//   HOLDS: nothing is claimed; one `main` runs every form, and the first wrong one ends it.
+fn trace_path() -> text { return "loft_checked_default_trace.tmp"; }
+
+fn note(s: text) {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  if cur != "" { cur += ","; }
+  cur += s;
+  bytes: vector<u8> = [];
+  for c in cur { bytes += [c as u8 ?? 0]; }
+  if !write_bytes(trace_path(), bytes) { println("trace write failed"); }
+}
+
+fn drain() -> text {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  empty: vector<u8> = [];
+  if !write_bytes(trace_path(), empty) { println("trace clear failed"); }
+  return cur;
+}
+
+struct Hooked { id: integer }
+operator drop(self: Hooked) { note("d{self.id}"); }
+fn made(n: integer) -> Hooked? { if n % 10 == 0 { null } else { Hooked { id: n } } }
+fn see(x: Hooked?) { if x != null { note("v{x!.id}"); } else { note("n"); } }
+
+struct Plain { id: integer }
+fn plain(n: integer) -> Plain? { if n % 10 == 0 { null } else { Plain { id: n } } }
+fn look(x: Plain?) { if x != null { note("v{x!.id}"); } else { note("n"); } }
+
+fn check(name: text, want: text) {
+  got = drain();
+  assert(got == want, "{name}: {got} for {want}");
+}
+
+fn default_taken(_c: boolean) {
+  for _ in 0..2 {
+    kept: Hooked? = made(10) ?? made(11)!;
+    see(kept);
+    renewed: Hooked? = made(10) ?? made(11)!;
+    see(renewed);
+    renewed = made(44);
+    see(renewed);
+    emptied: Hooked? = made(10) ?? made(11)!;
+    see(emptied);
+    emptied = null;
+    see(emptied);
+    bound_again: Hooked? = made(10) ?? made(11)!;
+    see(bound_again);
+    bound_again = made(10) ?? made(11)!;
+    see(bound_again);
+    from_itself: Hooked? = made(10) ?? made(11)!;
+    see(from_itself);
+    from_itself = if from_itself != null { made(from_itself!.id + 100) } else { null };
+    see(from_itself);
+  }
+}
+
+fn subject_taken(_c: boolean) {
+  for _ in 0..2 {
+    kept: Hooked? = made(12) ?? made(11)!;
+    see(kept);
+    renewed: Hooked? = made(12) ?? made(11)!;
+    see(renewed);
+    renewed = made(44);
+    see(renewed);
+    emptied: Hooked? = made(12) ?? made(11)!;
+    see(emptied);
+    emptied = null;
+    see(emptied);
+    bound_again: Hooked? = made(12) ?? made(11)!;
+    see(bound_again);
+    bound_again = made(12) ?? made(11)!;
+    see(bound_again);
+    from_itself: Hooked? = made(12) ?? made(11)!;
+    see(from_itself);
+    from_itself = if from_itself != null { made(from_itself!.id + 100) } else { null };
+    see(from_itself);
+  }
+}
+
+fn in_an_arm(c: boolean) {
+  for _ in 0..2 {
+    kept: Hooked? = if c { made(10) ?? made(11)! } else { null };
+    see(kept);
+    renewed: Hooked? = if c { made(10) ?? made(11)! } else { null };
+    see(renewed);
+    renewed = made(44);
+    see(renewed);
+    emptied: Hooked? = if c { made(10) ?? made(11)! } else { null };
+    see(emptied);
+    emptied = null;
+    see(emptied);
+    bound_again: Hooked? = if c { made(10) ?? made(11)! } else { null };
+    see(bound_again);
+    bound_again = if c { made(10) ?? made(11)! } else { null };
+    see(bound_again);
+    from_itself: Hooked? = if c { made(10) ?? made(11)! } else { null };
+    see(from_itself);
+    from_itself = if from_itself != null { made(from_itself!.id + 100) } else { null };
+    see(from_itself);
+  }
+}
+
+fn beside_a_call(c: boolean) {
+  for _ in 0..2 {
+    kept: Hooked? = if c { made(12) ?? made(11)! } else { made(13) };
+    see(kept);
+    renewed: Hooked? = if c { made(12) ?? made(11)! } else { made(13) };
+    see(renewed);
+    renewed = made(44);
+    see(renewed);
+    emptied: Hooked? = if c { made(12) ?? made(11)! } else { made(13) };
+    see(emptied);
+    emptied = null;
+    see(emptied);
+    bound_again: Hooked? = if c { made(12) ?? made(11)! } else { made(13) };
+    see(bound_again);
+    bound_again = if c { made(12) ?? made(11)! } else { made(13) };
+    see(bound_again);
+    from_itself: Hooked? = if c { made(12) ?? made(11)! } else { made(13) };
+    see(from_itself);
+    from_itself = if from_itself != null { made(from_itself!.id + 100) } else { null };
+    see(from_itself);
+  }
+}
+
+fn beside_a_literal(c: boolean) {
+  for _ in 0..2 {
+    kept: Hooked? = if c { Hooked { id: 14 } } else { made(10) ?? made(11)! };
+    see(kept);
+    renewed: Hooked? = if c { Hooked { id: 14 } } else { made(10) ?? made(11)! };
+    see(renewed);
+    renewed = made(44);
+    see(renewed);
+    emptied: Hooked? = if c { Hooked { id: 14 } } else { made(10) ?? made(11)! };
+    see(emptied);
+    emptied = null;
+    see(emptied);
+    bound_again: Hooked? = if c { Hooked { id: 14 } } else { made(10) ?? made(11)! };
+    see(bound_again);
+    bound_again = if c { Hooked { id: 14 } } else { made(10) ?? made(11)! };
+    see(bound_again);
+    from_itself: Hooked? = if c { Hooked { id: 14 } } else { made(10) ?? made(11)! };
+    see(from_itself);
+    from_itself = if from_itself != null { made(from_itself!.id + 100) } else { null };
+    see(from_itself);
+  }
+}
+
+fn chained(_c: boolean) {
+  for _ in 0..2 {
+    kept: Hooked? = made(10) ?? made(20) ?? made(11)!;
+    see(kept);
+    renewed: Hooked? = made(10) ?? made(20) ?? made(11)!;
+    see(renewed);
+    renewed = made(44);
+    see(renewed);
+    emptied: Hooked? = made(10) ?? made(20) ?? made(11)!;
+    see(emptied);
+    emptied = null;
+    see(emptied);
+    bound_again: Hooked? = made(10) ?? made(20) ?? made(11)!;
+    see(bound_again);
+    bound_again = made(10) ?? made(20) ?? made(11)!;
+    see(bound_again);
+    from_itself: Hooked? = made(10) ?? made(20) ?? made(11)!;
+    see(from_itself);
+    from_itself = if from_itself != null { made(from_itself!.id + 100) } else { null };
+    see(from_itself);
+  }
+}
+
+fn default_taken_plain(_c: boolean) {
+  for _ in 0..2 {
+    kept: Plain? = plain(10) ?? plain(11)!;
+    look(kept);
+    renewed: Plain? = plain(10) ?? plain(11)!;
+    look(renewed);
+    renewed = plain(44);
+    look(renewed);
+    emptied: Plain? = plain(10) ?? plain(11)!;
+    look(emptied);
+    emptied = null;
+    look(emptied);
+    bound_again: Plain? = plain(10) ?? plain(11)!;
+    look(bound_again);
+    bound_again = plain(10) ?? plain(11)!;
+    look(bound_again);
+    from_itself: Plain? = plain(10) ?? plain(11)!;
+    look(from_itself);
+    from_itself = if from_itself != null { plain(from_itself!.id + 100) } else { null };
+    look(from_itself);
+  }
+}
+
+fn subject_taken_plain(_c: boolean) {
+  for _ in 0..2 {
+    kept: Plain? = plain(12) ?? plain(11)!;
+    look(kept);
+    renewed: Plain? = plain(12) ?? plain(11)!;
+    look(renewed);
+    renewed = plain(44);
+    look(renewed);
+    emptied: Plain? = plain(12) ?? plain(11)!;
+    look(emptied);
+    emptied = null;
+    look(emptied);
+    bound_again: Plain? = plain(12) ?? plain(11)!;
+    look(bound_again);
+    bound_again = plain(12) ?? plain(11)!;
+    look(bound_again);
+    from_itself: Plain? = plain(12) ?? plain(11)!;
+    look(from_itself);
+    from_itself = if from_itself != null { plain(from_itself!.id + 100) } else { null };
+    look(from_itself);
+  }
+}
+
+fn in_an_arm_plain(c: boolean) {
+  for _ in 0..2 {
+    kept: Plain? = if c { plain(10) ?? plain(11)! } else { null };
+    look(kept);
+    renewed: Plain? = if c { plain(10) ?? plain(11)! } else { null };
+    look(renewed);
+    renewed = plain(44);
+    look(renewed);
+    emptied: Plain? = if c { plain(10) ?? plain(11)! } else { null };
+    look(emptied);
+    emptied = null;
+    look(emptied);
+    bound_again: Plain? = if c { plain(10) ?? plain(11)! } else { null };
+    look(bound_again);
+    bound_again = if c { plain(10) ?? plain(11)! } else { null };
+    look(bound_again);
+    from_itself: Plain? = if c { plain(10) ?? plain(11)! } else { null };
+    look(from_itself);
+    from_itself = if from_itself != null { plain(from_itself!.id + 100) } else { null };
+    look(from_itself);
+  }
+}
+
+fn beside_a_call_plain(c: boolean) {
+  for _ in 0..2 {
+    kept: Plain? = if c { plain(12) ?? plain(11)! } else { plain(13) };
+    look(kept);
+    renewed: Plain? = if c { plain(12) ?? plain(11)! } else { plain(13) };
+    look(renewed);
+    renewed = plain(44);
+    look(renewed);
+    emptied: Plain? = if c { plain(12) ?? plain(11)! } else { plain(13) };
+    look(emptied);
+    emptied = null;
+    look(emptied);
+    bound_again: Plain? = if c { plain(12) ?? plain(11)! } else { plain(13) };
+    look(bound_again);
+    bound_again = if c { plain(12) ?? plain(11)! } else { plain(13) };
+    look(bound_again);
+    from_itself: Plain? = if c { plain(12) ?? plain(11)! } else { plain(13) };
+    look(from_itself);
+    from_itself = if from_itself != null { plain(from_itself!.id + 100) } else { null };
+    look(from_itself);
+  }
+}
+
+fn beside_a_literal_plain(c: boolean) {
+  for _ in 0..2 {
+    kept: Plain? = if c { Plain { id: 14 } } else { plain(10) ?? plain(11)! };
+    look(kept);
+    renewed: Plain? = if c { Plain { id: 14 } } else { plain(10) ?? plain(11)! };
+    look(renewed);
+    renewed = plain(44);
+    look(renewed);
+    emptied: Plain? = if c { Plain { id: 14 } } else { plain(10) ?? plain(11)! };
+    look(emptied);
+    emptied = null;
+    look(emptied);
+    bound_again: Plain? = if c { Plain { id: 14 } } else { plain(10) ?? plain(11)! };
+    look(bound_again);
+    bound_again = if c { Plain { id: 14 } } else { plain(10) ?? plain(11)! };
+    look(bound_again);
+    from_itself: Plain? = if c { Plain { id: 14 } } else { plain(10) ?? plain(11)! };
+    look(from_itself);
+    from_itself = if from_itself != null { plain(from_itself!.id + 100) } else { null };
+    look(from_itself);
+  }
+}
+
+fn chained_plain(_c: boolean) {
+  for _ in 0..2 {
+    kept: Plain? = plain(10) ?? plain(20) ?? plain(11)!;
+    look(kept);
+    renewed: Plain? = plain(10) ?? plain(20) ?? plain(11)!;
+    look(renewed);
+    renewed = plain(44);
+    look(renewed);
+    emptied: Plain? = plain(10) ?? plain(20) ?? plain(11)!;
+    look(emptied);
+    emptied = null;
+    look(emptied);
+    bound_again: Plain? = plain(10) ?? plain(20) ?? plain(11)!;
+    look(bound_again);
+    bound_again = plain(10) ?? plain(20) ?? plain(11)!;
+    look(bound_again);
+    from_itself: Plain? = plain(10) ?? plain(20) ?? plain(11)!;
+    look(from_itself);
+    from_itself = if from_itself != null { plain(from_itself!.id + 100) } else { null };
+    look(from_itself);
+  }
+}
+
+fn main() {
+  _ = drain();
+  default_taken(true);
+  check("default_taken true", "v11,v11,d11,v44,v11,d11,n,v11,d11,v11,v11,d11,v111,d111,d11,d44,d11,v11,v11,d11,v44,v11,d11,n,v11,d11,v11,v11,d11,v111,d111,d11,d44,d11");
+  subject_taken(true);
+  check("subject_taken true", "v12,v12,d12,v44,v12,d12,n,v12,d12,v12,v12,d12,v112,d112,d12,d44,d12,v12,v12,d12,v44,v12,d12,n,v12,d12,v12,v12,d12,v112,d112,d12,d44,d12");
+  in_an_arm(true);
+  check("in_an_arm true", "v11,v11,d11,v44,v11,d11,n,v11,d11,v11,v11,d11,v111,d111,d11,d44,d11,v11,v11,d11,v44,v11,d11,n,v11,d11,v11,v11,d11,v111,d111,d11,d44,d11");
+  in_an_arm(false);
+  check("in_an_arm false", "n,n,v44,n,n,n,n,n,n,d44,n,n,v44,n,n,n,n,n,n,d44");
+  beside_a_call(true);
+  check("beside_a_call true", "v12,v12,d12,v44,v12,d12,n,v12,d12,v12,v12,d12,v112,d112,d12,d44,d12,v12,v12,d12,v44,v12,d12,n,v12,d12,v12,v12,d12,v112,d112,d12,d44,d12");
+  beside_a_call(false);
+  check("beside_a_call false", "v13,v13,d13,v44,v13,d13,n,v13,d13,v13,v13,d13,v113,d113,d13,d44,d13,v13,v13,d13,v44,v13,d13,n,v13,d13,v13,v13,d13,v113,d113,d13,d44,d13");
+  beside_a_literal(true);
+  check("beside_a_literal true", "v14,v14,d14,v44,v14,d14,n,v14,d14,v14,v14,d14,v114,d114,d14,d44,d14,v14,v14,d14,v44,v14,d14,n,v14,d14,v14,v14,d14,v114,d114,d14,d44,d14");
+  beside_a_literal(false);
+  check("beside_a_literal false", "v11,v11,d11,v44,v11,d11,n,v11,d11,v11,v11,d11,v111,d111,d11,d44,d11,v11,v11,d11,v44,v11,d11,n,v11,d11,v11,v11,d11,v111,d111,d11,d44,d11");
+  chained(true);
+  check("chained true", "v11,v11,d11,v44,v11,d11,n,v11,d11,v11,v11,d11,v111,d111,d11,d44,d11,v11,v11,d11,v44,v11,d11,n,v11,d11,v11,v11,d11,v111,d111,d11,d44,d11");
+  default_taken_plain(true);
+  check("default_taken_plain true", "v11,v11,v44,v11,n,v11,v11,v11,v111,v11,v11,v44,v11,n,v11,v11,v11,v111");
+  subject_taken_plain(true);
+  check("subject_taken_plain true", "v12,v12,v44,v12,n,v12,v12,v12,v112,v12,v12,v44,v12,n,v12,v12,v12,v112");
+  in_an_arm_plain(true);
+  check("in_an_arm_plain true", "v11,v11,v44,v11,n,v11,v11,v11,v111,v11,v11,v44,v11,n,v11,v11,v11,v111");
+  in_an_arm_plain(false);
+  check("in_an_arm_plain false", "n,n,v44,n,n,n,n,n,n,n,n,v44,n,n,n,n,n,n");
+  beside_a_call_plain(true);
+  check("beside_a_call_plain true", "v12,v12,v44,v12,n,v12,v12,v12,v112,v12,v12,v44,v12,n,v12,v12,v12,v112");
+  beside_a_call_plain(false);
+  check("beside_a_call_plain false", "v13,v13,v44,v13,n,v13,v13,v13,v113,v13,v13,v44,v13,n,v13,v13,v13,v113");
+  beside_a_literal_plain(true);
+  check("beside_a_literal_plain true", "v14,v14,v44,v14,n,v14,v14,v14,v114,v14,v14,v44,v14,n,v14,v14,v14,v114");
+  beside_a_literal_plain(false);
+  check("beside_a_literal_plain false", "v11,v11,v44,v11,n,v11,v11,v11,v111,v11,v11,v44,v11,n,v11,v11,v11,v111");
+  chained_plain(true);
+  check("chained_plain true", "v11,v11,v44,v11,n,v11,v11,v11,v111,v11,v11,v44,v11,n,v11,v11,v11,v111");
+  if !delete(trace_path()) { println("trace delete failed"); }
+}
