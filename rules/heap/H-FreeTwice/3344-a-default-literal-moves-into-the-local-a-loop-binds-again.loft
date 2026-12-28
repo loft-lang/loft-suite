@@ -1,0 +1,140 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3344, `@FR-H-FreeTwice`, `@FR-O-Owner` — a nullable local bound more than once in a loop owns
+// the record of every bind: a call's, a literal's in an arm, the literal a `??` falls back to, and the
+// copy of another local.  With a `??` whose default is a literal among the binds, the buffer the
+// literal is built in kept the record beside the local, and the next bind released a record its buffer
+// released again.  A bind that reads the local (`y = same(y)`) after an `if` with a literal arm left
+// the literal's record with no owner at all.
+//
+// Axes it MOVES: the first bind (a call, a literal, an `if`, a `??` over a literal), the bind after it
+//   (the same kinds, another local, a part of a record beside a literal, one that reads the local),
+//   which arm runs in which pass, two binds or three, in a loop or once.
+// Axes it HOLDS FIXED: a record of one number without a hook, a nullable local declared in the body.
+//
+// Every pass allocates `kept` first and reads it last, so a record released too early is seen in it.
+// Values by hand: the literal of a bind is its own number (30, 31, 32), a call answers the number it is
+// given, `other` is 77 and never changes, `kept.part` is 63 and never changes.
+//
+// @falsified-at: 9e9ffe3e2b — interpret exit 1 -> 0, native exit 1 -> 0
+//   CHANNEL: the exit status.
+//   ARMED: LOFT_LEAK_CHECK=1.
+//   WITNESS: "a store was freed twice".
+//   HOLDS: nothing is claimed; one `main` runs every form, and the first wrong one ends it.
+
+struct Rec { n: integer }
+struct Holder { part: Rec? }
+
+fn made(n: integer) -> Rec { Rec { n: n } }
+fn same(r: Rec?) -> Rec? { r }
+fn read(r: Rec?) -> integer { if r != null { r.n } else { -1 } }
+
+fn check(name: text, pass: integer, kept: Holder, other: Rec?, got: integer, want: integer) {
+  assert(got == want, "{name}, pass {pass}: {got} for {want}");
+  assert(read(kept.part) == 63, "{name}, pass {pass}: the record made first reads {read(kept.part)}");
+  assert(read(other) == 77, "{name}, pass {pass}: the other local reads {read(other)}");
+}
+
+fn over_a_call(none: Rec?, other: Rec?) {
+  for i in 0..3 {
+    kept = Holder { part: Rec { n: 63 } };
+    y: Rec? = made(30);
+    y = none ?? Rec { n: 31 };
+    check("a call, then a default literal", i, kept, other, read(y), 31);
+    y = made(32);
+    check("and a call again", i, kept, other, read(y), 32);
+  }
+}
+
+fn over_a_literal(none: Rec?, other: Rec?) {
+  for i in 0..3 {
+    kept = Holder { part: Rec { n: 63 } };
+    y: Rec? = Rec { n: 30 };
+    y = null;
+    y = none ?? Rec { n: 31 };
+    check("a literal, null, then a default literal", i, kept, other, read(y), 31);
+  }
+}
+
+fn over_a_choice(none: Rec?, other: Rec?) {
+  for i in 0..3 {
+    kept = Holder { part: Rec { n: 63 } };
+    y: Rec? = if i > 0 { Rec { n: 30 } } else { made(29) };
+    y = none ?? Rec { n: 31 };
+    check("a choice, then a default literal", i, kept, other, read(y), 31);
+  }
+}
+
+fn before_a_choice(none: Rec?, other: Rec?) {
+  for i in 0..3 {
+    kept = Holder { part: Rec { n: 63 } };
+    y: Rec? = none ?? Rec { n: 30 };
+    y = if i > 0 { Rec { n: 31 } } else { made(29) };
+    check("a default literal, then a choice", i, kept, other, read(y), if i > 0 { 31 } else { 29 });
+  }
+}
+
+fn subject_present(other: Rec?) {
+  for i in 0..3 {
+    kept = Holder { part: Rec { n: 63 } };
+    y: Rec? = made(30);
+    y = other ?? Rec { n: 31 };
+    check("a subject that is there", i, kept, other, read(y), 77);
+    y!.n = 500;
+    check("a write to the copy", i, kept, other, read(y), 500);
+  }
+}
+
+fn part_beside_a_literal(other: Rec?) {
+  for i in 0..3 {
+    kept = Holder { part: Rec { n: 63 } };
+    y: Rec? = made(30);
+    y = if i == 1 { kept.part } else { Rec { n: 31 } };
+    check("a part of a record beside a literal", i, kept, other, read(y), if i == 1 { 63 } else { 31 });
+  }
+}
+
+fn reads_itself(other: Rec?) {
+  for i in 0..3 {
+    kept = Holder { part: Rec { n: 63 } };
+    y: Rec? = if i > 0 { Rec { n: 30 } } else { made(29) };
+    y = same(y);
+    check("a choice, then a call that reads the local", i, kept, other, read(y), if i > 0 { 30 } else { 29 });
+  }
+}
+
+fn reads_itself_after_two(other: Rec?) {
+  for i in 0..3 {
+    kept = Holder { part: Rec { n: 63 } };
+    y: Rec? = if i > 0 { Rec { n: 30 } } else { made(29) };
+    y = if i > 1 { Rec { n: 31 } } else { made(28) };
+    y = same(y);
+    check("two choices, then a call that reads the local", i, kept, other, read(y), if i > 1 { 31 } else { 28 });
+  }
+}
+
+fn once(none: Rec?, other: Rec?, c: boolean) {
+  kept = Holder { part: Rec { n: 63 } };
+  y: Rec? = if c { Rec { n: 30 } } else { made(29) };
+  y = none ?? Rec { n: 31 };
+  check("outside a loop", 0, kept, other, read(y), 31);
+  z: Rec? = if c { Rec { n: 30 } } else { made(29) };
+  z = same(z);
+  check("outside a loop, a call that reads the local", 0, kept, other, read(z), if c { 30 } else { 29 });
+}
+
+fn main() {
+  none: Rec? = null;
+  other: Rec? = Rec { n: 77 };
+  over_a_call(none, other);
+  over_a_literal(none, other);
+  over_a_choice(none, other);
+  before_a_choice(none, other);
+  subject_present(other);
+  part_beside_a_literal(other);
+  reads_itself(other);
+  reads_itself_after_two(other);
+  once(none, other, true);
+  once(none, other, false);
+}

@@ -1,0 +1,86 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3354, `@FR-O-Complete`, `@FR-H-Move` — a local bound to an `if` with `f() ?? null` in an arm owns
+// what the `??` answers, as it does where the default is a literal (loft#3291): `null` lends nothing.
+// Read as a borrow of the holder of the `??`, the local released nothing at its next bind, and the
+// record of that bind was left behind.
+//
+// Axes it MOVES: the arm the `??` stands in (then, else, a `match`, an `if` in the arm), a statement
+//   before it, the bind that follows (a new record, one made from the local, none), once or in a
+//   loop, a record and an enum with a record in it.
+// Axes it HOLDS FIXED: the subject is a call that may answer null.
+//
+// Values by hand: `find(k)` is k, or null below zero; `more(r, 1)` adds one; the other arm is 9 and
+// the default at the read 7.
+//
+// @falsified-at: 9e9ffe3e2b — interpret leak 9 -> none, native leak 9 -> none
+//   CHANNEL: the leaked stores.
+//   ARMED: LOFT_LEAK_CHECK=1, LOFT_NATIVE_LEAK_CHECK=1.
+//   WITNESS: "stores not freed at program exit".
+//   HOLDS: the values are right on both trees and both backends.
+
+struct Rec { n: integer }
+enum Shape { Dot, Line { list: vector<integer>, n: integer } }
+
+fn find(k: integer) -> Rec? { if k < 0 { return null; } Rec { n: k } }
+fn more(r: Rec, by: integer) -> Rec { Rec { n: r.n + by } }
+fn shape(k: integer) -> Shape? { if k < 0 { return null; } Line { list: [k, k], n: k } }
+fn longer(s: Shape) -> Shape { match s { Dot => Line { list: [1], n: 1 }, Line { list, n } => Line { list: [n], n: n + len(list) } } }
+fn size(s: Shape?) -> integer { if s == null { return -1; } match s { Dot => 0, Line { list, n } => n * 10 + len(list) } }
+
+fn then_arm(c: boolean, k: integer) -> integer {
+  b: Rec? = if c { find(k) ?? null } else { Rec { n: 9 } };
+  b = more(b ?? Rec { n: 7 }, 1);
+  b!.n
+}
+
+fn else_arm(c: boolean, k: integer) -> integer {
+  b: Rec? = if !c { Rec { n: 9 } } else { m = k; find(m) ?? null };
+  first = if b == null { 7 } else { b.n };
+  b = Rec { n: 20 };
+  first * 100 + (b?.n ?? 0)
+}
+
+fn by_match(k: integer) -> integer {
+  b: Rec? = match k { 1 => Rec { n: 9 }, _ => find(k) ?? null };
+  b = more(b ?? Rec { n: 7 }, 1);
+  b!.n
+}
+
+fn nested(c: boolean, k: integer) -> integer {
+  b: Rec? = if c { if k > 1 { find(k) ?? null } else { Rec { n: 9 } } } else { null };
+  b = more(b ?? Rec { n: 7 }, 1);
+  b!.n
+}
+
+fn in_a_loop(k: integer) -> integer {
+  sum = 0;
+  for i in 0..3 {
+    b: Rec? = if i > 0 { find(k - i) ?? null } else { Rec { n: 9 } };
+    b = more(b ?? Rec { n: 7 }, 1);
+    sum = sum * 100 + b!.n;
+  }
+  sum
+}
+
+fn of_an_enum(c: boolean, k: integer) -> integer {
+  b: Shape? = if c { shape(k) ?? null } else { Dot };
+  b = longer(b ?? Dot);
+  size(b)
+}
+
+fn bound_once(c: boolean, k: integer) -> integer {
+  b: Rec? = if c { find(k) ?? null } else { Rec { n: 9 } };
+  if b == null { 7 } else { b.n }
+}
+
+fn main() {
+  assert("{then_arm(true, 4)} {then_arm(true, -1)} {then_arm(false, 4)}" == "5 8 10", "then: {then_arm(true, 4)}");
+  assert("{else_arm(true, 4)} {else_arm(true, -1)} {else_arm(false, 4)}" == "420 720 920", "else: {else_arm(true, 4)}");
+  assert("{by_match(4)} {by_match(-1)} {by_match(1)}" == "5 8 10", "match: {by_match(4)}");
+  assert("{nested(true, 4)} {nested(true, 1)} {nested(false, 4)}" == "5 10 8", "nested: {nested(true, 4)}");
+  assert("{in_a_loop(5)} {in_a_loop(1)}" == "100504 100108", "loop: {in_a_loop(5)} {in_a_loop(1)}");
+  assert("{of_an_enum(true, 4)} {of_an_enum(true, -1)} {of_an_enum(false, 4)}" == "61 11 11", "enum: {of_an_enum(true, 4)}");
+  assert("{bound_once(true, 4)} {bound_once(true, -1)} {bound_once(false, 4)}" == "4 7 9", "once: {bound_once(true, 4)}");
+}

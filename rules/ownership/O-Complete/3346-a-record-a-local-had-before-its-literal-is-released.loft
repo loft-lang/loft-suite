@@ -1,0 +1,99 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3346, `@FR-O-Complete`, `@FR-H-FreeTwice` — each record a local is given is released, also the
+// ones it had before a later bind takes a literal.  Whether a new value may release what it
+// displaces was answered for each bind in reading order: the buffer the literal is built in was
+// not known at the binds above it, so the copy of the first bind was released by nobody.
+//
+// Axes it MOVES: the first bind (a copy of a local, a call), the bind between (a part of a record,
+//   null, a call, a part in an arm), how the literal arrives (by itself, in an arm), whether the
+//   last bind runs in every pass, in a loop or once.
+// Axes it HOLDS FIXED: a record of one number without a hook, a nullable local declared in the body.
+//
+// Values by hand: `other` is 77 and `kept.part` is 63 to the end; a literal holds its pass, a call 40
+// more than the pass; the write puts 5 in the local alone.
+//
+// @falsified-at: 9e9ffe3e2b — interpret leak 3 -> none, native leak 3 -> none
+//   CHANNEL: the leaked stores.
+//   ARMED: LOFT_LEAK_CHECK=1, LOFT_NATIVE_LEAK_CHECK=1.
+//   WITNESS: "stores not freed at program exit".
+//   HOLDS: the values are right on both trees and both backends; the three records are those of
+//     `copy_part_literal`, and the other functions release all they make on both.
+
+struct Rec { n: integer }
+struct Holder { part: Rec? }
+
+fn made(n: integer) -> Rec { Rec { n: n } }
+fn read(r: Rec?) -> integer { if r != null { r.n } else { -1 } }
+
+fn check(name: text, kept: Holder, other: Rec?, got: integer, want: integer) {
+  assert(got == want, "{name}: {got} for {want}");
+  assert(read(kept.part) == 63, "{name}: the part reads {read(kept.part)}");
+  assert(read(other) == 77, "{name}: the other local reads {read(other)}");
+}
+
+fn copy_part_literal(other: Rec?) {
+  for i in 0..3 {
+    kept = Holder { part: Rec { n: 63 } };
+    y: Rec? = other;
+    y = kept.part;
+    check("the part", kept, other, read(y), 63);
+    y = Rec { n: i };
+    check("the literal", kept, other, read(y), i);
+    y?.n = 5;
+    check("a write", kept, other, read(y), 5);
+  }
+}
+
+fn copy_null_literal(other: Rec?) {
+  for i in 0..3 {
+    kept = Holder { part: Rec { n: 63 } };
+    y: Rec? = other;
+    y = null;
+    check("null", kept, other, read(y), -1);
+    y = Rec { n: i };
+    check("a literal after null", kept, other, read(y), i);
+  }
+}
+
+fn call_part_literal(other: Rec?) {
+  for i in 0..3 {
+    kept = Holder { part: Rec { n: 63 } };
+    y: Rec? = made(i + 40);
+    check("a call", kept, other, read(y), i + 40);
+    y = if i == 1 { kept.part } else { null };
+    check("a part in an arm", kept, other, read(y), if i == 1 { 63 } else { -1 });
+    y = if i > 0 { Rec { n: i } } else { made(i + 40) };
+    check("a literal in an arm", kept, other, read(y), if i > 0 { i } else { 40 });
+  }
+}
+
+fn some_passes(other: Rec?) {
+  for i in 0..3 {
+    kept = Holder { part: Rec { n: 63 } };
+    y: Rec? = other;
+    y = made(i + 40);
+    y = kept.part;
+    if i != 1 { y = Rec { n: i }; }
+    check("a literal in two passes of three", kept, other, read(y), if i != 1 { i } else { 63 });
+  }
+}
+
+fn once(other: Rec?) {
+  kept = Holder { part: Rec { n: 63 } };
+  y: Rec? = other;
+  y = kept.part;
+  check("once, the part", kept, other, read(y), 63);
+  y = Rec { n: 9 };
+  check("once, the literal", kept, other, read(y), 9);
+}
+
+fn main() {
+  other: Rec? = Rec { n: 77 };
+  copy_part_literal(other);
+  copy_null_literal(other);
+  call_part_literal(other);
+  some_passes(other);
+  once(other);
+}
