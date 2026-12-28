@@ -1,0 +1,276 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3282, loft#3280, `@FR-H-Drop` — a walk over a list that stands inside what a call answers
+// (`for x in outer().b.l`) runs each hook of the answer ONCE: those of the list, those of the fields
+// beside it, and the record's own.  The record was taken for the list's own store, released where the
+// loop ends, and released again at the end of the function; under a `!` it was freed twice.
+//
+// Axes it MOVES: the depth of the list (one, two and three fields), what discharges the answer (nothing,
+// a `!`, a `??`), the walk (whole, a slice, and each reversed), how it is left (its end, a `break`, a
+// `return`, and under a `!` inside another loop) and whether the record has a hook of its own.
+// Axes it HOLDS FIXED: a dense list of records with a hook, in a record with another such field.
+//
+// The trace is the ids released, `H` for the record's own hook, `xN` where the loop read element N.  The
+// reads are compared in their order, the releases by how often each ran.
+//
+// Cross-backend; `main` runs every cell so the leak gate reads the file.
+//
+// @falsified-at: f5688e67f3 — interpret exit 1 -> 0, native exit 1 -> 0
+// CHANNEL: the exit, and the trace, on both backends.
+// ARMED: no instrument.
+// WITNESS: the control stops at `box_checked_walk`, "a store was freed twice" (loft#3280).  Main @ 4f46e552e7
+//   runs the hooks of `mid_plain_walk` twice as well, where the control ran them once (loft#3282).
+// HOLDS: the `??` cells and `box_plain_walk` answer the same on both trees.
+fn trace_path() -> text { return "loft_answer_part_release_trace.tmp"; }
+
+fn note(s: text) {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  if cur != "" { cur += ","; }
+  cur += s;
+  bytes: vector<u8> = [];
+  for c in cur { bytes += [c as u8 ?? 0]; }
+  if !write_bytes(trace_path(), bytes) { println("trace write failed"); }
+}
+
+fn drain() -> text {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  empty: vector<u8> = [];
+  if !write_bytes(trace_path(), empty) { println("trace clear failed"); }
+  return cur;
+}
+
+// The harness runs the functions under test by themselves too, and those leave a trace.
+fn begin() { left = drain(); assert(len(left) < 100, "the trace of one function: {left}"); }
+
+struct Res { id: integer }
+operator drop(self: Res) { note("{self.id}"); }
+struct Box { l: vector<Res>, r: Res }
+struct Mid { b: Box, q: Res }
+struct Top { m: Mid }
+struct Hooked { l: vector<Res>, r: Res }
+operator drop(self: Hooked) { note("H"); }
+
+fn box() -> Box { Box { l: [Res { id: 1 }, Res { id: 2 }, Res { id: 3 }], r: Res { id: 7 } } }
+fn mid() -> Mid { Mid { b: box(), q: Res { id: 8 } } }
+fn top() -> Top { Top { m: mid() } }
+fn hooked() -> Hooked { Hooked { l: [Res { id: 1 }, Res { id: 2 }, Res { id: 3 }], r: Res { id: 7 } } }
+fn maybe_box(c: boolean) -> Box? { if c { box() } else { null } }
+fn maybe_mid(c: boolean) -> Mid? { if c { mid() } else { null } }
+fn maybe_top(c: boolean) -> Top? { if c { top() } else { null } }
+fn maybe_hooked(c: boolean) -> Hooked? { if c { hooked() } else { null } }
+
+// How often each release and each read is in the trace, whatever the order the releases come in.
+fn count(trace: text, what: text) -> integer {
+  n = 0;
+  for part in trace.split(',') { if part == what { n += 1; } }
+  n
+}
+fn check(got: text, reads: text, hooks: text, passes: integer) {
+  assert(got.starts_with(reads), "reads: got {got}, want {reads}");
+  parts = 0;
+  for part in got.split(',') { if part != "" { parts += 1; } }
+  want = 0;
+  for h in hooks.split(',') { want += 1; assert(count(got, h) == passes, "{h}: got {got}, want it {passes} time(s)"); }
+  for part in reads.split(',') { assert(count(got, part) > 0, "{part} was not read: {got}"); }
+  x = 0;
+  for part in got.split(',') { if part.starts_with("x") { x += 1; } }
+  assert(parts - x == want * passes, "releases: got {got}, want {hooks} {passes} time(s)");
+}
+
+fn box_plain_walk() { for x in box().l { note("x{x.id}"); } }
+fn test_box_plain_walk() { begin(); box_plain_walk(); check(drain(), "x1,x2,x3", "1,2,3,7", 1); }
+
+fn box_plain_slice() { for x in box().l[0..2] { note("x{x.id}"); if x.id > 0 { break; } } }
+fn test_box_plain_slice() { begin(); box_plain_slice(); check(drain(), "x1", "1,2,3,7", 1); }
+
+fn box_plain_back() { for x in rev(box().l) { note("x{x.id}"); if x.id > 0 { return; } } }
+fn test_box_plain_back() { begin(); box_plain_back(); check(drain(), "x3", "1,2,3,7", 1); }
+
+fn box_plain_slice_back() { for x in rev(box().l[0..2]) { note("x{x.id}"); } }
+fn test_box_plain_slice_back() { begin(); box_plain_slice_back(); check(drain(), "x2,x1", "1,2,3,7", 1); }
+
+fn box_checked_walk() { for x in maybe_box(true)!.l { note("x{x.id}"); if x.id > 0 { break; } } }
+fn test_box_checked_walk() { begin(); box_checked_walk(); check(drain(), "x1", "1,2,3,7", 1); }
+
+fn box_checked_slice() { for x in maybe_box(true)!.l[0..2] { note("x{x.id}"); if x.id > 0 { return; } } }
+fn test_box_checked_slice() { begin(); box_checked_slice(); check(drain(), "x1", "1,2,3,7", 1); }
+
+fn box_checked_back() { for _i in 0..2 { for x in rev(maybe_box(true)!.l) { note("x{x.id}"); } } }
+fn test_box_checked_back() { begin(); box_checked_back(); check(drain(), "x3,x2,x1", "1,2,3,7", 2); }
+
+fn box_checked_slice_back() { for x in rev(maybe_box(true)!.l[0..2]) { note("x{x.id}"); } }
+fn test_box_checked_slice_back() { begin(); box_checked_slice_back(); check(drain(), "x2,x1", "1,2,3,7", 1); }
+
+fn box_defaulted_walk() { for x in (maybe_box(false) ?? box()).l { note("x{x.id}"); if x.id > 0 { return; } } }
+fn test_box_defaulted_walk() { begin(); box_defaulted_walk(); check(drain(), "x1", "1,2,3,7", 1); }
+
+fn box_defaulted_slice() { for x in (maybe_box(false) ?? box()).l[0..2] { note("x{x.id}"); } }
+fn test_box_defaulted_slice() { begin(); box_defaulted_slice(); check(drain(), "x1,x2", "1,2,3,7", 1); }
+
+fn box_defaulted_back() { for x in rev((maybe_box(false) ?? box()).l) { note("x{x.id}"); } }
+fn test_box_defaulted_back() { begin(); box_defaulted_back(); check(drain(), "x3,x2,x1", "1,2,3,7", 1); }
+
+fn box_defaulted_slice_back() { for x in rev((maybe_box(false) ?? box()).l[0..2]) { note("x{x.id}"); if x.id > 0 { break; } } }
+fn test_box_defaulted_slice_back() { begin(); box_defaulted_slice_back(); check(drain(), "x2", "1,2,3,7", 1); }
+
+fn mid_plain_walk() { for x in mid().b.l { note("x{x.id}"); if x.id > 0 { break; } } }
+fn test_mid_plain_walk() { begin(); mid_plain_walk(); check(drain(), "x1", "1,2,3,7,8", 1); }
+
+fn mid_plain_slice() { for x in mid().b.l[0..2] { note("x{x.id}"); if x.id > 0 { return; } } }
+fn test_mid_plain_slice() { begin(); mid_plain_slice(); check(drain(), "x1", "1,2,3,7,8", 1); }
+
+fn mid_plain_back() { for x in rev(mid().b.l) { note("x{x.id}"); } }
+fn test_mid_plain_back() { begin(); mid_plain_back(); check(drain(), "x3,x2,x1", "1,2,3,7,8", 1); }
+
+fn mid_plain_slice_back() { for x in rev(mid().b.l[0..2]) { note("x{x.id}"); } }
+fn test_mid_plain_slice_back() { begin(); mid_plain_slice_back(); check(drain(), "x2,x1", "1,2,3,7,8", 1); }
+
+fn mid_checked_walk() { for x in maybe_mid(true)!.b.l { note("x{x.id}"); if x.id > 0 { return; } } }
+fn test_mid_checked_walk() { begin(); mid_checked_walk(); check(drain(), "x1", "1,2,3,7,8", 1); }
+
+fn mid_checked_slice() { for _i in 0..2 { for x in maybe_mid(true)!.b.l[0..2] { note("x{x.id}"); } } }
+fn test_mid_checked_slice() { begin(); mid_checked_slice(); check(drain(), "x1,x2", "1,2,3,7,8", 2); }
+
+fn mid_checked_back() { for x in rev(maybe_mid(true)!.b.l) { note("x{x.id}"); } }
+fn test_mid_checked_back() { begin(); mid_checked_back(); check(drain(), "x3,x2,x1", "1,2,3,7,8", 1); }
+
+fn mid_checked_slice_back() { for x in rev(maybe_mid(true)!.b.l[0..2]) { note("x{x.id}"); if x.id > 0 { break; } } }
+fn test_mid_checked_slice_back() { begin(); mid_checked_slice_back(); check(drain(), "x2", "1,2,3,7,8", 1); }
+
+fn mid_defaulted_walk() { for x in (maybe_mid(false) ?? mid()).b.l { note("x{x.id}"); } }
+fn test_mid_defaulted_walk() { begin(); mid_defaulted_walk(); check(drain(), "x1,x2,x3", "1,2,3,7,8", 1); }
+
+fn mid_defaulted_slice() { for x in (maybe_mid(false) ?? mid()).b.l[0..2] { note("x{x.id}"); } }
+fn test_mid_defaulted_slice() { begin(); mid_defaulted_slice(); check(drain(), "x1,x2", "1,2,3,7,8", 1); }
+
+fn mid_defaulted_back() { for x in rev((maybe_mid(false) ?? mid()).b.l) { note("x{x.id}"); if x.id > 0 { break; } } }
+fn test_mid_defaulted_back() { begin(); mid_defaulted_back(); check(drain(), "x3", "1,2,3,7,8", 1); }
+
+fn mid_defaulted_slice_back() { for x in rev((maybe_mid(false) ?? mid()).b.l[0..2]) { note("x{x.id}"); if x.id > 0 { return; } } }
+fn test_mid_defaulted_slice_back() { begin(); mid_defaulted_slice_back(); check(drain(), "x2", "1,2,3,7,8", 1); }
+
+fn top_plain_walk() { for x in top().m.b.l { note("x{x.id}"); if x.id > 0 { return; } } }
+fn test_top_plain_walk() { begin(); top_plain_walk(); check(drain(), "x1", "1,2,3,7,8", 1); }
+
+fn top_plain_slice() { for x in top().m.b.l[0..2] { note("x{x.id}"); } }
+fn test_top_plain_slice() { begin(); top_plain_slice(); check(drain(), "x1,x2", "1,2,3,7,8", 1); }
+
+fn top_plain_back() { for x in rev(top().m.b.l) { note("x{x.id}"); } }
+fn test_top_plain_back() { begin(); top_plain_back(); check(drain(), "x3,x2,x1", "1,2,3,7,8", 1); }
+
+fn top_plain_slice_back() { for x in rev(top().m.b.l[0..2]) { note("x{x.id}"); if x.id > 0 { break; } } }
+fn test_top_plain_slice_back() { begin(); top_plain_slice_back(); check(drain(), "x2", "1,2,3,7,8", 1); }
+
+fn top_checked_walk() { for _i in 0..2 { for x in maybe_top(true)!.m.b.l { note("x{x.id}"); } } }
+fn test_top_checked_walk() { begin(); top_checked_walk(); check(drain(), "x1,x2,x3", "1,2,3,7,8", 2); }
+
+fn top_checked_slice() { for x in maybe_top(true)!.m.b.l[0..2] { note("x{x.id}"); } }
+fn test_top_checked_slice() { begin(); top_checked_slice(); check(drain(), "x1,x2", "1,2,3,7,8", 1); }
+
+fn top_checked_back() { for x in rev(maybe_top(true)!.m.b.l) { note("x{x.id}"); if x.id > 0 { break; } } }
+fn test_top_checked_back() { begin(); top_checked_back(); check(drain(), "x3", "1,2,3,7,8", 1); }
+
+fn top_checked_slice_back() { for x in rev(maybe_top(true)!.m.b.l[0..2]) { note("x{x.id}"); if x.id > 0 { return; } } }
+fn test_top_checked_slice_back() { begin(); top_checked_slice_back(); check(drain(), "x2", "1,2,3,7,8", 1); }
+
+fn top_defaulted_walk() { for x in (maybe_top(false) ?? top()).m.b.l { note("x{x.id}"); } }
+fn test_top_defaulted_walk() { begin(); top_defaulted_walk(); check(drain(), "x1,x2,x3", "1,2,3,7,8", 1); }
+
+fn top_defaulted_slice() { for x in (maybe_top(false) ?? top()).m.b.l[0..2] { note("x{x.id}"); if x.id > 0 { break; } } }
+fn test_top_defaulted_slice() { begin(); top_defaulted_slice(); check(drain(), "x1", "1,2,3,7,8", 1); }
+
+fn top_defaulted_back() { for x in rev((maybe_top(false) ?? top()).m.b.l) { note("x{x.id}"); if x.id > 0 { return; } } }
+fn test_top_defaulted_back() { begin(); top_defaulted_back(); check(drain(), "x3", "1,2,3,7,8", 1); }
+
+fn top_defaulted_slice_back() { for x in rev((maybe_top(false) ?? top()).m.b.l[0..2]) { note("x{x.id}"); } }
+fn test_top_defaulted_slice_back() { begin(); top_defaulted_slice_back(); check(drain(), "x2,x1", "1,2,3,7,8", 1); }
+
+fn hooked_plain_walk() { for x in hooked().l { note("x{x.id}"); } }
+fn test_hooked_plain_walk() { begin(); hooked_plain_walk(); check(drain(), "x1,x2,x3", "1,2,3,7,H", 1); }
+
+fn hooked_plain_slice() { for x in hooked().l[0..2] { note("x{x.id}"); } }
+fn test_hooked_plain_slice() { begin(); hooked_plain_slice(); check(drain(), "x1,x2", "1,2,3,7,H", 1); }
+
+fn hooked_plain_back() { for x in rev(hooked().l) { note("x{x.id}"); if x.id > 0 { break; } } }
+fn test_hooked_plain_back() { begin(); hooked_plain_back(); check(drain(), "x3", "1,2,3,7,H", 1); }
+
+fn hooked_plain_slice_back() { for x in rev(hooked().l[0..2]) { note("x{x.id}"); if x.id > 0 { return; } } }
+fn test_hooked_plain_slice_back() { begin(); hooked_plain_slice_back(); check(drain(), "x2", "1,2,3,7,H", 1); }
+
+fn hooked_checked_walk() { for x in maybe_hooked(true)!.l { note("x{x.id}"); } }
+fn test_hooked_checked_walk() { begin(); hooked_checked_walk(); check(drain(), "x1,x2,x3", "1,2,3,7,H", 1); }
+
+fn hooked_checked_slice() { for x in maybe_hooked(true)!.l[0..2] { note("x{x.id}"); if x.id > 0 { break; } } }
+fn test_hooked_checked_slice() { begin(); hooked_checked_slice(); check(drain(), "x1", "1,2,3,7,H", 1); }
+
+fn hooked_checked_back() { for x in rev(maybe_hooked(true)!.l) { note("x{x.id}"); if x.id > 0 { return; } } }
+fn test_hooked_checked_back() { begin(); hooked_checked_back(); check(drain(), "x3", "1,2,3,7,H", 1); }
+
+fn hooked_checked_slice_back() { for _i in 0..2 { for x in rev(maybe_hooked(true)!.l[0..2]) { note("x{x.id}"); } } }
+fn test_hooked_checked_slice_back() { begin(); hooked_checked_slice_back(); check(drain(), "x2,x1", "1,2,3,7,H", 2); }
+
+fn hooked_defaulted_walk() { for x in (maybe_hooked(false) ?? hooked()).l { note("x{x.id}"); if x.id > 0 { break; } } }
+fn test_hooked_defaulted_walk() { begin(); hooked_defaulted_walk(); check(drain(), "x1", "1,2,3,7,H", 1); }
+
+fn hooked_defaulted_slice() { for x in (maybe_hooked(false) ?? hooked()).l[0..2] { note("x{x.id}"); if x.id > 0 { return; } } }
+fn test_hooked_defaulted_slice() { begin(); hooked_defaulted_slice(); check(drain(), "x1", "1,2,3,7,H", 1); }
+
+fn hooked_defaulted_back() { for x in rev((maybe_hooked(false) ?? hooked()).l) { note("x{x.id}"); } }
+fn test_hooked_defaulted_back() { begin(); hooked_defaulted_back(); check(drain(), "x3,x2,x1", "1,2,3,7,H", 1); }
+
+fn hooked_defaulted_slice_back() { for x in rev((maybe_hooked(false) ?? hooked()).l[0..2]) { note("x{x.id}"); } }
+fn test_hooked_defaulted_slice_back() { begin(); hooked_defaulted_slice_back(); check(drain(), "x2,x1", "1,2,3,7,H", 1); }
+
+fn main() {
+  test_box_plain_walk();
+  test_box_plain_slice();
+  test_box_plain_back();
+  test_box_plain_slice_back();
+  test_box_checked_walk();
+  test_box_checked_slice();
+  test_box_checked_back();
+  test_box_checked_slice_back();
+  test_box_defaulted_walk();
+  test_box_defaulted_slice();
+  test_box_defaulted_back();
+  test_box_defaulted_slice_back();
+  test_mid_plain_walk();
+  test_mid_plain_slice();
+  test_mid_plain_back();
+  test_mid_plain_slice_back();
+  test_mid_checked_walk();
+  test_mid_checked_slice();
+  test_mid_checked_back();
+  test_mid_checked_slice_back();
+  test_mid_defaulted_walk();
+  test_mid_defaulted_slice();
+  test_mid_defaulted_back();
+  test_mid_defaulted_slice_back();
+  test_top_plain_walk();
+  test_top_plain_slice();
+  test_top_plain_back();
+  test_top_plain_slice_back();
+  test_top_checked_walk();
+  test_top_checked_slice();
+  test_top_checked_back();
+  test_top_checked_slice_back();
+  test_top_defaulted_walk();
+  test_top_defaulted_slice();
+  test_top_defaulted_back();
+  test_top_defaulted_slice_back();
+  test_hooked_plain_walk();
+  test_hooked_plain_slice();
+  test_hooked_plain_back();
+  test_hooked_plain_slice_back();
+  test_hooked_checked_walk();
+  test_hooked_checked_slice();
+  test_hooked_checked_back();
+  test_hooked_checked_slice_back();
+  test_hooked_defaulted_walk();
+  test_hooked_defaulted_slice();
+  test_hooked_defaulted_back();
+  test_hooked_defaulted_slice_back();
+}
