@@ -1,0 +1,97 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// @FR-N-Json — a JSON number read into a whole-number type is the whole number it lies within
+// 0.000001 of, where the type holds that number; a fraction, and a number outside the type, does
+// not fit: the field keeps its default and is listed in `#errors`, and `as T?` answers null.
+//
+// Each width, in a field, a list, a variant and the whole text, from a text and from a
+// `JsonValue`.  The two backends have a reader each, so every value is written out.
+//
+// @falsified-at: 7a55ad76c6, interpret and native: seven of the eight tests fail; 8.5 reads as 8.
+// CHANNEL: the asserts.
+// ARMED: no instrument.
+// WITNESS: each message prints the values and the misfits.
+// HOLDS: `types/N-Dense/an-element-that-does-not-fit-takes-the-default-of-its-type`.
+
+struct N { i: integer = 7, u: u8 = 7, s: i16 = 7, w: i32 = 7, l: integer limit(5, 9), c: character = 'z', q: integer?, f: float }
+enum Shape { Dot, Circle { r: integer = 2 } }
+struct Deep { v: vector<integer>, u: vector<u8?>, e: Shape = Dot }
+
+// The places `#errors` names, in the order of the text.
+fn places(errors: vector<text>) -> text {
+  t = "";
+  for e in errors {
+    at = e.find("path:") ?? 0;
+    t += "{e[at + 5..]} ";
+  }
+  t
+}
+
+// `x` in every whole-number field: the values, and the fields listed.
+fn each(x: text) -> text {
+  whole = `{{"i":{x},"u":{x},"s":{x},"w":{x},"l":{x},"c":{x},"q":{x},"f":0}}`;
+  a = N.parse(whole);
+  b = N.parse(json_parse(whole));
+  assert_eq("{b}", "{a}", "a tree of {x} is read as its text");
+  "{a.i} {a.u} {a.s} {a.w} {a.l} {a.c as integer} {a.q} | {places(a#errors)}"
+}
+
+fn test_a_whole_number_in_any_spelling_fits() {
+  for x in ["8", "8.0", "8e0", "0.8e1", "80e-1", "7.9999999", "8.0000001", "7.999999999999999"] {
+    assert_eq(each(x), "8 8 8 8 8 8 8 | ", x);
+  }
+}
+
+fn test_a_fraction_does_not_fit() {
+  for x in ["8.5", "8.00001", "7.99999", "1e-3", "-0.5"] {
+    assert_eq(each(x), "7 7 7 7 5 122 null | i u s w l c q ", x);
+  }
+}
+
+fn test_the_range_is_asked_after_the_nearness() {
+  assert_eq(each("255.0000001"), "255 255 255 255 5 255 255 | l ", "the top of u8");
+  assert_eq(each("256.0"), "256 7 256 256 5 256 256 | u l ", "one past it");
+  assert_eq(each("-0.0000001"), "0 0 0 0 5 122 0 | l c ", "just below nothing");
+  assert_eq(each("-1e0"), "-1 7 -1 -1 5 122 -1 | u l c ", "below nothing");
+  assert_eq(each("4e4"), "40000 7 7 40000 5 40000 40000 | u s l ", "past an i16");
+}
+
+fn test_a_number_past_an_integer_does_not_fit() {
+  none = "7 7 7 7 5 122 null | i u s w l c q ";
+  for x in ["99999999999999999999", "-99999999999999999999", "1e300", "9223372036854775808", "-9223372036854775808"] {
+    assert_eq(each(x), none, x);
+  }
+  a = N.parse(`{{"i":9223372036854775807,"q":-9223372036854775807,"f":2.5}}`);
+  assert_eq("{a.i} {a.q} {a.f} {places(a#errors)}", "9223372036854775807 -9223372036854775807 2.5 ", "the ends, and a float");
+}
+
+fn test_a_number_that_is_no_character() {
+  for x in ["0", "55296", "57343", "1114112", "4294967296"] {
+    a = N.parse(`{{"c":{x}}}`);
+    assert_eq("{a.c as integer} {places(a#errors)}", "122 c ", x);
+  }
+  a = N.parse(`{{"c":55295}}`);
+  b = N.parse(`{{"c":1114111}}`);
+  assert_eq("{a.c as integer} {b.c as integer} {places(a#errors)}{places(b#errors)}", "55295 1114111 ", "codes at the ends");
+}
+
+fn test_a_checked_cast_answers_null() {
+  assert(`{{"i":2.0}}` as N? != null, "2.0 fits");
+  assert(`{{"i":2.5}}` as N? == null, "2.5 does not");
+  assert(`{{"i":99999999999999999999}}` as N? == null, "too large");
+  assert(`[1, 2.5]` as vector<integer>? == null, "in a list");
+  v = `[1, 28.999999999999996]` as vector<integer>?;
+  assert_eq("{v}", "[1,29]", "near a whole number");
+}
+
+fn test_inside_other_values() {
+  d = Deep.parse(`{{"v":[1.0,2.5,3],"u":[1.0,2.5,3],"e":{{"Circle":{{"r":4.5}}}}}}`);
+  assert_eq("{d.v} {d.u}", "[1,0,3] [1,null,3]", "two lists");
+  assert_eq("{d.e}", "Circle {{r:2}}", "a variant");
+  assert_eq(places(d#errors), "v[1] u[1] e.r ", "and their places");
+}
+
+fn test_as_long_cuts_a_fraction_off() {
+  assert_eq("{json_parse("2.7").as_long()} {json_parse("-2.7").as_long()}", "2 -2", "as_long is no read into a type");
+}

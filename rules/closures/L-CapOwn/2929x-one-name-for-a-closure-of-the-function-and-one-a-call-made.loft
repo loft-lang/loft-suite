@@ -1,0 +1,150 @@
+// @FR-L-CapOwn, @FR-H-FreeTwice — `f = fn() { k }; if c { f = made(2); }`: one name for a closure
+// of the function's own and for one a call answers.  The name releases what it holds, so the
+// function's own record goes through it alone, once, on the path that reaches the call and on
+// the one that does not.  What that record captured stays the function's: its hook runs where the
+// captured value ends.
+//
+// Axes it VARIES: the call reached or not; what is captured (a number, a text, a struct with a
+//   hook, a vector, a variable the closure writes, a parameter); read after the assignment or not;
+//   the build first, second or in a loop; the name called, lent, or returned.
+// Axes it HOLDS FIXED: one closure written for the name; the name itself is not captured.
+// Values and the order of the hooks are worked out by hand.
+//
+// @catches: LOFT_NO_MIXED_NAME_BORROW with LOFT_NO_KEEP_MOVE — the record is released twice, or read
+//   after its release where the name is returned or called in a loop.
+// @ARMED: LOFT_REFREE_FAILS=1 LOFT_POISON=1
+// @falsified-at: f5688e67f3 — interpret exit 1 -> 0, native exit 1 -> 0, both with two leaked closure records -> clean
+//   CHANNEL: the exit code (a second free, or a read of released memory) and the leaks it leaves.
+//   WITNESS: `a_number(false)`, `a_factory(false)`; the static checker names every function here with
+//   `LOFT_NO_MIXED_NAME_BORROW=1 LOFT_NO_KEEP_MOVE=1 LOFT_OWN_ORACLE=check-records`.
+//   HOLDS: the paths that reach the call.
+struct Res { id: integer }
+operator drop(self: Res) { println("drop {self.id}"); }
+
+fn made(k: integer) -> fn() -> integer { r = Res { id: k }; fn() -> integer { r.id } }
+fn told(k: integer) -> fn() -> text { s = "made {k}"; fn() -> text { s } }
+fn asked(f: fn() -> integer) -> integer { f() }
+
+fn a_number(c: boolean) -> integer {
+  k = 5;
+  f = fn() -> integer { k };
+  if c { f = made(2); }
+  f() * 10 + asked(f)
+}
+
+fn a_text(c: boolean) -> text {
+  t = "own {c}";
+  f = fn() -> text { t };
+  if c { f = told(3); }
+  f()
+}
+
+fn a_vector(c: boolean) -> integer {
+  v = [4, 5, 6];
+  f = fn() -> integer { v[1] ?? 0 };
+  if c { f = made(2); }
+  f()
+}
+
+fn a_written_variable(c: boolean) -> integer {
+  k = 5;
+  f = fn() -> integer { k += 1; k };
+  if c { f = made(2); }
+  f() * 100 + f() * 10 + k
+}
+
+fn the_build_second(c: boolean) -> integer {
+  k = 5;
+  f = made(2);
+  if c { f = fn() -> integer { k }; }
+  f()
+}
+
+fn an_argument_calls_it(c: boolean) -> integer {
+  k = 5;
+  f = fn() -> integer { k };
+  if c { f = made(f() - 3); }
+  f()
+}
+
+fn in_a_loop(c: boolean) -> integer {
+  t = 0;
+  for i in 0..3 {
+    f = fn() -> integer { i + 5 };
+    if c { f = made(i); }
+    t = t * 10 + f();
+  }
+  t
+}
+
+fn a_variable_a_loop_writes(c: boolean) -> integer {
+  k = 1;
+  t = 0;
+  for i in 0..2 {
+    f = fn() -> integer { k += 1; k };
+    if c { f = made(i); }
+    t = t * 10 + f();
+  }
+  t * 10 + k
+}
+
+fn a_factory(c: boolean) -> fn() -> integer {
+  k = 5;
+  f = fn() -> integer { k };
+  if c { f = made(2); }
+  f
+}
+
+fn a_factory_with_an_early_return(c: boolean) -> fn() -> integer {
+  k = 5;
+  f = fn() -> integer { k };
+  if !c { return f; }
+  f = made(2);
+  f
+}
+
+fn a_factory_over_a_parameter(c: boolean, r: Res) -> fn() -> integer {
+  f = fn() -> integer { r.id };
+  if c { f = made(2); }
+  f
+}
+
+#test
+fn test_what_it_captured() {
+  assert_eq(a_number(false), 55, "its own");
+  assert_eq(a_number(true), 22, "the call's");
+  assert_eq(a_text(false), "own false", "a text");
+  assert_eq(a_text(true), "made 3", "a text of the call's");
+  assert_eq(a_vector(false), 5, "a vector");
+  assert_eq(a_vector(true), 2, "a vector left behind");
+  assert_eq(a_written_variable(false), 677, "6, 7, and the variable is 7");
+  assert_eq(a_written_variable(true), 225, "2, 2, and the variable is 5");
+}
+
+#test
+fn test_where_it_is_built() {
+  assert_eq(the_build_second(false), 2, "the call's first");
+  assert_eq(the_build_second(true), 5, "its own second");
+  assert_eq(an_argument_calls_it(false), 5, "its own");
+  assert_eq(an_argument_calls_it(true), 2, "5 - 3");
+  assert_eq(in_a_loop(false), 567, "one closure in each pass");
+  assert_eq(in_a_loop(true), 12, "0, 1, 2");
+  assert_eq(a_variable_a_loop_writes(false), 233, "2, 3, and the variable is 3");
+  assert_eq(a_variable_a_loop_writes(true), 11, "0, 1, and the variable is 1");
+}
+
+#test
+fn test_a_name_that_is_returned() {
+  f = a_factory(false);
+  assert_eq(f() * 10 + f(), 55, "its own");
+  g = a_factory(true);
+  assert_eq(g(), 2, "the call's");
+  assert_eq(a_factory(false)(), 5, "unnamed");
+  h = a_factory_with_an_early_return(false);
+  assert_eq(h(), 5, "early");
+  r = Res { id: 7 };
+  p = a_factory_over_a_parameter(false, r);
+  assert_eq(p() * 10 + r.id, 77, "over a parameter");
+  q = a_factory_over_a_parameter(true, r);
+  assert_eq(q() * 10 + r.id, 27, "the parameter left behind");
+}
