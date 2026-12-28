@@ -1,0 +1,131 @@
+// loft#2929 — `@FR-H-Drop`, `@FR-L-CapOwn`: `f = fn() { r.id }; if c { f = made(2); }` leaves the
+// function's own closure behind, with `r` in it.  The hook of `r` runs where `r` ends, once, on
+// the path that reaches the call and on the one that does not.  The hook of what a call's closure
+// owns runs where the name lets that closure go.
+//
+// Axes this file MOVES:  the call reached or not; a struct or a vector of them captured; the struct
+//                        read or written after the assignment; a parameter; a pass of a loop, with
+//                        the struct made in it or ahead of it; the build second, where it is reached; a returned name.
+// Axes it HOLDS FIXED:   one closure written for the name; the name itself is not captured.
+//
+// @ARMED: LOFT_REFREE_FAILS=1 LOFT_POISON=1
+// @falsified-at: f5688e67f3 — interpret exit 1 -> 0, native exit 1 -> 0
+//   CHANNEL: the exit code (a second free, or a read of released memory).
+//   WITNESS: the paths that do not reach the call.
+//   HOLDS: the order of the hooks on the paths that do.
+
+struct Dr { n: integer }
+
+operator drop(self: Dr) { put("{file(trace_path()).content() ?? ""}{self.n} "); }
+
+fn trace_path() -> text { "loft_2929_hooks_trace.tmp" }
+
+fn put(s: text) {
+  bytes: vector<u8> = [];
+  for c in s { bytes += [c as u8 ?? 0]; }
+  assert(write_bytes(trace_path(), bytes), "the trace is written");
+}
+
+fn say(n: integer) { put("{file(trace_path()).content() ?? ""}={n} "); }
+
+fn made(n: integer) -> fn() -> integer { d = Dr { n: n }; fn() -> integer { d.n } }
+
+fn told(want: text, shape: text) {
+  got = file(trace_path()).content() ?? "";
+  put("");
+  assert_eq(got, want, shape);
+}
+
+fn a_struct(c: boolean) {
+  r = Dr { n: 7 };
+  f = fn() -> integer { r.n };
+  if c { f = made(2); }
+  say(f());
+}
+
+fn a_vector(c: boolean) {
+  v = [Dr { n: 7 }, Dr { n: 8 }];
+  f = fn() -> integer { v[1]?.n ?? 0 };
+  if c { f = made(2); }
+  say(f());
+}
+
+fn read_after(c: boolean) {
+  r = Dr { n: 7 };
+  f = fn() -> integer { r.n };
+  if c { f = made(2); }
+  r.n = 9;
+  say(f() * 10 + r.n);
+}
+
+fn a_parameter(c: boolean, r: Dr) {
+  f = fn() -> integer { r.n };
+  if c { f = made(2); }
+  say(f());
+}
+
+fn made_in_the_pass(c: boolean) {
+  for i in 0..2 {
+    r = Dr { n: i + 7 };
+    f = fn() -> integer { r.n };
+    if c { f = made(i); }
+    say(f());
+  }
+}
+
+fn made_ahead_of_the_loop(c: boolean) {
+  r = Dr { n: 7 };
+  for i in 0..2 {
+    f = fn() -> integer { r.n + i };
+    if c { f = made(i); }
+    say(f());
+  }
+}
+
+fn the_build_second(c: boolean) {
+  r = Dr { n: 7 };
+  f = made(1);
+  if c { f = fn() -> integer { r.n }; }
+  say(f());
+}
+
+fn returned(c: boolean) -> fn() -> integer {
+  r = Dr { n: 7 };
+  f = fn() -> integer { r.n };
+  if c { f = made(2); }
+  f
+}
+
+#test
+fn test_the_function_ends_what_was_captured() {
+  put("");
+  a_struct(false); told("=7 7 ", "a struct");
+  a_struct(true); told("=2 2 7 ", "a struct left behind");
+  a_vector(false); told("=8 7 8 ", "a vector");
+  a_vector(true); told("=2 2 7 8 ", "a vector left behind");
+  read_after(false); told("=99 9 ", "written after");
+  read_after(true); told("=29 2 9 ", "written after, left behind");
+  p = Dr { n: 7 };
+  a_parameter(false, p); told("=7 ", "the caller's");
+  a_parameter(true, p); told("=2 2 ", "the caller's, left behind");
+  assert_eq(p.n, 7, "the caller still has it");
+}
+
+#test
+fn test_a_pass_of_a_loop() {
+  put("");
+  made_in_the_pass(false); told("=7 7 =8 8 ", "made in the pass");
+  made_in_the_pass(true); told("=0 0 7 =1 1 8 ", "made in the pass, left behind");
+  made_ahead_of_the_loop(false); told("=7 =8 7 ", "made ahead of the loop");
+  made_ahead_of_the_loop(true); told("=0 0 =1 1 7 ", "made ahead of the loop, left behind");
+}
+
+#test
+fn test_the_other_order_and_a_returned_name() {
+  put("");
+  the_build_second(true); told("1 =7 7 ", "the call's closure is displaced");
+  if true { f = returned(false); say(f()); }
+  told("=7 7 ", "it leaves with what it captured");
+  if true { f = returned(true); say(f()); }
+  told("7 =2 2 ", "what it captured ends in the function");
+}
