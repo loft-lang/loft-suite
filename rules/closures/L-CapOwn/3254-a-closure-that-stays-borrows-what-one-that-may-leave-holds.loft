@@ -1,0 +1,82 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @catches: LOFT_NO_STAYING_CLOSURE_BORROW — the switch gives the value to the first closure that is built, though it stays in the function and the one that leaves reads it freed.
+//
+// @FR-L-CapOwn — a closure that stays in the function borrows a local that a closure which may
+// leave captured too: the one that leaves takes the value with it, and on the runs that build or
+// hand out another it ends with the function (loft#3254).
+//
+// Axes this file MOVES:  where the closure that stays is built (before the one that leaves, after
+//                        it), how the one that leaves is chosen (an `if` with a new closure, a name
+//                        handed on through another name, an early return), which run is taken, and
+//                        what is captured (a record of numbers, one with a text).
+// Axes it HOLDS FIXED:   the captured local gets its value once, outside every loop.
+//
+// @falsified-at: 4f46e552e7 — interpret exit 1 -> 0, native exit 1 -> 0
+//   CHANNEL: a store read or released after it was freed (exit 1 -> 0).
+//   ARMED: `LOFT_POISON=1`, so a freed value cannot answer right by luck.
+//   WITNESS: on the control `test_the_new_closure_leaves` answers the poison for both numbers, and
+//     `test_a_closure_that_leaves_through_another_name` leaves a `Tag` and its closure behind.
+//   HOLDS: the other two tests pass on both trees.
+
+struct T { n: integer }
+
+struct Tag { label: text }
+
+// The new closure over `b` leaves, or `one` does; `both` stays, over `b` too.
+fn kept_before(p: boolean, k: integer) -> fn() -> integer {
+  a = T { n: 3 };
+  b = T { n: k };
+  one = fn() -> integer { a.n };
+  both = fn() -> integer { b.n + 100 };
+  f = if p { fn() -> integer { b.n } } else { one };
+  assert(both() == k + 100, "the one that stays: {both()}");
+  f
+}
+
+fn test_the_new_closure_leaves() {
+  f = kept_before(true, 4);
+  g = kept_before(true, 5);
+  assert("{f()} {g()} {f()}" == "4 5 4", "{f()} {g()}");
+}
+
+fn test_the_one_that_stays_beside_the_other_choice() {
+  f = kept_before(false, 4);
+  g = kept_before(false, 5);
+  assert("{f()} {g()}" == "3 3", "{f()} {g()}");
+}
+
+// `s1` leaves only through `s2`, and `outer`, over the same value as `s1`, through the tail.
+fn through_a_name(n: integer, p: boolean, early: boolean) -> fn(integer) -> integer {
+  a = Tag { label: "a={n}" };
+  b = Tag { label: "bb={n}" };
+  s1 = fn(x: integer) -> integer { len(a.label) + x };
+  outer = fn(x: integer) -> integer { len(a.label) + 100 + x };
+  s2 = if p { fn(x: integer) -> integer { len(b.label) + x } } else { s1 };
+  if early { s2 } else { outer }
+}
+
+fn test_a_closure_that_leaves_through_another_name() {
+  s = through_a_name(5, false, true);
+  t = through_a_name(5, true, true);
+  o = through_a_name(5, false, false);
+  assert("{s(0)} {t(0)} {o(0)}" == "3 4 103", "{s(0)} {t(0)} {o(0)}");
+}
+
+// The one that stays is built after the one that leaves, and reads a text.
+fn kept_after(n: integer, p: boolean) -> fn() -> integer {
+  a = Tag { label: "a={n}" };
+  b = Tag { label: "bb={n}" };
+  one = fn() -> integer { len(a.label) };
+  f = if p { fn() -> integer { len(b.label) } } else { one };
+  both = fn() -> integer { len(b.label) + 100 };
+  if both() != 104 { return one; }
+  f
+}
+
+fn test_the_one_that_stays_is_built_last() {
+  f = kept_after(5, true);
+  g = kept_after(5, false);
+  h = kept_after(55, true);
+  assert("{f()} {g()} {h()}" == "4 3 4", "{f()} {g()} {h()}");
+}
