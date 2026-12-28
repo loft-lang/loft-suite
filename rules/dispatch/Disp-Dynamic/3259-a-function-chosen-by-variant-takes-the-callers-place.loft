@@ -1,0 +1,139 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-Disp-Dynamic`, `@FR-Disp-Match-Equiv` — a free function chosen by the runtime variant takes
+// a `&` parameter as each of its definitions does: the caller's own place, which the chosen
+// definition changes.
+//
+// Axes it MOVES: the type behind the `&` (a record, a number, a text, a list, a keyed collection, a
+// tuple with a text), how it is changed (a field, in place, as a whole), the place handed over (a
+// local, a field, an element, a `&` parameter), where the variant stands (first, last, in two
+// arguments), a definition at the enum, one for null, one that takes the position without `&`, and
+// a parameter left to its default.
+//
+// Cross-backend; `main` runs every cell so the leak gate reads the file.
+//
+// @falsified-at: f5688e67f3 — interpret exit 3 -> 0, native exit 3 -> 0
+// CHANNEL: the refusal; the asserts read what each definition changed.
+// ARMED: no instrument.
+// WITNESS: each message prints the place after the calls.
+// HOLDS: a literal handed to a `&` is refused here as it is by a direct call.
+//
+enum W { A { n: integer }, B { m: integer } }
+struct P { v: integer }
+struct Q { p: P, l: vector<integer> }
+struct K { k: integer }
+
+fn add(a: A, p: &P) { p.v += a.n; }
+fn add(b: B, p: &P) { p.v += b.m * 10; }
+fn whole(a: A, p: &P) { p = P { v: p.v + a.n }; }
+fn whole(b: B, p: &P) { p = P { v: p.v + b.m * 10 }; }
+fn count(a: A, p: &integer) { p += a.n; }
+fn count(b: B, p: &integer) { p += b.m * 10; }
+fn say(a: A, p: &text) { p += "a{a.n}"; }
+fn say(b: B, p: &text) { p += "b{b.m}"; }
+fn list(a: A, p: &vector<integer>) { p += [a.n]; }
+fn list(b: B, p: &vector<integer>) { p = [b.m, 7]; }
+fn keyed(a: A, p: &hash<K[k]>) { p += [K { k: a.n }]; }
+fn keyed(b: B, p: &hash<K[k]>) { p = [K { k: b.m }, K { k: 8 }]; }
+fn pair(a: A, p: &(integer, text)) { p.0 += a.n; }
+fn pair(b: B, p: &(integer, text)) { p = (b.m, "z"); }
+fn last(p: &P, a: A) { p.v += a.n; }
+fn last(p: &P, b: B) { p.v += b.m * 10; }
+fn two(a: A, b: B, p: &integer) { p += a.n + b.m; }
+fn two(a: B, b: A, p: &integer) { p += a.m * b.n; }
+fn two(a: A, b: A, p: &integer) { p = a.n * b.n; }
+fn two(a: B, b: B, p: &integer) { p = a.m * b.m; }
+fn at_the_enum(a: A, p: &integer) { p += a.n; }
+fn at_the_enum(w: W, p: &integer) { p = if w is B { 100 } else { 0 }; }
+fn or_null(a: A, p: &integer) { p += a.n; }
+fn or_null(b: B, p: &integer) { p += b.m; }
+fn or_null(w: W?, p: &integer) { p = if w == null { 100 } else { 0 }; }
+fn mixed(a: A, p: P) -> integer { p.v + a.n }
+fn mixed(b: B, p: &P) -> integer { p.v += b.m * 10; p.v }
+fn defaulted(a: A, p: &integer, k: integer = 2) { p += a.n * k; }
+fn defaulted(b: B, p: &integer, k: integer = 3) { p += b.m * k; }
+
+fn forwarded(w: W, p: &P, n: &integer) { add(w, p); count(w, n); }
+
+fn test_a_record() {
+  w: W = B { m: 4 };
+  p = P { v: 1 };
+  add(w, p);
+  assert(p.v == 41, "a field: {p.v}");
+  for e in [w, A { n: 2 }] { whole(e, p); }
+  assert(p.v == 83, "as a whole: {p.v}");
+}
+fn test_the_other_types() {
+  b: W = B { m: 4 };
+  a: W = A { n: 5 };
+  t = "x";
+  say(b, t);
+  say(a, t);
+  assert(t == "xb4a5", "a text: {t}");
+  l = [1, 2, 3];
+  list(b, l);
+  list(a, l);
+  assert("{l}" == "[4,7,5]", "a list: {l}");
+  h: hash<K[k]> = [K { k: 1 }];
+  keyed(b, h);
+  keyed(a, h);
+  assert(len(h) == 3 && h[5] != null && h[1] == null, "a hash: {len(h)}");
+  q = (1, "y");
+  pair(b, q);
+  pair(a, q);
+  assert(q.0 == 9 && q.1 == "z", "a tuple: {q.0} {q.1}");
+}
+fn test_the_place() {
+  w: W = B { m: 4 };
+  q = Q { p: P { v: 1 }, l: [1, 2] };
+  count(w, q.p.v);
+  count(w, q.l[1]);
+  add(w, q.p);
+  assert(q.p.v == 81 && "{q.l}" == "[1,42]", "a field and an element: {q.p.v} {q.l}");
+  p = P { v: 1 };
+  n = 2;
+  forwarded(w, p, n);
+  assert(p.v == 41 && n == 42, "a `&` parameter: {p.v} {n}");
+}
+fn test_where_the_variant_stands() {
+  b: W = B { m: 4 };
+  a: W = A { n: 3 };
+  p = P { v: 1 };
+  last(p, b);
+  assert(p.v == 41, "last: {p.v}");
+  n = 1;
+  two(b, a, n);
+  two(a, b, n);
+  assert(n == 20, "in two: {n}");
+}
+fn test_the_definitions() {
+  b: W = B { m: 4 };
+  a: W = A { n: 3 };
+  n = 1;
+  at_the_enum(b, n);
+  at_the_enum(a, n);
+  assert(n == 103, "one at the enum: {n}");
+  w: W? = B { m: 4 };
+  or_null(w, n);
+  assert(n == 107, "beside one for null: {n}");
+  w = null;
+  or_null(w, n);
+  assert(n == 100, "null: {n}");
+  p = P { v: 1 };
+  first = mixed(b, p);
+  second = mixed(a, p);
+  assert(first == 41 && second == 44 && p.v == 41, "one without `&`: {first} {second} {p.v}");
+  n = 1;
+  defaulted(b, n);
+  defaulted(b, n, 1);
+  assert(n == 17, "a default left out: {n}");
+}
+
+fn main() {
+  test_a_record();
+  test_the_other_types();
+  test_the_place();
+  test_where_the_variant_stands();
+  test_the_definitions();
+}
