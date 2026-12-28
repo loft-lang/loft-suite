@@ -1,0 +1,124 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// AN ARGUMENT A DEFAULT READS IS EVALUATED ONCE (`@FR-F-Default`): a default reads the argument the call
+// supplied, so `two(count(c))` calls `count` once for `fn two(a: integer, b: integer = a * 2)`.  It was
+// called again for each parameter that read it, and each read what that call answered.
+//
+// @falsified-at: f5688e67f3 — interpret exit 1 -> 0, interpret 7 assertion failures -> 0, native exit 1 -> 0, native 14 assertion failures -> 0
+// CHANNEL: the answers, asserted; exit natively for a tuple, which did not compile.
+// WITNESS: "1 4 11" where "1 2 3" belongs.
+// ARMED: the leak check and the double-free check.
+// HOLDS: the argument's kind (a number, a text, a record, a vector, a tuple, an enum, a keyed collection, a
+//   nullable, a function); what makes it (a call, a literal, a branch, `??`, a join, a slice, a member of a
+//   call's answer); a default that reads a default; an answer that is the argument, kept and grown; a loop;
+//   a variable that a LATER argument writes.
+struct R { n: integer, t: text }
+struct L { v: vector<integer> }
+fn cnt(c: &integer) -> integer { c += 1; c }
+fn word(c: &integer) -> text { c += 1; "w{c}" }
+fn rec(c: &integer) -> R { c += 1; R { n: c, t: "r{c}" } }
+fn list(c: &integer) -> vector<integer> { c += 1; [c, c] }
+fn maybe(c: &integer) -> integer? { c += 1; if c > 0 { c } else { null } }
+fn two(a: integer, b: integer = a * 2, c: integer = a + b) -> text { "{a} {b} {c}" }
+fn tx(a: text, b: text = "z{a}", c: integer = len(a)) -> text { "{a} {b} {c}" }
+fn rr(a: R, b: integer = a.n, c: text = "{a.t}!") -> text { "{a.n} {b} {c}" }
+fn rs(a: R, b: R = R { n: a.n + 1, t: a.t }) -> text { "{a.n} {b.n} {b.t}" }
+fn vv(a: vector<integer>, b: integer = a[0], c: vector<integer> = [len(a), 5]) -> text { "{a} {b} {c}" }
+fn mm(a: integer?, b: integer = a ?? 7) -> text { "{a ?? 0} {b}" }
+fn give(a: R, k: integer = a.n) -> R { if k > 0 { a } else { R { n: 0, t: "" } } }
+fn tup(a: (integer, text), b: integer = a.0, c: text = a.1) -> text { "{a.0} {b} {c}" }
+fn mk(c: &integer) -> (integer, text) { c += 1; (c, "t{c}") }
+fn dd(c: &integer, a: integer = cnt(c), b: integer = a + 1) -> text { c += 10; "{a} {b}" }
+enum Sh { Ci { r: integer }, Sq { s: integer } }
+fn sh(c: &integer) -> Sh { c += 1; Ci { r: c } }
+fn size(a: Sh, b: integer = match a { Ci { r } => r, Sq { s } => s }) -> integer { b }
+struct H { by: hash<R[t]> }
+fn mh(c: &integer) -> H { c += 1; H { by: [R { n: c, t: "k" }] } }
+fn hh(a: hash<R[t]>, b: integer = len(a)) -> integer { b }
+fn opt(a: R?, b: integer = (a ?? R { n: 40, t: "" }).n) -> integer { b }
+fn mo(c: &integer) -> R? { c += 1; if c > 1 { R { n: c, t: "m" } } else { null } }
+fn ff(a: fn(integer) -> integer, b: integer = a(3)) -> integer { b }
+fn mf(c: &integer) -> fn(integer) -> integer { c += 1; k = c; fn(x: integer) -> integer { x * 10 + k } }
+fn keep(a: text, b: text = a) -> text { a + b }
+struct W { l: vector<integer>, s: R }
+fn mw(c: &integer) -> W { c += 1; W { l: [c, 8], s: R { n: c, t: "s{c}" } } }
+fn same(w: W) -> W { w }
+fn of(w: W, c: &integer) -> W { c += 1; w }
+fn grow(a: vector<integer>, b: integer = len(a)) -> vector<integer> { if b > 1 { a } else { [] } }
+
+#test
+fn test_a_number() {
+  { c = 0; got1 = two(c); assert(got1 == "0 0 0", got1); got2 = two(c, c); assert(got2 == "0 0 0", got2); got3 = tx("q{c}"); assert(got3 == "q0 zq0 2", got3); }
+  { c = 0; got1 = two(c, cnt(c)); assert(got1 == "0 1 1", got1); }
+  { c = 0; w = mw(c); got1 = two(w.s.n, cnt(c)); assert(got1 == "1 2 3", got1); }
+}
+
+#test
+fn test_a_text() {
+  { c = 0; got1 = tx(if c == 0 { word(c) } else { "no" }); assert(got1 == "w1 zw1 2", got1); }
+  { c = 0; got1 = tx(word(c) + word(c)); assert(got1 == "w1w2 zw1w2 4", got1); }
+  { c = 0; got1 = tx("a{cnt(c)}"); assert(got1 == "a1 za1 2", got1); }
+  { c = 0; x = word(c); x = keep(x + word(c)); got1 = x; assert(got1 == "w1w2w1w2", got1); }
+  { c = 0; s = "a"; got1 = tx(s, "{cnt(c)}{s}"); assert(got1 == "a 1a 1", got1); got2 = tup((c, "k")); assert(got2 == "1 1 k", got2); }
+}
+
+#test
+fn test_a_record() {
+  { c = 0; got1 = rr(rec(c)); assert(got1 == "1 1 r1!", got1); }
+  { c = 0; got1 = rs(rec(c)); assert(got1 == "1 2 r1", got1); }
+  { c = 0; got1 = rr(if c == 0 { rec(c) } else { R { n: 7, t: "z" } }); assert(got1 == "1 1 r1!", got1); }
+  { c = 0; got1 = rr(mo(c) ?? rec(c)); assert(got1 == "2 2 r2!", got1); }
+  { c = 0; got1 = rr(R { n: cnt(c), t: "q" }); assert(got1 == "1 1 q!", got1); }
+  { c = 0; got1 = rr(mw(c).s); assert(got1 == "1 1 s1!", got1); }
+  { c = 0; w = mw(c); got1 = rr(of(w, c).s); assert(got1 == "1 1 s1!", got1); got2 = "{w.s.t} {c}"; assert(got2 == "s1 2", got2); }
+  { c = 0; w = mw(c); got1 = rs(same(w).s); assert(got1 == "1 2 s1", got1); got2 = w.s.t; assert(got2 == "s1", got2); }
+}
+
+#test
+fn test_a_vector() {
+  { c = 0; got1 = vv(list(c)); assert(got1 == "[1,1] 1 [2,5]", got1); }
+  { c = 0; got1 = vv(mw(c).l); assert(got1 == "[1,8] 1 [2,5]", got1); }
+  { c = 0; w = [mw(c), mw(c)]; got1 = vv(w[0]!.l); assert(got1 == "[1,8] 1 [2,5]", got1); }
+  { c = 0; w = mw(c); got1 = vv(of(w, c).l); assert(got1 == "[1,8] 1 [2,5]", got1); got2 = "{w.l} {c}"; assert(got2 == "[1,8] 2", got2); }
+  { c = 0; v = [[1, 2], [3, 4]]; got1 = vv(v[cnt(c)]!); assert(got1 == "[3,4] 3 [2,5]", got1); got2 = "{c}"; assert(got2 == "1", got2); }
+  { c = 0; got1 = vv(if c == 0 { list(c) } else { [9, 9] }); assert(got1 == "[1,1] 1 [2,5]", got1); }
+  { c = 0; got1 = vv(list(c) + list(c)); assert(got1 == "[1,1,2,2] 1 [4,5]", got1); }
+  { c = 0; got1 = vv([cnt(c)]); assert(got1 == "[1] 1 [1,5]", got1); }
+  { c = 0; got1 = vv(list(c)[0..1]); assert(got1 == "[1] 1 [1,5]", got1); }
+  { seen = ""; c = 0; for i in 0..3 { seen += "{vv(mw(c).l)} {rr(mw(c).s)}"; seen += ";"; } assert(seen == "[1,8] 1 [2,5] 2 2 s2!;[3,8] 3 [2,5] 4 4 s4!;[5,8] 5 [2,5] 6 6 s6!;", seen); }
+}
+
+#test
+fn test_an_answer_that_is_the_argument() {
+  { c = 0; g = give(rec(c)); got1 = g.t; assert(got1 == "r1", got1); }
+  { c = 0; g = grow(list(c)); g += [3]; got1 = "{g} {c}"; assert(got1 == "[1,1,3] 1", got1); }
+  { c = 0; w = mw(c); g = grow(of(w, c).l); g += [3]; got1 = "{g} {w.l} {c}"; assert(got1 == "[1,8,3] [1,8] 2", got1); }
+  { seen = ""; c = 0; for i in 0..3 { g = grow(list(c)); g += [i]; seen += "{g}"; seen += ";"; } assert(seen == "[1,1,0];[2,2,1];[3,3,2];", seen); }
+  { c = 0; l = [for i in 0..2 { give(rec(c)) }]; got1 = "{l[0].n}"; assert(got1 == "1", got1); }
+}
+
+#test
+fn test_a_tuple() {
+  { c = 0; got1 = tup(mk(c)); assert(got1 == "1 1 t1", got1); }
+  { c = 0; got1 = tup((cnt(c), word(c))); assert(got1 == "1 1 w2", got1); }
+  { c = 0; p = (cnt(c), "u"); got1 = tup(p); assert(got1 == "1 1 u", got1); got2 = tup((p.0, word(c))); assert(got2 == "1 1 w2", got2); }
+}
+
+#test
+fn test_an_enum_a_keyed_collection_a_nullable_a_function() {
+  { c = 0; got1 = "{size(sh(c))}"; assert(got1 == "1", got1); }
+  { c = 0; got1 = "{hh(mh(c).by)}"; assert(got1 == "1", got1); }
+  { c = 0; got1 = "{opt(mo(c))}"; assert(got1 == "40", got1); }
+  { c = 0; got1 = "{ff(mf(c))}"; assert(got1 == "31", got1); }
+}
+
+#test
+fn test_nothing_in_it() {
+  { c = 0; got1 = "{grow([])} {hh([])}"; assert(got1 == "[] 0", got1); }
+}
+
+#test
+fn test_an_argument_that_is_read_already() {
+  { c = 0; w = mw(c); got1 = vv(w.l); assert(got1 == "[1,8] 1 [2,5]", got1); got2 = rr(w.s); assert(got2 == "1 1 s1!", got2); got3 = two(w.s.n); assert(got3 == "1 2 3", got3); got4 = tx(w.s.t); assert(got4 == "s1 zs1 2", got4); }
+}
