@@ -1,0 +1,99 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3267, loft#3268 — `@FR-O-Complete`, `@FR-H-FreeTwice`, `@FR-O-Buffer`: a generic answers a list in a store of
+// its own.  Where one arm of a join is such a call and another lends its list, the frame holds the call's list and
+// releases each list once, on every path.
+//
+// Axes this file MOVES:  the join (`if`, `match` with either arm first, `??`, an early `return`), the sibling (a
+//                        literal, another call, a function's buffer), where the join is read (a binding, a format
+//                        hole, an argument, a field, a loop, a closure, a return), the element (an integer, a text, a
+//                        record), the caller (a plain function, a generic).
+// Axes it HOLDS FIXED:   the generic takes one value; a return inside a loop of a generic is loft#3271.
+//
+// @falsified-at: 4f46e552e7 — by hand, on both backends.
+//   CHANNEL: the leak report, "a store was freed twice" and a crash, both backends.
+//   WITNESS: "1 stores not freed"; for `match k { 0 => two(7), _ => [1] }` "a store was freed twice".
+//   ARMED: every run.
+//   HOLDS: each list has the right elements, and no store is left at the end.
+
+struct R { a: integer }
+struct H { v: vector<integer> }
+
+fn two<T>(x: T) -> vector<T> { [x, x] }
+fn may<T>(x: T, k: integer) -> vector<T>? { if k == 0 { null } else { [x, x] } }
+fn own(x: integer) -> vector<integer> { [x, x] }
+
+fn tail(k: integer) -> vector<integer> { match k { 0 => two(7), 1 => [1], _ => own(3) } }
+fn early(k: integer) -> vector<integer> { if k == 0 { return two(7); } if k == 1 { return may(9, k) ?? two(4); } [1] }
+
+fn joined<T>(x: T, k: integer) -> vector<T> { v = if k == 0 { two(x) } else { [x] }; v }
+fn chosen<T>(x: T, k: integer) -> vector<T> { v = match k { 0 => two(x), 1 => [x], _ => two(x) }; if k == 2 { return v; } w = v; w += [x]; w }
+fn fallen<T>(x: T, k: integer) -> vector<T> { v = may(x, k) ?? [x]; v }
+fn called<T>(x: T, k: integer) -> vector<T> { v = may(x, k) ?? two(x); v }
+
+#test
+fn test_an_if() {
+  out = "";
+  for b in [true, false] {
+    v = if b { two(7) } else { [1] };
+    t = if b { two("q") } else { ["z"] };
+    r = if b { two(R { a: 7 }) } else { [R { a: 1 }] };
+    out += "{v}{t}{r}{if b { two(8) } else { [2] }}{len(if b { two(9) } else { [3] })};";
+  }
+  assert(out == "[7,7][\"q\",\"q\"][{{a:7}},{{a:7}}][8,8]2;[1][\"z\"][{{a:1}}][2]1;", "if {out}");
+}
+
+#test
+fn test_a_match() {
+  out = "";
+  for k in 0..3 {
+    first = match k { 0 => two(7), _ => [1] };
+    last = match k { 0 => [1], _ => two(7) };
+    mixed = match k { 0 => own(7), 1 => [1], _ => two(2) };
+    mixed += [9];
+    out += "{first}{last}{mixed};";
+  }
+  assert(out == "[7,7][1][7,7,9];[1][7,7][1,9];[1][7,7][2,2,9];", "match {out}");
+}
+
+#test
+fn test_a_default() {
+  out = "";
+  for k in 0..2 {
+    v = may(7, k) ?? two(3);
+    out += "{v}{may(8, k) ?? [2]}{may(6, k) ?? two(5)};";
+  }
+  assert(out == "[3,3][2][5,5];[7,7][8,8][6,6];", "default {out}");
+}
+
+#test
+fn test_a_field_a_loop_and_a_closure() {
+  out = "";
+  for b in [true, false] {
+    h = H { v: if b { two(7) } else { [1] } };
+    out += "{h}";
+    h.v = if b { [2] } else { two(6) };
+    out += "{h}";
+    for e in if b { two(4) } else { [5] } { out += "{e}"; }
+    c = if b { two(3) } else { [2] };
+    f = || { len(c) + c[0]! };
+    out += "{f()};";
+  }
+  assert(out == "{{v:[7,7]}}{{v:[2]}}445;{{v:[1]}}{{v:[6,6]}}53;", "places {out}");
+}
+
+#test
+fn test_a_return() {
+  assert("{tail(0)}{tail(1)}{tail(2)}" == "[7,7][1][3,3]", "tail {tail(0)} {tail(1)} {tail(2)}");
+  assert("{early(0)}{early(1)}{early(2)}" == "[7,7][9,9][1]", "early {early(0)} {early(1)} {early(2)}");
+}
+
+#test
+fn test_a_generic_returns_it() {
+  assert("{joined(5, 0)}{joined("a", 1)}" == "[5,5][\"a\"]", "joined {joined(5, 0)}");
+  assert("{chosen(5, 0)}{chosen(5, 1)}{chosen(5, 2)}" == "[5,5,5][5,5][5,5]", "chosen {chosen(5, 0)} {chosen(5, 1)}");
+  r = R { a: 2 };
+  assert("{fallen(5, 0)}{fallen(r, 1)}" == "[5][{{a:2}},{{a:2}}]", "fallen {fallen(5, 0)}");
+  assert("{called(5, 0)}{called(6, 1)}" == "[5,5][6,6]", "called {called(5, 0)}");
+}
