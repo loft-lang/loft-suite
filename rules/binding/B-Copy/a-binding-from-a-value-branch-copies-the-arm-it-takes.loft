@@ -117,12 +117,14 @@
 // store, adopted where it is the other arm's.
 //
 // Axes this file MOVES:  which arm the first bind takes (the `??`, the literal); whether the
-//                        `??` answers its subject; how many rebinds follow (none, one, two).
+//                        `??` answers its subject; whether its default is a node or null; how
+//                        many rebinds follow (none, one, two); a local or a field of a literal.
 // Axes it HOLDS FIXED:   the subject is a nullable call answering into its hidden buffer.
 //
-// @falsified-at: 774dc9645 (switch A/B, `LOFT_NO_NCC_CHOICE_JOIN=1`) — interpret 1 of 4 tests fail; native-c 1 of 4 fail.
+// @falsified-at: 9e9ffe3e2b (switch A/B, `LOFT_NO_NCC_CHOICE_JOIN=1`) — interpret 1 of its 6 tests fails; native-c 1 of its 6 fails.
 //   CHANNEL: the VALUES (hand-computed) and the double-free gate.
-//   WITNESS: one cell fails on both backends; the other three hold.
+//   WITNESS: `test_the_choice_in_a_field_of_a_literal` fails on both backends; a local takes the
+//     store of such a `??` (loft#3291, loft#3354) and holds without this join.
 //   HOLDS: every cell, on every backend — with the cure on, every test passes on both backends.
 //
 // ── its test_* functions (a-choice-over-a-coalesce-into-a-view-binds-it-as-a-view) ──
@@ -622,6 +624,24 @@ fn chain_of(place: Node, partial: boolean, groups: integer, at: integer) -> Node
   chain
 }
 
+// The `??` answers null where its subject does: the local owns what the subject answered there too.
+fn absent_or_node(partial: boolean, at: integer) -> integer {
+  chain: Node? = if partial { field_get(at, NdNull) ?? null } else { NdNull };
+  chain = v_if(tag_in(NdVar { n: 2 }, [0, 1]), NdNull, chain ?? NdNull);
+  sz(chain ?? NdNull)
+}
+
+struct Rec { list: vector<integer>, n: integer }
+struct Slot { part: Rec? }
+fn rec(n: integer) -> Rec? { if n < 0 { return null; } Rec { list: [n], n: n } }
+
+// The choice stands in a field: what the literal copies from is a temporary of the compiler.
+fn in_a_field(first: boolean, n: integer) -> integer {
+  h = Slot { part: if first { rec(n) ?? null } else { Rec { list: [7, 7], n: 7 } } };
+  part = h.part;
+  if part == null { -1 } else { part.n * 10 + len(part.list) }
+}
+
 #test
 fn test_the_coalesce_arm_rebound_twice() {
   r = sz(chain_of(NdVar { n: 2 }, true, 2, 4));
@@ -644,6 +664,22 @@ fn test_the_coalesce_arm_rebound_once() {
 fn test_the_coalesce_falls_back_and_is_kept() {
   r = sz(chain_of(NdVar { n: 1 }, true, 0, -1));
   assert(r == 1, "{r}");
+}
+
+// By hand: a tag of `NdVar { n: 2 }` over two numbers is 12410, the wrapping `if` adds 7 and its
+// empty arm 1, and the present answer is 9000 + 1 + 4.
+#test
+fn test_the_coalesce_that_may_answer_null_is_rebound() {
+  assert(absent_or_node(true, 4) == 21423, "present: {absent_or_node(true, 4)}");
+  assert(absent_or_node(true, -1) == 12419, "absent: {absent_or_node(true, -1)}");
+  assert(absent_or_node(false, 4) == 12419, "the other arm: {absent_or_node(false, 4)}");
+}
+
+#test
+fn test_the_choice_in_a_field_of_a_literal() {
+  assert(in_a_field(true, 4) == 41, "present: {in_a_field(true, 4)}");
+  assert(in_a_field(true, -1) == -1, "absent: {in_a_field(true, -1)}");
+  assert(in_a_field(false, 4) == 72, "the other arm: {in_a_field(false, 4)}");
 }
 
 

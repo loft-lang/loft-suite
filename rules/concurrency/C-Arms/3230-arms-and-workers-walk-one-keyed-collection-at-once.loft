@@ -1,0 +1,65 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3230, `@FR-C-Arms` / `@FR-C-Shared` / `@FR-I-Snapshot` — the arms of a `parallel { }` block may walk one keyed
+// collection from outside the block at once, and so may the workers of a `par` loop.  A walk
+// reads a snapshot of the order; two walks at once wrote theirs in the collection's own store,
+// and a compiled program crashed.
+//
+// Axes it MOVES: the collection (a `hash`, a `sorted`), who walks (three arms, `par` workers),
+// how (a call, a loop of the arm), and what the walk builds (a number, a text).
+// Axes it HOLDS FIXED: nobody writes the collection.
+//
+// The walks are many because the crash needs two of them at one moment; the values are written
+// by hand: 0..199 add up to 19900, their texts to 690 letters.
+//
+// @falsified-at: 7a55ad76c6 — interpret exit 3 -> 0, native exit 3 -> 0
+//   CHANNEL: the exit; the control refuses the walks of `test_par_workers_walk` as writes.
+//   ARMED: nothing.
+//   WITNESS: with that test taken out, the control's native run ends in a segmentation fault or
+//   "double free or corruption" in most runs, and here in none.
+//   HOLDS: assertions, leaks and refused frees are equal on both trees.
+//
+// Cross-backend; `main` runs every cell so the leak gate reads the file.
+
+struct Row { a: integer, t: text }
+struct Other { a: integer }
+struct Bag { s: sorted<Row[a]>, h: hash<Other[a]> }
+
+fn total(h: hash<Row[a]>) -> integer { n = 0; for e in h { n += e.a; } n }
+
+fn of_sorted(b: Bag) -> integer { x = ""; for z in b.s { x += z.t; } len(x) }
+
+fn of_hash(b: Bag) -> integer { n = 0; for e in b.h { n += e.a; } n }
+
+#test
+fn test_three_arms_walk_one_hash() {
+  h: hash<Row[a]> = [];
+  for i in 0..200 { h += [Row { a: i, t: "h{i}" }]; }
+  parallel {
+    { for k in 0..1000 { assert(total(h) == 19900, "first, pass {k}"); } }
+    { for k in 0..1000 { assert(total(h) == 19900, "second, pass {k}"); } }
+    { for k in 0..1000 { n = 0; for e in h { n += len(e.t); } assert(n == 690, "third, pass {k}: {n}"); } }
+  }
+  assert(total(h) == 19900, "after the block");
+}
+
+#test
+fn test_par_workers_walk() {
+  bags: vector<Bag> = [];
+  for i in 0..4 {
+    bags += [Bag { s: [Row { a: 2, t: "zw" }, Row { a: 1, t: "one" }], h: [Other { a: 5 }, Other { a: i }] }];
+  }
+  letters = 0;
+  for b in bags par(r = of_sorted(b), 4) { letters += r; }
+  assert(letters == 20, "of the sorted: {letters}");
+  sums = 0;
+  for b in bags par(r = of_hash(b), 4) { sums += r; }
+  // 5 four times, and 0 + 1 + 2 + 3.
+  assert(sums == 26, "of the hash: {sums}");
+}
+
+fn main() {
+  test_three_arms_walk_one_hash();
+  test_par_workers_walk();
+}

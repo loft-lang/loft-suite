@@ -1,0 +1,62 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-H-RefHome`, `@FR-B-View`: what a reference names lasts as long as the variable that owns it,
+// whatever name the pass reads it by.  A loop variable, a `&` link and the temporary of `xs[i]!` are
+// names of a place in a collection or record declared outside the loop, so a holder a call answers
+// for one may be kept past the pass.
+//
+// A new record takes the store a freed one would have left; the names are then read.
+//
+// loft#3063
+//
+// @falsified-at: f5688e67f3 — interpret and native exit 3 -> 0
+// CHANNEL: the refusal, then the asserts.
+// WITNESS: the control refuses `stored.shader = s` for the loop variable `s`; without it `moved` reads `s4`.
+// HOLDS: every holder reads the record it was given, and sees a later write to it.
+
+struct Doc { name: text, n: integer }
+struct Shader { name: text, uniforms: vector<Doc> }
+struct Material { shader: reference<Shader>, block: Doc, bias: integer }
+struct Box { s: Shader, o: Shader? }
+
+fn material(self: Shader) -> Material { Material { shader: self, block: Doc { name: "b", n: 0 }, bias: 0 } }
+fn made(i: integer) -> Shader { Shader { name: "s{i}", uniforms: [Doc { name: "u", n: i }] } }
+
+fn main() {
+  shaders: vector<Shader> = [];
+  keep = made(9);
+  first = keep.material();
+  by_index = keep.material();
+  by_walk = keep.material();
+  by_link = keep.material();
+  by_field = keep.material();
+  by_nullable = keep.material();
+  stored = keep.material();
+  moved = keep.material();
+  for i in 0..3 { shaders += [made(i)]; }
+  boxes: vector<Box> = [Box { s: made(5), o: made(6) }];
+  box = Box { s: made(3), o: made(4) };
+  for i in 0..3 {
+    by_index = shaders[i]!.material();
+    by_link = { l = &shaders[i]; l.material() };
+    if i > 0 { by_nullable = box.o!.material(); }
+  }
+  for s in shaders { by_walk = s.material(); stored.shader = s; }
+  for b in boxes { by_field = b.s.material(); }
+  // A field of a record a pass builds: the record of the pass that stored it is kept.
+  for i in 0..5 { c = Box { s: made(i), o: null }; if i == 2 { moved.shader = c.s; } }
+  z = made(77);
+  y = made(78);
+  assert(first.shader.name == "s9", "first {first.shader.name}");
+  assert(by_index.shader.name == "s2", "by index {by_index.shader.name}");
+  assert(by_walk.shader.name == "s2", "by walk {by_walk.shader.name}");
+  assert(by_link.shader.name == "s2", "by link {by_link.shader.name}");
+  assert(by_field.shader.name == "s5", "by field {by_field.shader.name}");
+  assert(by_nullable.shader.name == "s4", "by nullable {by_nullable.shader.name}");
+  assert(stored.shader.name == "s2", "stored {stored.shader.name}");
+  assert(moved.shader.name == "s2", "stored from a field of a record of the pass: {moved.shader.name}");
+  assert("{z.name}{y.name}" == "s77s78", "new ones");
+  shaders[2]!.name = "changed";
+  assert(by_walk.shader.name == "changed", "the record itself: {by_walk.shader.name}");
+}

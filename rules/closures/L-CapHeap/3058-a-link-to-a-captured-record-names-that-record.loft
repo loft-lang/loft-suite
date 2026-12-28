@@ -1,0 +1,165 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-L-CapHeap`, `@FR-B-Ref-Alias`, `@FR-L-CapWrite` — A LINK A LAMBDA MAKES TO A CAPTURED RECORD
+// NAMES THAT RECORD.
+//
+// `l = &o` with `o` captured was made as a link to a variable of the lambda, which `o` is not: a
+// write through `l` was lost or landed in other memory, a read answered other bytes.  A capture
+// that may be null can be given another record, by its name or through the link, so it is one
+// variable for the closure and the function around it, as one the closure writes whole is.
+//
+// Axes: a write of a field, of a nested field, of a list and of the whole record; a write by the
+// name read through the link; two links, a link of a link, a link bound twice, a link in a loop; a
+// plain bind of the link, which copies; a lambda in a lambda; a struct-enum; a record that may be
+// null, present, absent, given a record, emptied, and proven present by a guard; a value struct,
+// which the closure shares when it writes it through a link and copies when it only reads; and a
+// `&` parameter written only through a link, which was refused as never modified.
+//
+// Expected, hand-computed: each record starts with `k` 2 and `v` [1].
+//
+// @falsified-at: aaa72bf6a5 — the file is refused, `field` and `whole` as never modifying `o`; without
+//   `test_a_reference_parameter` the asserts fail or the run panics, and `--native` does not
+//   compile it.
+// CHANNEL: the asserts, on `--interpret` and `--native`, and the store count at the exit.
+// ARMED: no instrument.
+// WITNESS: each message prints the values.
+// HOLDS: every function on both backends.
+
+struct In { n: integer }
+struct Out { p: In, k: integer, v: vector<integer> }
+enum En { A { x: integer }, B { z: integer } }
+
+value struct P { x: integer }
+
+fn mk(k: integer) -> Out { Out { p: In { n: 3 }, k: k, v: [1] } }
+fn sh(o: Out) -> text { "{o.p.n} {o.k} {o.v}" }
+fn set(o: Out) { o.k = 9; }
+fn replace(o: &Out) { o = Out { p: In { n: 6 }, k: 6, v: [6] }; }
+
+#test
+fn test_writes_reach_the_record() {
+  o = mk(2);
+  f = fn() { l = &o; l.k = 9; l.p.n = 8; l.v += [5]; };
+  f();
+  assert(sh(o) == "8 9 [1,5]", "writes: got {sh(o)}");
+}
+
+#test
+fn test_a_whole_write() {
+  o = mk(2);
+  f = fn() { l = &o; l = mk(7); };
+  f();
+  assert(sh(o) == "3 7 [1]", "whole: got {sh(o)}");
+}
+
+#test
+fn test_a_write_by_name_is_read() {
+  o = mk(2);
+  f = fn() -> text { l = &o; o.k = 9; sh(l) };
+  r = f();
+  assert(r == "3 9 [1]", "read: got {r}");
+}
+
+#test
+fn test_handed_to_a_function() {
+  o = mk(2);
+  f = fn() -> text { l = &o; set(l); a = sh(l); replace(l); "{a} {sh(l)}" };
+  r = f();
+  assert(r == "3 9 [1] 6 6 [6]" && sh(o) == "6 6 [6]", "handed: got {r} and {sh(o)}");
+}
+
+#test
+fn test_two_links_and_a_link_of_a_link() {
+  o = mk(2);
+  f = fn() -> text { l = &o; m = &o; n = &l; l.k = 9; m.p.n = 8; n.v += [4]; sh(l) };
+  r = f();
+  assert(r == "8 9 [1,4]" && sh(o) == r, "two: got {r} and {sh(o)}");
+}
+
+#test
+fn test_bound_twice_and_in_a_loop() {
+  o = mk(2);
+  w = mk(3);
+  f = fn() { l = &o; l.k = 9; l = &w; l.k = 8; for i in 0..3 { m = &o; m.k += i; } };
+  f();
+  assert(o.k == 12 && w.k == 8, "twice: got {o.k} {w.k}");
+}
+
+#test
+fn test_a_plain_bind_of_the_link_copies() {
+  o = mk(2);
+  f = fn() -> integer { l = &o; c = l; c.k = 9; l.k + c.k };
+  r = f();
+  assert(r == 11 && o.k == 2, "copy: got {r} {o.k}");
+}
+
+#test
+fn test_in_a_nested_lambda() {
+  o = mk(2);
+  f = fn() { g = fn() { l = &o; l.k = 9; }; g(); };
+  f();
+  assert(o.k == 9, "nested: got {o.k}");
+}
+
+#test
+fn test_a_struct_enum() {
+  e = A { x: 1 };
+  f = fn() { l = &e; l.x = 5; };
+  f();
+  assert("{e}" == "A {{x:5}}", "enum: got {e}");
+}
+
+#test
+fn test_a_record_that_may_be_null() {
+  u: Out? = mk(4);
+  f = fn(at: integer) {
+    l = &u;
+    if at == 0 { l!.k = 9; }
+    if at == 1 { l = null; }
+    if at == 2 { l = mk(7); }
+  };
+  f(0);
+  a = u?.k ?? 0;
+  f(1);
+  b = u == null;
+  f(2);
+  assert(a == 9 && b && (u?.k ?? 0) == 7, "nullable: got {a} {b} {u?.k ?? 0}");
+}
+
+#test
+fn test_one_a_guard_proves_present() {
+  u: Out? = mk(4);
+  f = fn(empty: boolean) {
+    if u != null { l = &u; l.k = 9; }
+    if empty { u = null; }
+  };
+  f(false);
+  assert((u?.k ?? 0) == 9, "guard: got {u?.k ?? 0}");
+}
+
+fn put(p: &P) { p.x = 9; }
+
+#test
+fn test_a_value_struct() {
+  p = P { x: 1 };
+  q = P { x: 1 };
+  r = P { x: 1 };
+  s = P { x: 1 };
+  f = fn() -> integer { l = &p; l.x = 9; m = &q; n = &m; n.x = 8; h = &r; put(h); k = &s; k.x };
+  s.x = 5;
+  t = f();
+  assert(p.x == 9 && q.x == 8 && r.x == 9 && t == 1, "value struct: got {p.x} {q.x} {r.x} {t}");
+}
+
+fn field(o: &Out) { f = fn() { l = &o.p; l.n = 9; }; f(); }
+fn whole(o: &Out) { f = fn() { l = &o; l = mk(7); }; f(); }
+
+#test
+fn test_a_reference_parameter() {
+  o = mk(2);
+  field(o);
+  a = o.p.n;
+  whole(o);
+  assert(a == 9 && sh(o) == "3 7 [1]", "parameter: got {a} {sh(o)}");
+}

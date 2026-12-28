@@ -1,0 +1,79 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3070, `@FR-I-Item`, `@FR-B-Disturb` — the loop variable is a view of its element.  Writing
+// a call's answer or null into a nullable field of it ends the places inside the field's old
+// value; the loop variable holds the field and is not one of them, so the write arrives.
+//
+// Values by hand: the elements' `o` starts as 4 and 5, the value written is 90, and an absent
+// record shows as `-`.
+//
+// Axes this file MOVES:  what is written (a call, a call that may answer null and does or does
+//                        not, null); the collection (a vector, a sorted, a local vector); the
+//                        field (its own, one of an inline record, one of a nullable record);
+//                        whether a loop inside another writes it; an old payload bound before.
+// Axes it HOLDS FIXED:   the record is a plain struct, and the walk is a `for` over the whole.
+//
+// @falsified-at: b37561e8f0 — interpret exit 1 -> 0, native exit 1 -> 0
+//   CHANNEL: the field read back through the collection, in every test but the last.
+//   ARMED: none.
+//   HOLDS: `test_a_payload_bound_before_is_its_old_value` is right on the control.
+
+struct Lf { n: integer }
+struct In { o: Lf? }
+struct Md { id: integer, o: Lf?, i: In, q: In? }
+struct Tp { m: vector<Md>, s: sorted<Md[id]> }
+
+fn lf(n: integer) -> Lf { Lf { n: n } }
+fn may(n: integer) -> Lf? { if n > 99 { return null; } Lf { n: n } }
+fn md(n: integer) -> Md { Md { id: n, o: lf(n), i: In { o: lf(n) }, q: In { o: lf(n) } } }
+fn show(l: Lf?) -> text { if l == null { "-" } else { "{l!.n}" } }
+
+fn test_a_call() {
+  x = Tp { m: [md(4), md(5)], s: [] };
+  for k in x.m { k.o = lf(90); }
+  assert("{show(x.m[0]!.o)} {show(x.m[1]!.o)}" == "90 90", "{show(x.m[0]!.o)} {show(x.m[1]!.o)}");
+}
+
+fn test_a_call_that_may_answer_null() {
+  x = Tp { m: [md(4), md(5)], s: [] };
+  for k in x.m { k.o = may(90); }
+  assert(show(x.m[1]!.o) == "90", "present: {show(x.m[1]!.o)}");
+  for k in x.m { k.o = may(100); }
+  assert(show(x.m[1]!.o) == "-", "absent: {show(x.m[1]!.o)}");
+}
+
+fn test_null() {
+  x = Tp { m: [md(4), md(5)], s: [] };
+  for k in x.m { if k.id == 5 { k.o = null; } }
+  assert("{show(x.m[0]!.o)} {show(x.m[1]!.o)}" == "4 -", "{show(x.m[0]!.o)} {show(x.m[1]!.o)}");
+}
+
+fn test_a_sorted_and_a_local() {
+  x = Tp { m: [], s: [md(4), md(5)] };
+  for k in x.s { k.o = lf(90); }
+  assert(show(x.s[4]!.o) == "90", "sorted: {show(x.s[4]!.o)}");
+  l = [md(4), md(5)];
+  for k in l { k.o = lf(90); }
+  assert(show(l[1]!.o) == "90", "local: {show(l[1]!.o)}");
+}
+
+fn test_a_field_further_in() {
+  x = Tp { m: [md(4), md(5)], s: [] };
+  for k in x.m { k.i.o = lf(90); k.q!.o = null; }
+  assert(show(x.m[0]!.i.o) == "90", "of an inline record: {show(x.m[0]!.i.o)}");
+  assert(show(x.m[0]!.q!.o) == "-", "of a nullable record: {show(x.m[0]!.q!.o)}");
+}
+
+fn test_a_loop_inside_another() {
+  x = Tp { m: [md(4), md(5)], s: [] };
+  for a in x.m { for k in x.m { k.o = lf(a.id); } }
+  assert("{show(x.m[0]!.o)} {show(x.m[1]!.o)}" == "5 5", "{show(x.m[0]!.o)} {show(x.m[1]!.o)}");
+}
+
+fn test_a_payload_bound_before_is_its_old_value() {
+  x = Tp { m: [md(4), md(5)], s: [] };
+  r = "";
+  for k in x.m { c = k.o; k.o = null; r += show(c); }
+  assert(r == "45", "the old values: {r}");
+}

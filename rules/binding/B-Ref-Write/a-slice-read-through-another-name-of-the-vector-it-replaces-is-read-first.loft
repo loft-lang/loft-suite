@@ -1,0 +1,59 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// Its rule: `@FR-B-Ref-Write`, crossed with `@FR-Slice-Value`.
+// `b = &a` gives one vector two names.  A slice bound to either name may be read through the other
+// (`b = a[1..3]`): the slice is the fresh vector its range copies, so its elements are read before
+// the vector is emptied and refilled, and both names answer it.
+//
+// @falsified-at: 7a55ad76c6 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 1 assertion failures -> 0
+// CHANNEL: assertion failures, both backends.
+// WITNESS: on 7a55ad76c6 it fails `the link, from its source: [][], not [2,3][2,3]`.
+// HOLDS: nothing leaks, halts or is freed twice on either tree.
+struct Holder { v: vector<integer> }
+struct Point { n: integer }
+
+fn into(v: &vector<integer>, w: vector<integer>) { v = w[1..3]; }
+
+fn link_from_source() -> text { a = [1, 2, 3, 4]; b = &a; b = a[1..3]; "{a}{b}" }
+fn source_from_link() -> text { a = [1, 2, 3, 4]; b = &a; a = b[1..3]; "{a}{b}" }
+fn link_from_sibling() -> text { a = [1, 2, 3, 4]; b = &a; c = &a; b = c[1..3]; "{a}{c}" }
+fn itself() -> text { a = [1, 2, 3, 4]; b = &a; b = b[1..3]; "{a}" }
+fn field() -> text { h = Holder { v: [1, 2, 3, 4] }; b = &h.v; b = h.v[1..3]; "{h.v}" }
+fn field_from_link() -> text { h = Holder { v: [1, 2, 3, 4] }; b = &h.v; h.v = b[1..3]; "{h.v}" }
+fn element() -> text { a = [[1, 2, 3, 4], [5]]; b = &a[0]; b = a[0][1..3]; "{a}" }
+fn texts() -> text { a = ["p", "q", "r", "s"]; b = &a; b = a[1..3]; "{a}" }
+fn records() -> text { a = [Point { n: 1 }, Point { n: 2 }, Point { n: 3 }]; b = &a; b = a[1..3]; "{len(a)} {a[0].n} {a[1].n}" }
+fn narrow() -> text { a: vector<u8> = [1, 2, 3, 4]; b = &a; b = a[1..3]; "{a}" }
+fn reversed() -> text { a = [1, 2, 3, 4]; b = &a; b = a[rev(1..3)]; "{a}" }
+fn in_a_branch() -> text { a = [1, 2, 3, 4]; b = &a; if len(a) > 2 { b = a[..2]; } "{a}" }
+fn in_a_loop() -> text { a = [1.5, 2.5, 3.5]; b = &a; for _ in 0..2 { b = a[1..]; } "{a}" }
+fn parameter() -> text { a = [1, 2, 3, 4]; into(a, a); "{a}" }
+// Controls: nothing shared is read, nothing is replaced, or the slice is an operand.
+fn another_vector() -> text { a = [1, 2, 3, 4]; o = [7, 8, 9]; b = &a; b = o[1..3]; "{a}{o}" }
+fn appended() -> text { a = [1, 2, 3, 4]; b = &a; b += a[1..3]; "{a}" }
+fn joined() -> text { a = [1, 2, 3, 4]; b = &a; b = a[1..3] + [6]; "{a}" }
+
+fn check(name: text, got: text, want: text) {
+  assert(got == want, "{name}: {got}, not {want}");
+}
+
+fn main() {
+  check("the link, from its source", link_from_source(), "[2,3][2,3]");
+  check("the source, from its link", source_from_link(), "[2,3][2,3]");
+  check("a link, from a second link", link_from_sibling(), "[2,3][2,3]");
+  check("the link, from itself", itself(), "[2,3]");
+  check("a linked field, from the field", field(), "[2,3]");
+  check("a linked field, from its link", field_from_link(), "[2,3]");
+  check("a linked element", element(), "[[2,3],[5]]");
+  check("texts", texts(), "[\"q\",\"r\"]");
+  check("records", records(), "2 2 3");
+  check("a narrow element", narrow(), "[2,3]");
+  check("a reversed range", reversed(), "[3,2]");
+  check("in a branch", in_a_branch(), "[1,2]");
+  check("twice, in a loop", in_a_loop(), "[3.5]");
+  check("a link parameter beside its own vector", parameter(), "[2,3]");
+  check("another vector's slice", another_vector(), "[8,9][7,8,9]");
+  check("an append", appended(), "[1,2,3,4,2,3]");
+  check("an operand", joined(), "[2,3,6]");
+}

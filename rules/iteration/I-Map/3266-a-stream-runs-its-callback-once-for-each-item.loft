@@ -1,0 +1,64 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3266 — `@FR-I-Map`, `@FR-I-Filter`, `@FR-G-Own`: a stream runs its callback once for each item taken, whatever the
+// callback answers, and a list whose elements may be absent keeps each null.
+//
+// Axes this file MOVES:  the callback's answer (a record or null, a vector or null, an enum with fields or null, a scalar
+//                        or null), the stream (a generator of the program, `map` and `filter` of the library), the
+//                        element of the source (an integer, `vector<integer>?`).
+// Axes it HOLDS FIXED:   the callback is a function value; each stream is taken to its end.
+//
+// @falsified-at: 4f46e552e7 — by hand, on both backends.
+//   CHANNEL: the assertions, both backends, and the exit code.
+//   WITNESS: `1;2;2;` for a callback run on 1 and 2; "a store was freed twice" for `filter` over `vector<vector<integer>?>`.
+//   ARMED: every run.
+//   HOLDS: each source keeps its elements, and no store is left at the end.
+
+struct R { a: integer }
+enum E { Dot { r: integer }, Line { l: integer } }
+struct Log { t: text }
+
+fn each<T, U>(l: vector<T>, f: fn(T) -> U) -> iterator<U> { for x in l { yield f(x); } }
+fn plain<T>(l: vector<T>) -> iterator<T> { for x in l { yield x; } }
+
+#test
+fn test_a_callback_runs_once() {
+  log = Log { t: "" };
+  f = fn(k: integer) -> R? { log.t += "{k};"; if k == 1 { null } else { R { a: k } } };
+  out = "";
+  for q in each([1, 2], f) { out += "{q} "; }
+  assert(log.t == "1;2;" && out == "null {{a:2}} ", "record {log.t} {out}");
+  log.t = "";
+  m = [1, 2].map(f);
+  assert(log.t == "1;2;" && "{m}" == "[null,{{a:2}}]", "map {log.t} {m}");
+}
+
+#test
+fn test_the_other_answers() {
+  log = Log { t: "" };
+  g = fn(k: integer) -> vector<integer>? { log.t += "{k};"; if k == 1 { null } else { [k] } };
+  out = "";
+  for q in each([1, 2], g) { out += "{q} "; }
+  assert(log.t == "1;2;" && out == "null [2] ", "vector {log.t} {out}");
+  log.t = "";
+  h = fn(k: integer) -> E? { log.t += "{k};"; if k == 1 { null } else { Line { l: k } } };
+  out = "";
+  for q in each([1, 2], h) { out += "{q} "; }
+  assert(log.t == "1;2;" && out == "null Line {{l:2}} ", "enum {log.t} {out}");
+  log.t = "";
+  i = fn(k: integer) -> integer? { log.t += "{k};"; if k == 1 { null } else { k } };
+  assert("{[1, 2].map(i)}" == "[null,2]" && log.t == "1;2;", "scalar {log.t}");
+}
+
+#test
+fn test_a_list_of_lists_that_may_be_absent() {
+  l: vector<vector<integer>?> = [null, [1, 2], []];
+  k = l.filter(|e| { e != null });
+  m = l.map(|e| { e });
+  assert("{k}" == "[[1,2],[]]" && "{m}" == "[null,[1,2],[]]", "kept {k} {m}");
+  out = "";
+  for q in plain(l) { out += "{q} "; }
+  assert(out == "null [1,2] [] ", "streamed {out}");
+  assert("{l}" == "[null,[1,2],[]]", "the source {l}");
+}

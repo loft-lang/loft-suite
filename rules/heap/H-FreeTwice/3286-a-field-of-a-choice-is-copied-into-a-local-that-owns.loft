@@ -1,0 +1,126 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3286 — `@FR-H-FreeTwice`, `@FR-B-Copy`: a local that owns takes a copy of a field read out of the value of an
+// `if`, a `match` or a `??`; the temporary that holds that value releases its own store.
+//
+// Axes this file MOVES:  the choice (`if`, `match`, `??`, a chain of two), the field's depth, an arm's call with an
+//                        argument of its own to release, the later branch (none, a call, a literal), a loop around
+//                        the bind, the use (the function's answer, a field of it).
+// Axes it HOLDS FIXED:   the local starts as a view of an element that is written before the local is read.
+//
+// @falsified-at: 4f46e552e7 — by hand, on both backends.
+//   CHANNEL: the run stops with "a store was freed twice", both backends.
+//   WITNESS: each function here but `kept` stops that run when it is called alone.
+//   HOLDS: each branch answers its own value and the list holds what was written.
+
+struct R { a: integer, t: text }
+struct X { r: R, k: integer }
+struct Y { x: X, n: integer }
+
+fn ex(r: R, k: integer) -> X { X { r: r, k: k } }
+fn yy(r: R, k: integer) -> Y { Y { x: ex(r, k), n: k } }
+fn th(x: X, k: integer) -> X? { if k == 0 { null } else { ex(R { a: k + x.k, t: "m" }, k) } }
+fn sr(r: R, k: integer) -> R { if k == 2 { return r; } R { a: 40 + k, t: "s" } }
+
+fn by_if(v: vector<R>, k: integer) -> R {
+  o = v[0]!;
+  if k < 2 { o = (if k == 0 { ex(R { a: 3, t: "x" }, 3) } else { ex(v[0]!, 7) }).r; }
+  v[0] = R { a: 6, t: "w" };
+  return o;
+}
+
+fn by_match(v: vector<R>, k: integer) -> R {
+  o = v[0]!;
+  if k < 2 { o = (match k { 0 => ex(ex(v[0]!, k).r, 1), _ => ex(v[0]!, 7) }).r; }
+  v[0] = R { a: 6, t: "w" };
+  return o;
+}
+
+fn by_default(v: vector<R>, k: integer) -> R {
+  o = v[0]!;
+  if k < 2 { o = (th(ex(v[0]!, k), k) ?? ex(v[0]!, 7)).r; } else if k < 4 { o = sr(v[0]!, k); }
+  v[0] = R { a: 6, t: "w" };
+  return o;
+}
+
+fn by_chain(v: vector<R>, k: integer) -> R {
+  o = v[0]!;
+  if k < 2 { o = (th(ex(v[0]!, k), k) ?? th(ex(v[0]!, 7), 0) ?? ex(v[0]!, 8)).r; }
+  v[0] = R { a: 6, t: "w" };
+  return o;
+}
+
+fn deeper(v: vector<R>, k: integer) -> R {
+  o = v[0]!;
+  for i in 0..3 {
+    if k < 2 { o = (if k == 0 { yy(R { a: 3 + i, t: "x" }, 3) } else { yy(v[0]!, 7) }).x.r; }
+  }
+  v[0] = R { a: 6, t: "w" };
+  return o;
+}
+
+fn of_a_call(v: vector<R>, k: integer) -> R {
+  o = v[0]!;
+  if k < 2 { o = yy(R { a: 10 + k, t: "c" }, 3).x.r; }
+  v[0] = R { a: 6, t: "w" };
+  return o;
+}
+
+fn read_after(v: vector<R>, k: integer) -> integer {
+  o = v[0]!;
+  if k < 2 { o = (if k == 0 { ex(R { a: 3, t: "x" }, 3) } else { ex(v[0]!, 7) }).r; } else if k == 2 { o = R { a: 77, t: "l" }; }
+  v[0] = R { a: 6, t: "w" };
+  o.a
+}
+
+// The local's only bind: it views the temporary, as before.
+fn kept(v: vector<R>, k: integer) -> R {
+  o = (if k == 0 { yy(v[0]!, 3) } else { yy(R { a: 9, t: "k" }, 7) }).x.r;
+  v[0] = R { a: 6, t: "w" };
+  return o;
+}
+
+fn run(f: fn(vector<R>, integer) -> R) -> text {
+  out = "";
+  for k in 0..5 {
+    v = [R { a: 5, t: "five" }];
+    o = f(v, k);
+    z = [for i in 0..3 { R { a: 90 + i, t: "q" } }];
+    assert(len(z) == 3 && v[0]!.a == 6 && v[0]!.t == "w", "the list {v}");
+    out += "{o.a}{o.t} ";
+  }
+  out
+}
+
+#test
+fn test_an_if() { assert(run(by_if) == "3x 5five 5five 5five 5five ", "if {run(by_if)}"); }
+
+#test
+fn test_a_match() { assert(run(by_match) == "5five 5five 5five 5five 5five ", "match {run(by_match)}"); }
+
+#test
+fn test_a_default() { assert(run(by_default) == "5five 2m 5five 43s 5five ", "default {run(by_default)}"); }
+
+#test
+fn test_a_chain() { assert(run(by_chain) == "5five 2m 5five 5five 5five ", "chain {run(by_chain)}"); }
+
+#test
+fn test_two_fields_deep_in_a_loop() { assert(run(deeper) == "5x 5five 5five 5five 5five ", "deeper {run(deeper)}"); }
+
+#test
+fn test_two_fields_of_a_call() { assert(run(of_a_call) == "10c 11c 5five 5five 5five ", "call {run(of_a_call)}"); }
+
+#test
+fn test_a_literal_in_a_later_branch() {
+  out = "";
+  for k in 0..4 { out += "{read_after([R { a: 5, t: \"five\" }], k)} "; }
+  assert(out == "3 5 77 5 ", "read {out}");
+}
+
+#test
+fn test_a_single_bind_still_views() {
+  out = "";
+  for k in 0..2 { out += "{kept([R { a: 5, t: \"five\" }], k)} "; }
+  assert(out == "{{a:5,t:\"five\"}} {{a:9,t:\"k\"}} ", "kept {out}");
+}

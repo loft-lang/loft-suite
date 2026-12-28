@@ -1,0 +1,63 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-B-Copy`, `@FR-N-Coal` — a plain bind whose path goes through `?` or `??` on the way
+// (`x = k.q?.sub[0]`, `x = (k.q ?? d).sub[0]`) is a copy, as `x = k.q!.sub[0]` is: a write through
+// it stays in it, and a new value of the place does not reach it.
+//
+// Values by hand: `mk(11)` holds a child 12, `mk(50)` a child 51, `mk(70)` a child 71.
+//
+// Axes this file MOVES:  the step (`?`, `??` with a fresh default, with a local, with a field); what
+//                        happens next (a write through the bind, a new value of the field, of the
+//                        default's record, the end of the list's loop); another bind of the name.
+// Axes it HOLDS FIXED:   the discharged step is a nullable field, an element read below it.
+//
+// @falsified-at: d440921517a35d5cdace07c4c00f00057a9224bd — interpret exit 1 -> 0, native exit 1 -> 0
+//   CHANNEL: the source read after the write, the bind read after it; the double-free report.
+//   ARMED: none.
+//   HOLDS: the same binds through `!`.
+
+struct Node { n: integer, sub: vector<Node> }
+struct Bx { n: integer, o: Node, q: Node? }
+
+fn mk(n: integer) -> Node { Node { n: n, sub: [Node { n: n + 1, sub: [] }] } }
+fn bx(n: integer) -> Bx { Bx { n: n, o: mk(n + 1), q: mk(n + 1) } }
+fn boxes(n: integer) -> vector<Bx> { [bx(n)] }
+
+fn test_a_write_through_the_bind() {
+  k = bx(10); d = mk(70);
+  a = k.q?.sub[0]!; a.n = 9;
+  b = (k.q ?? mk(1)).sub[0]!; b.n = 9;
+  c = (k.q ?? d).sub[0]!; c.n = 9;
+  e = k.q!.sub[0]!; e.n = 9;
+  assert(k.q!.sub[0]!.n == 12 && a.n + b.n + c.n + e.n == 36, "the field: {k.q!.sub[0]!.n}");
+  k.q = null;
+  f = (k.q ?? d).sub[0]!; f.n = 9;
+  assert(d.sub[0]!.n == 71 && f.n == 9, "the default: {d.sub[0]!.n}");
+}
+fn test_a_new_value_of_the_place() {
+  k = bx(10); d = mk(70);
+  a = k.q?.sub[0]!; b = (k.q ?? d).sub[0]!;
+  k.q = mk(50);
+  assert(a.n == 12 && b.n == 12, "the field: {a.n} {b.n}");
+  k.q = null;
+  c = (k.q ?? d).sub[0]!;
+  d = mk(80);
+  j = mk(1000);
+  assert(c.n == 71 && j.n == 1000, "the default: {c.n}");
+}
+fn test_beside_another_bind() {
+  x: Node? = null; r = "";
+  for i in 1..4 {
+    if i >= 0 { w = boxes(i * 10); x = w[0]!.o; for k in w { x = k.q?.sub[0]; } }
+    s = boxes(1000);
+    r += "{x!.n} {len(s)} ";
+  }
+  assert(r == "12 1 22 1 32 1 ", "{r}");
+  k = bx(10);
+  y = k.o; y.n = 3;
+  w = y.n;
+  y = k.q?.sub[0]!; y.n = 4;
+  assert(w == 3 && k.o.n == 11 && k.q!.sub[0]!.n == 12 && y.n == 4, "{k.o.n} {k.q!.sub[0]!.n}");
+}
+fn main() {}

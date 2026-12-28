@@ -1,0 +1,155 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A CLOSURE IN A FIELD BORROWS WHAT ITS ENCLOSING LAMBDA RELAYS (`@FR-L-CapOwn`,
+// `@FR-H-FreeTwice`, loft#3049).  A lambda that builds a struct whose field is a closure over an
+// outer value hands on a store that belongs further out: it is freed once, by the frame that made
+// it.  That holds whoever else writes the field: a function nobody calls, one that is called, or
+// the lambda itself, whose closures then share the field's closure record.
+// Axes it MOVES: who else writes the field (nobody, an idle function, a called one, the lambda
+// again); what is captured (a struct, a vector, one with a drop hook, a closure, a value the
+// lambda makes itself); how deep the lambda is nested; whether the struct leaves the lambda; the plain
+// function beside it.
+// Values by hand: each closure answers what it captured; the hook runs once, after the last call.
+//
+// @catches: LOFT_NO_RELAY_CAPTURE_BORROW
+// @falsified-at: b37561e8f0 — interpret exit 1 -> 0, interpret 9 failed tests -> 0, native exit 1 -> 0, native 9 failed tests -> 0
+// CHANNEL: the answers, a store freed twice (a run-time error) and the leak check, both backends.
+// ARMED: the leak check (`LOFT_LEAK_CHECK=1`, `LOFT_NATIVE_LEAK_CHECK=1`) every suite run sets.
+// HOLDS: every assertion passes on both backends, nothing leaks, nothing is freed twice.
+
+struct O { n: integer }
+
+struct Idle { f: fn() -> integer }
+
+fn idle_install(w: Idle, o: O) { w.f = fn() -> integer { o.n + 5 }; }
+
+fn test_a_function_nobody_calls_writes_the_field() {
+  o = O { n: 1 };
+  g = fn() -> integer { w = Idle { f: fn() -> integer { o.n } }; w.f() };
+  assert(g() == 1, "first call: {g()}");
+  assert(g() == 1, "second call: {g()}");
+  assert(o.n == 1, "the outer value stands: {o.n}");
+}
+
+struct Called { f: fn() -> integer }
+
+fn called_install(w: Called, z: O) { w.f = fn() -> integer { z.n + 5 }; }
+
+fn test_a_called_function_writes_the_field() {
+  o = O { n: 1 };
+  p = O { n: 20 };
+  g = fn() -> integer { w = Called { f: fn() -> integer { o.n } }; a = w.f(); called_install(w, p); a * 100 + w.f() };
+  assert(g() == 125, "its own closure, then the installed one: {g()}");
+  assert(g() == 125, "again: {g()}");
+  assert(o.n == 1 && p.n == 20, "both outer values stand: {o.n} {p.n}");
+}
+
+struct Again { f: fn() -> integer }
+
+fn test_the_lambda_writes_the_field_again() {
+  o = O { n: 1 };
+  v = [4, 5];
+  g = fn() -> integer { w = Again { f: fn() -> integer { o.n } }; a = w.f(); w.f = fn() -> integer { o.n + v[1]! }; a * 10 + w.f() };
+  assert(g() == 16, "both closures: {g()}");
+  assert(g() == 16, "again: {g()}");
+  assert(o.n == 1 && len(v) == 2, "the outer values stand: {o.n} {len(v)}");
+}
+
+struct Mixed { f: fn() -> integer }
+
+fn mixed_install(w: Mixed, o: vector<integer>) { w.f = fn() -> integer { len(o) }; }
+
+fn test_beside_a_value_of_the_lambda_itself() {
+  o = [7, 8, 9];
+  g = fn() -> integer { p = O { n: 20 }; w = Mixed { f: fn() -> integer { len(o) + p.n } }; w.f() };
+  assert(g() == 23, "the relayed vector and the lambda's own struct: {g()}");
+  assert(g() == 23, "again: {g()}");
+  assert(o[2] == 9, "the outer vector stands: {o[2]}");
+}
+
+struct Deep { f: fn() -> integer }
+
+fn deep_install(w: Deep, o: O) { w.f = fn() -> integer { o.n + 5 }; }
+
+fn test_through_two_lambdas() {
+  o = O { n: 3 };
+  g = fn() -> integer { h = fn() -> integer { w = Deep { f: fn() -> integer { o.n } }; w.f() }; h() + h() };
+  assert(g() == 6, "two calls of the inner lambda: {g()}");
+  assert(o.n == 3, "the outer value stands: {o.n}");
+}
+
+struct Leaves { f: fn() -> integer }
+
+fn leaves_install(w: Leaves, o: O) { w.f = fn() -> integer { o.n + 5 }; }
+
+fn test_a_struct_that_leaves_the_lambda() {
+  o = O { n: 4 };
+  g = fn() -> Leaves { Leaves { f: fn() -> integer { o.n } } };
+  a = g();
+  b = g();
+  assert(a.f() == 4 && b.f() == 4, "both structs answer: {a.f()} {b.f()}");
+  assert(o.n == 4, "the outer value stands: {o.n}");
+}
+
+struct Held { f: fn() -> integer }
+
+fn held_install(w: Held, z: O) { w.f = fn() -> integer { z.n + 5 }; }
+
+fn test_a_relayed_closure() {
+  b = O { n: 2 };
+  k = fn() -> integer { b.n };
+  g = fn() -> integer { w = Held { f: fn() -> integer { k() + 1 } }; w.f() };
+  assert(g() == 3, "the closure the lambda relays: {g()}");
+  assert(k() == 2, "it stands: {k()}");
+}
+
+fn trace_path() -> text { return "loft_3049_trace.tmp"; }
+
+fn note(s: text) {
+  cur = (file(trace_path()).content() ?? "") + s;
+  bytes: vector<u8> = [];
+  for c in cur { bytes += [c as u8 ?? 0]; }
+  if !write_bytes(trace_path(), bytes) { println("trace write failed"); }
+}
+
+fn drain() -> text {
+  cur = file(trace_path()).content() ?? "";
+  empty: vector<u8> = [];
+  if !write_bytes(trace_path(), empty) { println("trace clear failed"); }
+  cur
+}
+
+struct D { id: integer }
+
+operator drop(self: D) { note("~{self.id}"); }
+
+struct Hooked { f: fn() -> integer }
+
+fn hooked_install(w: Hooked, o: D) { w.f = fn() -> integer { o.id + 5 }; }
+
+fn hooked() {
+  o = D { id: 3 };
+  g = fn() -> integer { w = Hooked { f: fn() -> integer { o.id } }; w.f() };
+  note("{g()}");
+  note("{g()}");
+}
+
+fn test_a_hook_runs_once_at_the_outer_end() {
+  before = drain();
+  hooked();
+  log = drain();
+  assert(log == "33~3", "two answers, then one hook: {log} (cleared {len(before)})");
+}
+
+struct Plain { f: fn() -> integer }
+
+fn plain_install(w: Plain, o: O) { w.f = fn() -> integer { o.n + 5 }; }
+
+fn plain(o: O) -> integer { w = Plain { f: fn() -> integer { o.n } }; w.f() }
+
+fn test_the_same_struct_in_a_plain_function() {
+  o = O { n: 1 };
+  assert(plain(o) == 1, "a parameter's capture: {plain(o)}");
+  assert(o.n == 1, "the argument stands: {o.n}");
+}

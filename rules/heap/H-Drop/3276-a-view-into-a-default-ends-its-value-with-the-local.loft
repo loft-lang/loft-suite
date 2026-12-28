@@ -1,0 +1,80 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3276 — `@FR-H-Drop`: a bind that can still borrow from a value holds it, so the record a local took a member of
+// dies with that local, also where the value came out of a `??`.
+//
+// Axes this file MOVES:  the arm of the `??`, the block the local lives in (an `if`, a loop, the function), the member
+//                        (a list, a record), the value without a `??` beside it.
+// Axes it HOLDS FIXED:   one droppable per value.
+//
+// @falsified-at: 4f46e552e7 — by hand, on both backends.
+//   CHANNEL: the assertion, both backends.
+//   WITNESS: `V8,later,end,8`, the hook at the function's end, where `V8,8,later,end` is due.
+//   HOLDS: the value without a `??` ends in its turn.
+
+struct G { k: integer }
+operator drop(self: G) { note("{self.k}"); }
+struct Q { a: integer }
+struct X { g: G, p: vector<integer>, q: Q }
+
+fn trace_path() -> text { return "loft_defaultview_trace.tmp"; }
+
+fn note(s: text) {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  if cur != "" { cur += ","; }
+  cur += s;
+  bytes: vector<u8> = [];
+  for c in cur { bytes += [c as u8 ?? 0]; }
+  if !write_bytes(trace_path(), bytes) { println("trace write failed"); }
+}
+
+fn taken() -> text {
+  got = file(trace_path()).content() ?? "";
+  delete(trace_path());
+  got
+}
+
+fn mk(k: integer) -> X { X { g: G { k: k }, p: [k, k], q: Q { a: k } } }
+fn may(k: integer) -> X? { if k == 0 { null } else { mk(k) } }
+
+fn branch(k: integer) { if k < 9 { w = (may(k) ?? mk(8)).q; note("V{w.a}"); } note("later"); note("end"); }
+fn plain(k: integer) { if k < 9 { w = mk(k).q; note("V{w.a}"); } note("later"); }
+fn turns() { for i in 0..3 { z = (may(i) ?? mk(9)).p; note("V{z[0] ?? 0}"); } note("end"); }
+fn whole(k: integer) { o = (may(k) ?? mk(7)).p; note("V{o[0] ?? 0}"); note("end"); }
+
+#test
+fn test_a_branch() {
+  _ = taken();
+  branch(0);
+  got = taken();
+  assert(got == "V8,8,later,end", "the default {got}");
+  branch(3);
+  got = taken();
+  assert(got == "V3,3,later,end", "the value {got}");
+}
+
+#test
+fn test_a_value_without_a_default() {
+  _ = taken();
+  plain(4);
+  got = taken();
+  assert(got == "V4,4,later", "{got}");
+}
+
+#test
+fn test_each_pass_of_a_loop() {
+  _ = taken();
+  turns();
+  got = taken();
+  assert(got == "V9,9,V1,1,V2,2,end", "{got}");
+}
+
+#test
+fn test_the_functions_own_block() {
+  _ = taken();
+  whole(0);
+  got = taken();
+  assert(got == "V7,end,7", "{got}");
+}

@@ -1,0 +1,149 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// AN EARLY `return` OF A PARAMETER BESIDE A TAIL THAT BUILDS ITS VECTOR (`@FR-F-Ret`: the caller
+// owns what a call answers).  `fn f(o, g) -> vector<T> { if g < 0 { return o; } [for x in o { x }] }`
+// answers the caller's own copy on both exits, whether the tail is a comprehension or a
+// concatenation.  Two shapes such code is written with stand beside it: an asserted vector as an
+// operand of `+` (`a! + b!`, `@FR-Col-Concat`: a new vector, neither operand changed) and a
+// nullable record field given another one (`Arm { t: p.f }`, `@FR-L-Null-Tag`: the record is
+// copied into the tagged slot, absent or not).
+//
+// Axes this file MOVES:  the tail (a comprehension, a filter, `o + [e]`, `o + p`); the early exits
+//                        (a parameter, two of them, a local, a literal, from inside a loop); where
+//                        `a! + …` stands (an argument, a bind, an answer, a field's vector); where
+//                        the field's value comes from (a parameter's field, an asserted place's, a
+//                        list element's) and where the record is built (an answer, a list literal,
+//                        an append, a local).
+// Axes it HOLDS FIXED:   the results are dense vectors; the nullable field is of one struct.
+//
+// @ARMED: LOFT_STRICT_STORES=1 LOFT_POISON=1
+// @falsified-at: cc5dbec497 — loft in loft, both halves: refused, "a vector `return` before the
+//   body's end", "a vector concatenation of this shape" and "a nullable record field given TyEnum";
+//   the Rust compiler accepts every function here on both backends.
+//   CHANNEL: the VALUES (hand-computed), what the source still holds after the answer is written
+//   into, and the refusals of the compiler written in loft.
+//   WITNESS: `Parameter 'o' has & but is never modified` (of `append`, whose body was given up);
+//   `LOFT_STATE_TRACE=1` names the three refusals above, each at its function.
+//   HOLDS: every cell, on every backend.
+
+struct A { v: integer, w: vector<integer> }
+
+fn picked(o: vector<A>, g: integer) -> vector<A> { if g < 0 { return o; } [for x in o if x#index != g { x }] }
+fn with_one(o: vector<A>, g: integer) -> vector<A> { if g < 0 { return o; } o + [A { v: g, w: [g] }] }
+fn with_other(o: vector<A>, p: vector<A>, g: integer) -> vector<A> {
+  if g < 0 { return o; }
+  if g > 5 { return p; }
+  o + p
+}
+fn beside_a_local(o: vector<A>, g: integer) -> vector<A> {
+  l = [A { v: 7, w: [7] }];
+  if g < 0 { return l; }
+  if g > 5 { return o; }
+  [for x in o { x }]
+}
+fn beside_a_literal(o: vector<A>, g: integer) -> vector<A> {
+  if g < 0 { return [A { v: 8, w: [8] }]; }
+  if g > 5 { return o; }
+  o + o
+}
+fn out_of_a_loop(o: vector<integer>, g: integer) -> vector<integer> {
+  for i in 0..3 { if i == g { return o; } }
+  [for x in o { x * 2 }]
+}
+fn show(o: vector<A>) -> text {
+  r = "";
+  for x in o { r += "{x.v}:{x.w} "; }
+  r
+}
+
+#test
+fn test_a_parameter_beside_a_built_tail() {
+  o = [A { v: 1, w: [1] }, A { v: 2, w: [2, 2] }];
+  p = [A { v: 3, w: [3] }];
+  a = "{show(picked(o, -1))}/ {show(picked(o, 0))}";
+  assert(a == "1:[1] 2:[2,2] / 2:[2,2] ", a);
+  b = "{show(with_one(o, -1))}/ {show(with_one(o, 4))}";
+  assert(b == "1:[1] 2:[2,2] / 1:[1] 2:[2,2] 4:[4] ", b);
+  c = "{show(with_other(o, p, -1))}/ {show(with_other(o, p, 6))}/ {show(with_other(o, p, 0))}";
+  assert(c == "1:[1] 2:[2,2] / 3:[3] / 1:[1] 2:[2,2] 3:[3] ", c);
+  d = "{out_of_a_loop([1, 2], 1)} {out_of_a_loop([1, 2], 5)}";
+  assert(d == "[1,2] [2,4]", d);
+}
+
+#test
+fn test_beside_other_exits() {
+  p = [A { v: 3, w: [3] }];
+  a = "{show(beside_a_local(p, -1))}/ {show(beside_a_local(p, 6))}/ {show(beside_a_local(p, 0))}";
+  assert(a == "7:[7] / 3:[3] / 3:[3] ", a);
+  b = "{show(beside_a_literal(p, -1))}/ {show(beside_a_literal(p, 6))}/ {show(beside_a_literal(p, 0))}";
+  assert(b == "8:[8] / 3:[3] / 3:[3] 3:[3] ", b);
+}
+
+#test
+fn test_the_answer_is_the_callers_own() {
+  o = [A { v: 1, w: [1] }, A { v: 2, w: [2, 2] }];
+  r = picked(o, -1);
+  r[0]!.w += [9];
+  h: vector<A> = [];
+  for i in 0..3 { h = picked(o, i - 1); }
+  a = "{show(r)}/ {show(o)}/ {show(h)}";
+  assert(a == "1:[1,9] 2:[2,2] / 1:[1] 2:[2,2] / 1:[1] ", a);
+}
+
+struct Held { o: vector<integer>? }
+
+fn some(k: integer) -> vector<A>? { if k == 0 { null } else { [for i in 0..k { A { v: i, w: [i, k] } }] } }
+fn weight(o: vector<A>) -> integer {
+  r = 0;
+  for x in o { r += x.v * 10 + len(x.w); }
+  r
+}
+fn both(k: integer, l: integer) -> integer {
+  a = some(k);
+  b = some(l);
+  if a != null && b != null { weight(a! + b!) } else { -1 }
+}
+fn bound(k: integer) -> integer {
+  a = some(k);
+  c = a! + [A { v: 5, w: [5] }];
+  c[0]!.w += [1, 1];
+  weight(c) * 100 + weight(a!)
+}
+fn doubled(k: integer) -> vector<A> { a = some(k); a! + a! }
+fn field(h: Held) -> vector<integer> { h.o! + [9] }
+
+#test
+fn test_an_asserted_operand() {
+  // both(2, 1): 0*10+2 + 1*10+2 + 0*10+2;  bound(1): (0+4) + (50+1) = 55, and `a` still weighs 2.
+  a = "{both(2, 1)} {both(0, 1)} {bound(1)} {weight(doubled(2))} {field(Held { o: [1, 2] })}";
+  assert(a == "16 -1 5502 28 [1,2,9]", a);
+}
+
+struct St { n: integer, xs: vector<integer> }
+struct Arm { t: St?, f: St? }
+
+fn arm(k: integer) -> Arm {
+  if k == 0 { Arm { t: null, f: St { n: 4, xs: [4] } } } else { Arm { t: St { n: k, xs: [k, k] }, f: null } }
+}
+fn swapped(p: Arm) -> Arm { Arm { t: p.f, f: p.t } }
+fn asserted(p: Arm?) -> Arm { return Arm { t: p!.f, f: p!.t }; }
+fn listed(p: Arm) -> vector<Arm> { [Arm { t: p.f, f: p.t }, Arm { t: p.t, f: p.t }] }
+fn append(o: &vector<Arm>, p: Arm) { o += [Arm { t: p.f, f: p.t }]; }
+fn of_element(o: vector<Arm>, i: integer) -> Arm { Arm { t: o[i]!.f, f: o[i]!.t } }
+fn in_locals(p: Arm) -> Arm { q = Arm { t: p.f, f: p.t }; r = Arm { t: q.f, f: q.t }; r }
+fn arm_text(a: Arm) -> text { "{a.t?.n ?? 0}{a.t?.xs} {a.f?.n ?? 0}{a.f?.xs}" }
+
+#test
+fn test_a_nullable_field_given_another() {
+  a = "{arm_text(swapped(arm(2)))}/ {arm_text(swapped(arm(0)))}/ {arm_text(asserted(arm(2)))}/ {arm_text(in_locals(arm(3)))}";
+  assert(a == "0[] 2[2,2]/ 4[4] 0[]/ 0[] 2[2,2]/ 3[3,3] 0[]", a);
+  p = arm(3);
+  m = listed(p);
+  append(m, p);
+  b = "{len(m)} {arm_text(m[0]!)}/ {arm_text(m[1]!)}/ {arm_text(m[2]!)}/ {arm_text(of_element(m, 0))}";
+  assert(b == "3 0[] 3[3,3]/ 3[3,3] 3[3,3]/ 0[] 3[3,3]/ 3[3,3] 0[]", b);
+  m[1]!.t!.xs += [9];
+  c = "{arm_text(m[1]!)}/ {arm_text(p)}";
+  assert(c == "3[3,3,9] 3[3,3]/ 3[3,3] 0[]", c);
+}

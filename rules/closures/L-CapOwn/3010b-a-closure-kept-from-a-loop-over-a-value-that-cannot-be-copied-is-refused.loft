@@ -1,0 +1,65 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A CLOSURE KEPT FROM A LOOP IS REFUSED WHERE A COPY COULD BE TOLD FROM THE VALUE (`@FR-L-CapOwn`,
+// loft#3010).  It captures `c`, made in the pass, and a value from outside the loop.  A copy of that
+// value per pass would miss a write that comes later, or run its `drop` once more, and one value for
+// every pass has no single owner.  The message names what to write instead.
+//
+// `main` comes first so each expectation belongs to its function.
+//
+// @catches: LOFT_NO_LOOP_CAPTURE_COPY
+// @falsified-at: f5688e67f3 — interpret exit 1 -> 0, interpret expectations FAIL/5 -> 5/5 (the suite's verdict, not a count of matches), native exit 1 -> 0, native expectations FAIL/5 -> 5/5 (the suite's verdict, not a count of matches)
+// CHANNEL: the refusal message.
+// WITNESS: each refused function reports its own reason.
+// HOLDS: nothing runs (a refusal file).
+
+fn main() { println("{written_behind(2)} {written_in_a_later_pass(2)} {written_by_the_closure(2)} {with_a_drop(2)} {a_hash(2)}"); }
+
+struct Rec { n: integer }
+struct Word { key: text, n: integer }
+struct Dropped { n: integer }
+operator drop(self: Dropped) { println("drop {self.n}"); }
+fn three() -> vector<Rec> { [Rec { n: 1 }, Rec { n: 2 }, Rec { n: 3 }] }
+
+// @EXPECT_ERROR: `behind` is written after the closure is made, so each pass cannot have a copy of its own — copy `behind` into a variable of the loop first
+fn written_behind(k: integer) -> integer {
+  behind = three();
+  f = fn() -> integer { 0 };
+  for e in three() { if e.n == k { c = e; f = fn() -> integer { c.n * 10 + len(behind) }; break; } }
+  behind += [Rec { n: 9 }];
+  f()
+}
+
+// @EXPECT_ERROR: `later` is written after the closure is made
+fn written_in_a_later_pass(k: integer) -> integer {
+  later = three();
+  f = fn() -> integer { 0 };
+  for e in three() { later += [Rec { n: 9 }]; if e.n == k { c = e; f = fn() -> integer { c.n * 10 + len(later) }; } }
+  f()
+}
+
+// @EXPECT_ERROR: `counted` is written after the closure is made
+fn written_by_the_closure(k: integer) -> integer {
+  counted = Rec { n: 0 };
+  f = fn() -> integer { 0 };
+  for e in three() { if e.n == k { c = e; f = fn() -> integer { counted.n += 1; c.n * 10 + counted.n }; } }
+  f() + counted.n
+}
+
+// @EXPECT_ERROR: releasing `d` runs a `drop`, so each pass cannot have a copy of its own — read what it needs of `d` into a variable of the loop first
+fn with_a_drop(k: integer) -> integer {
+  d = Dropped { n: 5 };
+  f = fn() -> integer { 0 };
+  for e in three() { if e.n == k { c = e; f = fn() -> integer { c.n * 10 + d.n }; } }
+  f()
+}
+
+// @EXPECT_ERROR: `words` is not a struct or a vector
+fn a_hash(k: integer) -> integer {
+  words: hash<Word[key]> = [];
+  words += [Word { key: "a", n: 1 }];
+  f = fn() -> integer { 0 };
+  for e in three() { if e.n == k { c = e; f = fn() -> integer { c.n * 10 + len(words) }; } }
+  f()
+}

@@ -1,0 +1,115 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-Col-Group` — a group with more than one vector is one record set as well: a whole vector written
+// into any of them, a clear through any of them and a text that names any member reach all the others.
+// The group's text names it once, through its first member.
+//
+// Axes it MOVES: the vector written through (first, second, third), the write (a literal's member, `=`,
+// `+=`, twice over), what is cleared, a null element, the member a text names, the keyed member's place.
+//
+// Cross-backend; `main` runs every cell so the leak gate reads the file.
+//
+// @falsified-at: 7a55ad76c6 — interpret and native exit 1 -> 0
+//   CHANNEL: the assertions on every member's elements, in order, and on the keyed member's length.
+//   WITNESS: native filled the second vector with the last record alone; on both backends `u.a += rows();
+//            u.b += more()` read the first three records twice, a clear through `b` left `a` full, and a
+//            text naming the vector left the hash empty.
+//   HOLDS: writes of one record, which never passed through the whole-vector fill.
+struct V { n: integer, t: text }
+struct Abc { a: vector<V>, k: hash<V[n]>, b: vector<V>, c: vector<V> }
+struct Nab { a: vector<V?>, b: vector<V?>, k: hash<V[n]> }
+struct Kl { k: hash<V[n]>, l: vector<V> }
+struct Lk { l: vector<V>, k: hash<V[n]> }
+
+fn sh(v: const vector<V>) -> text {
+  r = "";
+  for x in v { r += "{x.n}{x.t} "; }
+  return r;
+}
+
+fn rows() -> vector<V> { [V { n: 4, t: "a" }, V { n: 1, t: "b" }, V { n: 3, t: "c" }] }
+
+fn more() -> vector<V> { [V { n: 7, t: "d" }, V { n: 1, t: "e" }] }
+
+fn all(p: const Abc, want: text, keys: integer) {
+  assert(sh(p.a) == want, "a: {sh(p.a)}, not {want}");
+  assert(sh(p.b) == want, "b: {sh(p.b)}, not {want}");
+  assert(sh(p.c) == want, "c: {sh(p.c)}, not {want}");
+  assert(len(p.k) == keys, "keys: {len(p.k)}, not {keys}");
+}
+
+fn filled() {
+  all(Abc { a: rows() }, "4a 1b 3c ", 3);
+  all(Abc { b: rows() }, "4a 1b 3c ", 3);
+  all(Abc { c: rows() }, "4a 1b 3c ", 3);
+  t = Abc { b: rows() };
+  t.c += more();
+  all(t, "4a 1b 3c 7d 1e ", 4);
+  t.a = more();
+  all(t, "7d 1e ", 2);
+  t.b = rows();
+  all(t, "4a 1b 3c ", 3);
+  l = more();
+  t.b += l;
+  all(t, "4a 1b 3c 7d 1e ", 4);
+  assert((t.k[1]?.t ?? "-") == "e", "the later record has the key");
+}
+
+fn cleared() {
+  t = Abc { a: rows() };
+  t.b.clear();
+  all(t, "", 0);
+  t.k += [V { n: 6, t: "r" }];
+  all(t, "6r ", 1);
+  t.c = [];
+  all(t, "", 0);
+  t.a = rows();
+  t.k = [];
+  all(t, "", 0);
+}
+
+fn copied() {
+  t = Abc { a: rows() };
+  d = t;
+  d.c.remove(0);
+  d.b[0]!.t = "z";
+  all(d, "1z 3c ", 2);
+  d.k += [V { n: 5, t: "q" }];
+  all(d, "1z 3c 5q ", 3);
+  all(t, "4a 1b 3c ", 3);
+}
+
+fn with_a_null() {
+  v: vector<V?> = [V { n: 4, t: "a" }, null, V { n: 3, t: "c" }];
+  t = Nab { a: v };
+  assert(len(t.a) == 3 && len(t.b) == 3 && len(t.k) == 2, "{len(t.a)} {len(t.b)} {len(t.k)}");
+  assert(t.b[1] == null, "the null has its place in b");
+  d = t;
+  assert(len(d.a) == 3 && len(d.b) == 3 && len(d.k) == 2, "copied: {len(d.a)} {len(d.b)} {len(d.k)}");
+  assert(d.b[1] == null, "and in the copy");
+}
+
+fn as_text() {
+  t = Abc { b: rows() };
+  s = "{t:j}";
+  assert(s == "{{\"a\":[{{\"n\":4,\"t\":\"a\"}},{{\"n\":1,\"t\":\"b\"}},{{\"n\":3,\"t\":\"c\"}}]}}", "{s}");
+  all(Abc.parse(s), "4a 1b 3c ", 3);
+  one = "[{{\"n\":4,\"t\":\"a\"}},{{\"n\":1,\"t\":\"b\"}}]";
+  p = Kl.parse("{{\"l\":{one}}}");
+  assert(sh(p.l) == "4a 1b " && len(p.k) == 2, "Kl by l: {sh(p.l)}, {len(p.k)}");
+  q = Kl.parse("{{\"k\":{one}}}");
+  assert(sh(q.l) == "4a 1b " && len(q.k) == 2, "Kl by k: {sh(q.l)}, {len(q.k)}");
+  r = Lk.parse("{{\"k\":{one}}}");
+  assert(sh(r.l) == "4a 1b " && len(r.k) == 2, "Lk by k: {sh(r.l)}, {len(r.k)}");
+  n = Lk.parse("{{}}");
+  assert(len(n.l) == 0 && len(n.k) == 0, "none named");
+}
+
+fn main() {
+  filled();
+  cleared();
+  copied();
+  with_a_null();
+  as_text();
+}

@@ -1,0 +1,203 @@
+// loft#3313 — `@FR-H-FreeNull`: a local that one arm binds is null where another arm ran, so its
+// release at the end frees nothing there.  A match subject over a local that the match rebinds
+// got its null inside the `else if` arm, and the path through an earlier arm released what an
+// older call had left in the slot.
+//
+// @ARMED: LOFT_REFREE_FAILS=1
+// @falsified-at: f5688e67f3 — interpret exit 139 -> 0, interpret 4 stack-store free refusal(s) (BUG #306) -> 0; native INERT (the defect is the interpreter's)
+//   CHANNEL: the crash, the refused or second free; the VALUES (hand-computed) where it runs on.
+//   WITNESS: the static checker names the function of every test but `the_subject_named_first`
+//   (`LOFT_NO_PREINIT_ANY_DEP=1 LOFT_OWN_ORACLE=check-records`); which test crashes is the frame's.
+//   HOLDS: `the_subject_named_first`; every cell on `--native`, whose locals start null.
+
+struct Part { name: text, ops: vector<Step> }
+enum Step { Num { n: integer }, Run { parts: vector<Part> }, Nil }
+
+fn made(k: integer) -> Step {
+  if k == 2 {
+    return Run { parts: [Part { name: "two", ops: [Num { n: 4 }] }] };
+  }
+  Num { n: k }
+}
+
+fn last(l: vector<Step>) -> Step { l[-1] ?? Nil }
+
+// Fills the frame with owned stores and releases them, so that the next call finds their
+// addresses in its slots.  Answers one part of `made(2)` twice, and `k` or, for 2, one part.
+fn leftovers(k: integer) -> integer {
+  a = made(2);
+  b = made(k);
+  c = made(2);
+  r = 0;
+  for x in [a, b, c] {
+    match x { Run { parts } => { r += len(parts); }, _ => { r += k; } }
+  }
+  r
+}
+
+fn deps_in_turn(k: integer) -> integer {
+  r = 0;
+  c = made(2);
+  if k == 0 {
+    r = 1;
+  } else if k > 1 {
+    match c {
+      Run { parts } => {
+        at = parts[0];
+        match last(at.ops) {
+          Run { parts: inner } => { at = inner[0]; r = 9; },
+          Num { n } => { r = n + len(at.ops); },
+          _ => {}
+        }
+      },
+      _ => {}
+    }
+  }
+  r
+}
+
+fn dep_bound_later(k: integer) -> integer {
+  r = 0;
+  c = made(2);
+  if k == 0 {
+    r = 1;
+  } else if k > 1 {
+    match c {
+      Run { parts } => {
+        at = parts[0];
+        match last(at.ops) { Num { n } => { r = n; }, _ => {} }
+        match made(k) { Run { parts: other } => { at = other[0]; r += len(at.name); }, _ => {} }
+      },
+      _ => {}
+    }
+  }
+  r
+}
+
+fn arms_of_a_match(k: integer) -> integer {
+  r = 0;
+  c = made(2);
+  match k {
+    0 => { r = 1; },
+    1 => { r = 2; },
+    _ => {
+      match c {
+        Run { parts } => {
+          at = parts[0];
+          match last(at.ops) {
+            Run { parts: inner } => { at = inner[0]; r = 9; },
+            Num { n } => { r = n + len(at.ops); },
+            _ => {}
+          }
+        },
+        _ => {}
+      }
+    }
+  }
+  r
+}
+
+fn in_a_loop(k: integer) -> integer {
+  r = 0;
+  for q in 0..3 {
+    c = made(2);
+    if (k + q) % 3 == 0 {
+      r += 1;
+    } else if (k + q) % 3 == 2 {
+      match c {
+        Run { parts } => {
+          at = parts[0];
+          match last(at.ops) {
+            Run { parts: inner } => { at = inner[0]; r += 9; },
+            Num { n } => { r += n * 10; },
+            _ => {}
+          }
+        },
+        _ => {}
+      }
+    }
+  }
+  r
+}
+
+fn named_first(k: integer) -> integer {
+  r = 0;
+  c = made(2);
+  if k == 0 {
+    r = 1;
+  } else if k > 1 {
+    match c {
+      Run { parts } => {
+        at = parts[0];
+        s = last(at.ops);
+        match s {
+          Run { parts: inner } => { at = inner[0]; r = 9; },
+          Num { n } => { r = n + len(at.ops); },
+          _ => {}
+        }
+      },
+      _ => {}
+    }
+  }
+  r
+}
+
+fn test_a_subject_and_its_dep_made_in_turn() {
+  t = 0;
+  for k in 0..3 {
+    t += leftovers(k);
+    t += deps_in_turn(k) * 100;
+    t += leftovers(2);
+    t += deps_in_turn(0) * 10000;
+  }
+  // 2 + 3 + 3 and three times 3; 1 + 0 + 5 hundred; three times 1 ten thousand.
+  assert(t == 30617, "{t}");
+}
+
+fn test_a_dep_bound_later_in_the_arm() {
+  t = 0;
+  for k in 0..3 {
+    t += leftovers(k);
+    t += dep_bound_later(k) * 100;
+    t += leftovers(2);
+    t += dep_bound_later(0) * 10000;
+  }
+  // 2 + 3 + 3 and three times 3; 1 + 0 + 7 hundred; three times 1 ten thousand.
+  assert(t == 30817, "{t}");
+}
+
+fn test_the_arms_of_a_match() {
+  t = 0;
+  for k in 0..3 {
+    t += leftovers(k);
+    t += arms_of_a_match(k) * 100;
+    t += leftovers(2);
+    t += arms_of_a_match(0) * 10000;
+  }
+  // 2 + 3 + 3 and three times 3; 1 + 2 + 5 hundred; three times 1 ten thousand.
+  assert(t == 30817, "{t}");
+}
+
+fn test_a_pass_of_a_loop() {
+  t = 0;
+  for k in 0..3 {
+    t += leftovers(k);
+    t += in_a_loop(k) * 100;
+    t += leftovers(2);
+    t += in_a_loop(0) * 10000;
+  }
+  // 2 + 3 + 3 and three times 3; 41 + 41 + 41 hundred; three times 41 ten thousand.
+  assert(t == 1242317, "{t}");
+}
+
+fn test_the_subject_named_first() {
+  t = 0;
+  for k in 0..3 {
+    t += leftovers(k);
+    t += named_first(k) * 100;
+    t += leftovers(2);
+    t += named_first(0) * 10000;
+  }
+  // 2 + 3 + 3 and three times 3; 1 + 0 + 5 hundred; three times 1 ten thousand.
+  assert(t == 30617, "{t}");
+}

@@ -1,0 +1,128 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3156.  Below an arm, a plain struct's pattern takes the same values in parentheses, listed
+// beside another, or behind a name, as it does alone (@FR-P-Point, @FR-G-Pat-Group, @FR-P-Alt,
+// @FR-P-Cap), at every position (@FR-P-Position).  Read as a value, `(S { a: 1 } | …)` was a record
+// whose other fields are zero, so the arm missed every `S { a: 1, b: 7 }` and nothing said so.
+//
+// Every value by hand.  The struct under test is `S { a: 1, b: 7 }` in each position.
+//
+// Axes this file MOVES:  the position (field, `S?` field with and without a record, reference
+//                        field, tuple, slice before and after the rest, a variant's field, a
+//                        field of a field); the form (a group, a group in a group, alternatives
+//                        with and without parentheses, a name); what an alternative asks (nothing,
+//                        a number, a text, a record of its own); which alternative matches (the
+//                        first, a later one, none); what they bind (nothing, the same name, a name
+//                        in only some, the whole value); structs declared below their use.
+// Axes it HOLDS FIXED:   both sides of the match are values of one struct; no value has a hook.
+// @falsified-at: f5688e67f3 — interpret exit 3 -> 0, native exit 3 -> 0
+//   HOLDS: that build refuses the slice's forms, so nothing runs there; the field, tuple and
+//   variant forms alone compile on it and miss their arm (loft#3156 has the table).
+
+struct W { s: S, n: integer }
+struct Q { s: S?, n: integer }
+struct R { s: reference<S>, n: integer }
+struct O { w: W, k: integer }
+enum E { V { s: S }, U }
+
+fn field(w: W) -> text {
+  match w {
+    W { s: (S { a: 1, b } | S { a: 2, b }), n: 1 } => "b{b}",
+    W { s: S { a: 3 } | S { a: 4 } } => "3 or 4",
+    W { s: (x: S { a: 5 }) } => "x{x.b}",
+    W { s: ((S { a: 6 })) } => "six",
+    W { s: (S { a: 7, b } | S { a: 8 }) } => "some{b}",
+    W { s: (S | S), n: 1 } => "any",
+    W { s: (S) } => "last",
+  }
+}
+
+fn nullable(q: Q) -> text {
+  match q {
+    Q { s: (S { a: 1 } | S { a: 2 }) } => "1 or 2",
+    Q { s: (x: S { t: "k" }) } => "k{x.a}",
+    Q { s: (S | S) } => "there",
+    Q { s: null } => "absent",
+    _ => "never",
+  }
+}
+
+fn pointed(r: R) -> text {
+  match r { R { s: (S { a: 1, b } | S { a: 2, b }) } => "{b}", R { s: (x: S) } => "x{x.a}", }
+}
+
+fn in_tuple(t: (S, integer)) -> text {
+  match t { ((S { a: 1 } | S { a: 2 }), k) => "{k}", ((x: S { p: P { k: 9 } }), _) => "p{x.b}", ((S), _) => "other", }
+}
+
+fn in_slice(l: vector<S>) -> text {
+  match l {
+    [(S { a: 1, b } | S { a: 2, b }), ..] => "head{b}",
+    [.., (x: S { a: 4 })] => "tail{x.b}",
+    [S { a: 5 } | S { a: 6 }, (S)] => "two",
+    [(S | S)] => "one",
+    _ => "?",
+  }
+}
+
+fn in_variant(e: E) -> text {
+  match e { V { s: (S { a: 1 } | S { a: 2, b: 7 }) } => "y", V { s: (x: S) } => "x{x.a}", U => "u", }
+}
+
+fn two_deep(o: O) -> text {
+  match o { O { w: (W { s: (S { a: 1 } | S { a: 2 }), n: 1 } | W { n: 5 }), k } => "{k}", _ => "no", }
+}
+
+struct S { a: integer, b: integer, t: text, p: P }
+struct P { k: integer }
+
+fn made(a: integer) -> S { S { a: a, b: a + 6, t: if a == 3 { "k" } else { "t{a}" }, p: P { k: a } } }
+
+fn test_a_field() {
+  got = "";
+  for a in 1..10 { got += "{field(W { s: made(a), n: 1 })} "; }
+  assert(got == "b7 b8 3 or 4 3 or 4 x11 six some13 somenull any ", got);
+  assert(field(W { s: made(1), n: 2 }) == "last", "n is asked too");
+}
+
+fn test_a_field_that_may_be_absent() {
+  got = "";
+  for a in 1..5 { got += "{nullable(Q { s: made(a), n: 1 })} "; }
+  assert(got == "1 or 2 1 or 2 k3 there ", got);
+  assert(nullable(Q { s: null, n: 1 }) == "absent", "absent");
+}
+
+fn test_a_reference() {
+  one = made(1);
+  three = made(3);
+  assert(pointed(R { s: one, n: 1 }) == "7" && pointed(R { s: three, n: 1 }) == "x3", "reference");
+}
+
+fn test_a_tuple() {
+  got = "";
+  for a in [1, 2, 3, 9] { got += "{in_tuple((made(a), a * 2))} "; }
+  assert(got == "2 4 other p15 ", got);
+}
+
+fn test_a_slice() {
+  assert(in_slice([made(2), made(9)]) == "head8", "head");
+  assert(in_slice([made(9), made(8), made(4)]) == "tail10", "tail");
+  assert(in_slice([made(6), made(9)]) == "two", "two");
+  assert(in_slice([made(9)]) == "one", "one");
+  assert(in_slice([]) == "?" && in_slice([made(9), made(9)]) == "?", "none");
+}
+
+fn test_a_variant_and_a_field_of_a_field() {
+  assert(in_variant(V { s: made(1) }) == "y" && in_variant(V { s: made(2) }) == "x2" && in_variant(U) == "u", "variant");
+  got = "";
+  for a in 1..4 { got += "{two_deep(O { w: W { s: made(a), n: 1 }, k: a })} "; }
+  assert(got == "1 2 no " && two_deep(O { w: W { s: made(3), n: 5 }, k: 8 }) == "8", got);
+}
+
+// The control: the same patterns without parentheses.
+fn test_the_control() {
+  got = "";
+  for a in 1..4 { got += match W { s: made(a), n: 1 } { W { s: S { a: 1, b } } => "{b}", W { s: x: S { a: 2 } } => "x{x.b}", W { s: S } => "s", }; }
+  assert(got == "7x8s", got);
+}

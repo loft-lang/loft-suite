@@ -1,0 +1,106 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3085, `@FR-I-Replace`, `@FR-I-Item` — a loop goes on over the collection it started with
+// when its body gives the record that holds it a new value, whatever names that record: a tuple's
+// member, `x?`, the capture of a pattern, a `&` link, the item of an outer loop.
+//
+// Values by hand: `mk(5)` holds 6 and 8, below them 7 and 9; `mk(20)` holds 21 and 23; `mk(50)`
+// holds 51 and 53.
+//
+// Axes this file MOVES:  the name the walk goes through (a member of a tuple, of a nested tuple,
+//                        `x?`, the payload of an `is` and of a `match`, a captured field, a
+//                        nullable one, a link, an outer item); the write (the
+//                        record, the record around it, the collection alone, null).
+// Axes it HOLDS FIXED:   the walk is a plain `for`; the item is read after the write.
+//
+// @falsified-at: d585c35ac9b77bc7acc0f9181d7db3a09637c55b — interpret exit 1 -> 0, native exit 1 -> 0
+//   CHANNEL: the items read after the write, and how many rounds ran.
+//   ARMED: none.
+//   HOLDS: a write to another record of the same type.
+
+struct K { n: integer, sub: vector<K> }
+struct P { n: integer, k: K }
+struct B { n: integer, b: K?, sub: vector<K> }
+enum T { Lf { a: integer }, Nd { a: integer, ts: vector<T> } }
+
+fn mk(a: integer) -> K {
+  K { n: a, sub: [
+    K { n: a + 1, sub: [K { n: a + 2, sub: [] }] },
+    K { n: a + 3, sub: [K { n: a + 4, sub: [] }] }
+  ] }
+}
+fn mt(a: integer) -> T { Nd { a: a, ts: [Lf { a: a + 1 }, Lf { a: a + 3 }] } }
+fn av(t: T) -> integer { match t { Lf { a } => a, Nd { a } => a } }
+
+fn test_a_tuple_member() {
+  t = (mk(5), 1); s = "";
+  for k in t.0.sub { t.0 = mk(50); s += "{k.n} "; }
+  assert(s == "6 8 " && t.0.n == 50, "a fresh record: {s}");
+  t.0 = mk(5); s = "";
+  for k in t.0.sub { t.0 = k; s += "{k.n} "; }
+  assert(s == "6 8 ", "the item: {s}");
+  t.0 = mk(5); s = "";
+  for k in t.0.sub { t = (mk(50), 2); s += "{k.n} "; }
+  assert(s == "6 8 " && t.1 == 2, "the whole tuple: {s}");
+}
+fn test_a_member_of_a_nested_tuple() {
+  a = mk(5); b = mk(50); t = ((a, 2), 1); s = "";
+  for k in t.0.0.sub { t.0.0 = b; s += "{k.n} "; }
+  assert(s == "6 8 " && t.0.0.n == 50, "the member: {s}");
+  u = ((a, 2), 1); s = "";
+  for k in u.0.0.sub { u.0 = (b, 3); s += "{k.n} "; }
+  assert(s == "6 8 ", "the tuple around it: {s}");
+}
+fn test_a_nullable_local_with_a_default() {
+  x: K? = mk(5); s = "";
+  for k in x?.sub { x = mk(50); s += "{k.n} "; }
+  assert(s == "6 8 ", "a fresh record: {s}");
+  x = mk(5); s = "";
+  for k in x?.sub { x = k; s += "{k.n} "; }
+  assert(s == "6 8 ", "the item: {s}");
+  x = mk(5); s = "";
+  for k in x?.sub { if k.n == 6 { x = null; } s += "{k.n} "; }
+  assert(s == "6 8 ", "null: {s}");
+  s = "";
+  for k in x?.sub { x = mk(50); s += "{k.n} "; }
+  assert(s == "" && x == null, "nothing to walk: {s}");
+}
+fn test_a_payload() {
+  x = mt(5); s = "";
+  if x is Nd { ts } { for k in ts { x = k; s += "{av(k)} "; } }
+  assert(s == "6 8 ", "is, the item: {s}");
+  x = mt(5); s = "";
+  if x is Nd { ts } { for k in ts { x = mt(50); s += "{av(k)} "; } }
+  assert(s == "6 8 ", "is, a fresh one: {s}");
+  x = mt(5); s = "";
+  match x { Nd { ts } => { for k in ts { x = Lf { a: 1 }; s += "{av(k)} "; } }, _ => {} }
+  assert(s == "6 8 ", "match, another variant: {s}");
+}
+fn test_a_captured_field() {
+  b = P { n: 1, k: mk(5) }; s = "";
+  match b { P { k: q } => { for k in q.sub { b.k = mk(50); s += "{k.n} "; } } }
+  assert(s == "6 8 ", "the field: {s}");
+  b = P { n: 1, k: mk(5) }; s = "";
+  match b { P { k: q } => { for k in q.sub { b = P { n: 2, k: mk(50) }; s += "{k.n} "; } } }
+  assert(s == "6 8 ", "the subject: {s}");
+  b = P { n: 1, k: mk(5) }; s = "";
+  match b { P { k: q } => { for k in q.sub { b.k.sub = [mk(50)]; s += "{k.n} "; } } }
+  assert(s == "6 8 ", "the collection: {s}");
+  c = B { n: 1, b: mk(5), sub: [] }; s = "";
+  match c { B { b: q } => { for k in q!.sub { c.b = mk(50); s += "{k.n} "; } } }
+  assert(s == "6 8 ", "a nullable field: {s}");
+}
+fn test_a_link_and_an_outer_item() {
+  b = P { n: 1, k: mk(5) }; q = &b.k; s = "";
+  for k in q.sub { b.k = mk(50); s += "{k.n} "; }
+  assert(s == "6 8 ", "a link: {s}");
+  v = [mk(5), mk(20)]; s = "";
+  for o in v { for k in o.sub { v[0] = mk(50); s += "{k.n} "; } }
+  assert(s == "6 8 21 23 ", "an outer item: {s}");
+}
+fn test_another_record() {
+  b = P { n: 1, k: mk(5) }; c = P { n: 1, k: mk(9) }; s = "";
+  match b { P { k: q } => { for k in q.sub { c.k = mk(50); s += "{k.n} "; } } }
+  assert(s == "6 8 " && b.k.n == 5, "beside the walk: {s}");
+}

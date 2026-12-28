@@ -1,0 +1,179 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3318 — `@FR-B-Ref-Uniform`: a `&τ` link item in a collection literal or field append is
+// read as its referent `τ` and copied into the destination collection before later writes through
+// the link mutate or rebind the caller's place.
+//
+// Covers:
+// - `k.all += [x]` (the issue's single-item field append) and `k.all += [x, y]` / `k.all = [x, y]`
+// - `sorted`, `index`, and `hash` fields (`+= [x, y]`) and local keyed collections (`= [x]; += [y]`)
+// - record literals with vector and keyed fields (`Keep { all: [x, y] }`, `KeepKeyed { ... }`)
+// - struct-enum (`&Shape`), variant (`&Circle`), nested vector (`&vector<integer>`), tuple
+//   (`&(integer, integer)`), scalar (`&integer`), text (`&text`), and inferred `[x]` literals
+//
+// @falsified-at: 02163c122f — loft-in-loft refused with "a vector item of another type than the field's: Spot then &Spot" -> exit 0; Rust INERT (passes on both backends)
+//   CHANNEL: compile refusal on loft-in-loft, assertions at run time.
+//   ARMED: no instrument.
+//   WITNESS: `k.all += [x]` with `x: &Spot` was refused in `el_ex_append::field_append`.
+//   HOLDS: every assertion passes on both backends, and nothing leaks.
+
+struct Spot { s: integer, r: integer }
+
+enum Shape {
+  Circle { rad: integer },
+  Rect { w: integer }
+}
+
+struct Keep { all: vector<Spot> }
+
+struct KeepKeyed {
+  by_s: sorted<Spot[s]>,
+  by_i: index<Spot[s]>,
+  by_h: hash<Spot[s]>
+}
+
+struct KeepShapes {
+  vecs: vector<vector<integer>>,
+  shapes: vector<Shape>,
+  tups: vector<(integer, integer)>,
+  nums: vector<integer>,
+  txts: vector<text>
+}
+
+fn put_one(k: Keep, x: &Spot) {
+  k.all += [x];
+  x.r += 1;
+}
+
+fn put_many(k: Keep, x: &Spot, y: &Spot) {
+  k.all += [x, y];
+  x = Spot { s: 10, r: 30 };
+  y = Spot { s: 20, r: 40 };
+}
+
+fn replace_many(k: Keep, x: &Spot, y: &Spot) {
+  k.all = [x, y];
+  x = Spot { s: 99, r: 99 };
+  y = Spot { s: 88, r: 88 };
+}
+
+fn put_keyed_fields(kk: KeepKeyed, x: &Spot, y: &Spot) {
+  kk.by_s += [x, y];
+  kk.by_i += [x, y];
+  kk.by_h += [x, y];
+  x = Spot { s: 1, r: 300 };
+  y = Spot { s: 2, r: 400 };
+}
+
+fn mk_record_lits(x: &Spot, y: &Spot) -> (Keep, KeepKeyed) {
+  k = Keep { all: [x, y] };
+  kk = KeepKeyed { by_s: [x, y], by_i: [x], by_h: [y] };
+  x = Spot { s: 1, r: 77 };
+  y = Spot { s: 2, r: 88 };
+  (k, kk)
+}
+
+fn local_collections(x: &Spot, y: &Spot) -> text {
+  v: vector<Spot> = [x];
+  v += [y];
+  s: sorted<Spot[s]> = [x];
+  s += [y];
+  x = Spot { s: 1, r: 500 };
+  y = Spot { s: 2, r: 600 };
+  "{v} {s[1]} {s[2]}"
+}
+
+fn put_mixed_shapes(
+  ks: KeepShapes,
+  sh: &Shape,
+  ci: &Circle,
+  vv: &vector<integer>,
+  tp: &(integer, integer),
+  n: &integer,
+  tx: &text
+) -> KeepShapes {
+  ks.shapes += [sh, ci];
+  ks.vecs += [vv];
+  ks.tups += [tp];
+  ks.nums += [n];
+  ks.txts += [tx];
+  lit = KeepShapes {
+    shapes: [sh, ci],
+    vecs: [vv],
+    tups: [tp],
+    nums: [n],
+    txts: [tx]
+  };
+  sh = Rect { w: 9 };
+  ci = Circle { rad: 99 };
+  vv += [9];
+  tp = (90, 91);
+  n = 9;
+  tx = "after";
+  lit
+}
+
+fn test_issue_3318_single_and_multi_field_append() {
+  k = Keep { all: [] };
+  a = Spot { s: 1, r: 2 };
+  put_one(k, a);
+  assert("{k} {a}" == "{{all:[{{s:1,r:2}}]}} {{s:1,r:3}}", "issue 3318 single append: {k} {a}");
+
+  b = Spot { s: 4, r: 5 };
+  put_many(k, a, b);
+  assert("{k}" == "{{all:[{{s:1,r:2}},{{s:1,r:3}},{{s:4,r:5}}]}}", "multi-item append: {k}");
+  assert("{a} {b}" == "{{s:10,r:30}} {{s:20,r:40}}", "caller links rebound: {a} {b}");
+
+  replace_many(k, a, b);
+  assert("{k}" == "{{all:[{{s:10,r:30}},{{s:20,r:40}}]}}", "field list replace: {k}");
+  assert("{a} {b}" == "{{s:99,r:99}} {{s:88,r:88}}", "caller links rebound after replace: {a} {b}");
+}
+
+fn test_keyed_fields_and_record_literals() {
+  kk = KeepKeyed {};
+  a = Spot { s: 2, r: 20 };
+  b = Spot { s: 1, r: 10 };
+  put_keyed_fields(kk, a, b);
+  assert("{kk.by_s[1]} {kk.by_s[2]}" == "{{s:1,r:10}} {{s:2,r:20}}", "sorted field copies: {kk.by_s[1]} {kk.by_s[2]}");
+  assert("{kk.by_i[1]} {kk.by_i[2]}" == "{{s:1,r:10}} {{s:2,r:20}}", "index field copies: {kk.by_i[1]} {kk.by_i[2]}");
+  assert("{kk.by_h[1]} {kk.by_h[2]}" == "{{s:1,r:10}} {{s:2,r:20}}", "hash field copies: {kk.by_h[1]} {kk.by_h[2]}");
+  assert("{a} {b}" == "{{s:1,r:300}} {{s:2,r:400}}", "links updated after keyed append: {a} {b}");
+
+  c1 = Spot { s: 1, r: 11 };
+  c2 = Spot { s: 2, r: 22 };
+  pair = mk_record_lits(c1, c2);
+  assert("{pair.0}" == "{{all:[{{s:1,r:11}},{{s:2,r:22}}]}}", "record literal vector field: {pair.0}");
+  assert("{pair.1.by_s[1]} {pair.1.by_s[2]}" == "{{s:1,r:11}} {{s:2,r:22}}", "record literal sorted field");
+  assert("{pair.1.by_i[1]} {pair.1.by_h[2]}" == "{{s:1,r:11}} {{s:2,r:22}}", "record literal index/hash fields");
+  assert("{c1} {c2}" == "{{s:1,r:77}} {{s:2,r:88}}", "links updated after record literal");
+
+  d1 = Spot { s: 1, r: 7 };
+  d2 = Spot { s: 2, r: 8 };
+  got_loc = local_collections(d1, d2);
+  assert(got_loc == "[{{s:1,r:7}},{{s:2,r:8}}] {{s:1,r:7}} {{s:2,r:8}}", "local vector and sorted: {got_loc}");
+  assert("{d1} {d2}" == "{{s:1,r:500}} {{s:2,r:600}}", "links updated after local collections");
+}
+
+fn test_enum_variant_vector_tuple_and_scalar_links() {
+  ks = KeepShapes {};
+  sh: Shape = Circle { rad: 4 };
+  ci = Circle { rad: 6 };
+  vv = [1, 2];
+  tp = (10, 20);
+  n = 7;
+  tx = "before";
+  lit = put_mixed_shapes(ks, sh, ci, vv, tp, n, tx);
+
+  assert("{ks.shapes}" == "[Circle {{rad:4}},Circle {{rad:6}}]", "appended shapes: {ks.shapes}");
+  assert("{ks.vecs}" == "[[1,2]]", "appended nested vec: {ks.vecs}");
+  assert(ks.tups[0].0 == 10 && ks.tups[0].1 == 20, "appended tuple");
+  assert("{ks.nums} {ks.txts}" == "[7] [\"before\"]", "appended scalar and text");
+
+  assert("{lit.shapes}" == "[Circle {{rad:4}},Circle {{rad:6}}]", "literal shapes: {lit.shapes}");
+  assert("{lit.vecs}" == "[[1,2]]", "literal nested vec: {lit.vecs}");
+  assert(lit.tups[0].0 == 10 && lit.tups[0].1 == 20, "literal tuple");
+  assert("{lit.nums} {lit.txts}" == "[7] [\"before\"]", "literal scalar and text");
+
+  assert("{sh} {ci} {vv} ({tp.0},{tp.1}) {n} {tx}" == "Rect {{w:9}} Circle {{rad:99}} [1,2,9] (90,91) 9 after", "caller links mutated");
+}

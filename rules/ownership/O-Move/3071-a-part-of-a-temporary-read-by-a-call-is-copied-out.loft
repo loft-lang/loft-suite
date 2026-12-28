@@ -1,0 +1,86 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3071, `@FR-O-Move` — A PART OF A TEMPORARY THAT A CALL READS IS COPIED OUT.
+//
+// `json_parse(raw).item(1)` answers a view into the document, and the document is a temporary of
+// this frame.  A function that answers it hands the caller a copy: the caller owns what it
+// gets, the frame frees the document, and each store is freed once.  It was handed up as the
+// view, so the frame and the caller freed the same store and the run stopped.  The forms: the
+// tail, a `return`, both arms of an `if`, an early exit, one in a loop, a nullable result, a
+// lambda, a chain of reads, and a loft function's answer read from, its own or its argument.  Beside them the parts that
+// were right: of a parameter, whose document stands, and of a local.
+//
+// @catches: LOFT_NO_TEMP_PART_COPY — the switch answers the view, whose store the frame has freed when the caller reads it, which is what this program checks.
+// @falsified-at: 612852e331 — 5 of the 6 tests fail there, on the interpreter and on native
+// CHANNEL: "a store was freed twice", which ends the test, and the assertions after it.
+// WITNESS: the number read out of each answer.
+// ARMED: no instrument — a second release stops every run.
+// HOLDS: `test_what_was_right`, run alone, passes on both builds.
+
+fn doc() -> JsonValue { json_parse("[[1,9],2]") }
+fn same(j: JsonValue) -> JsonValue { j }
+
+fn tail() -> JsonValue { json_parse("[1,2]").item(1) }
+fn returned() -> JsonValue { return json_parse("[1,2]").item(1); }
+fn of_a_loft_answer() -> JsonValue { doc().item(1) }
+fn chained() -> JsonValue { doc().item(0).item(1) }
+fn passed_on() -> JsonValue { same(doc()).item(1) }
+fn by_name() -> JsonValue { json_parse("{{\"a\":7}}").field("a") }
+fn nullable(c: integer) -> JsonValue? { if c == 0 { return null; } return doc().item(c); }
+fn both_arms(c: boolean) -> JsonValue { if c { doc().item(1) } else { json_parse("[3]").item(0) } }
+fn early(c: boolean) -> JsonValue { if c { return doc().item(1); } json_parse("[3]").item(0) }
+fn in_a_loop(c: integer) -> JsonValue {
+  for i in 0..3 { if i == c { return doc().item(i); } }
+  doc().item(0)
+}
+fn matched(c: integer) -> JsonValue { match c { 0 => doc().item(1), 1 => json_parse("5"), _ => JNull } }
+fn of_a_parameter(j: JsonValue) -> JsonValue { j.item(0).item(1) }
+fn of_a_copy(j: JsonValue) -> JsonValue { same(j).item(1) }
+fn of_a_local() -> JsonValue { d = doc(); d.item(1) }
+
+fn number(j: JsonValue) -> integer { j.as_long() ?? -1 }
+
+fn test_the_functions_own_answer() {
+  assert(number(tail()) == 2, "tail: {tail()}");
+  assert(number(returned()) == 2, "returned: {returned()}");
+  assert(number(of_a_loft_answer()) == 2, "of a loft answer: {of_a_loft_answer()}");
+  assert(number(chained()) == 9, "chained: {chained()}");
+  assert(number(passed_on()) == 2, "passed on: {passed_on()}");
+  assert(number(by_name()) == 7, "by name: {by_name()}");
+  d = doc();
+  assert(number(of_a_copy(d)) == 2 && len(d) == 2, "of a loft answer that is a parameter: {d}");
+}
+
+fn test_a_nullable_result() {
+  assert(nullable(0) == null, "null");
+  v = nullable(1);
+  assert(v != null && number(v) == 2, "the part");
+}
+
+fn test_more_than_one_exit() {
+  assert(number(both_arms(true)) == 2 && number(both_arms(false)) == 3, "both arms");
+  assert(number(early(true)) == 2 && number(early(false)) == 3, "an early exit");
+  assert(number(in_a_loop(1)) == 2 && len(in_a_loop(7)) == 2, "an exit in a loop");
+  assert(number(matched(0)) == 2 && number(matched(1)) == 5 && len(matched(2)) == null, "a match");
+}
+
+fn test_a_lambda() {
+  f = fn() -> JsonValue { doc().item(1) };
+  assert(number(f()) == 2 && number(f()) == 2, "a lambda, twice");
+}
+
+fn test_the_answers_outlive_the_next_call() {
+  a = chained();
+  b = tail();
+  c = both_arms(false);
+  assert(number(a) == 9 && number(b) == 2 && number(c) == 3, "each its own: {a} {b} {c}");
+}
+
+fn test_what_was_right() {
+  d = doc();
+  assert(number(of_a_parameter(d)) == 9, "of a parameter");
+  assert(number(of_a_parameter(doc())) == 9, "of a temporary given");
+  assert(number(of_a_local()) == 2, "of a local");
+  assert(len(d) == 2 && number(d.item(1)) == 2, "the document stands: {d}");
+}

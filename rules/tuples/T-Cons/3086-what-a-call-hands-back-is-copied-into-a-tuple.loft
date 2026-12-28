@@ -1,0 +1,79 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// WHAT A CALL HANDS BACK IS COPIED INTO A TUPLE (`@FR-T-Cons`, loft#3086).
+//
+// `id(k)` answers `k` itself.  A tuple copies what it is built from, so `t = (id(k), 2); k.n = 9`
+// leaves `t.0` as it was, as `u = id(k)` does, and the caller's value is released once.
+// Axes it MOVES: the value (a record, an element, a hash, a sorted); the call (one that always
+// hands its argument back, a generic, one that may); the argument (a local, a parameter, another
+// call); which side is written afterwards; the depth; a loop.
+// Axes it HOLDS FIXED: the tuple is a local; the call is the member as it stands.
+// Values by hand.
+//
+// @catches: LOFT_NO_TUPLE_MEMBER_HOLD — the member is the argument, not a copy of it.
+// @falsified-at: f5688e67f3 — interpret exit 1 -> 0, interpret 2 assertion failures -> 0, native exit 1 -> 0, native 4 assertion failures -> 0, native leaked kt=102 K×1 -> clean
+// CHANNEL: the VALUES, the double-free check and the leak check, on both backends.
+// WITNESS: `a_record` reads 9 there.
+// ARMED: LOFT_LEAK_CHECK=1 for the leaks; the values and the double-free report need nothing.
+// HOLDS: `a_vector`, which was copied already.
+
+struct K { n: integer }
+
+fn mk(n: integer) -> K { K { n: n } }
+fn id(x: K) -> K { x }
+fn any<T>(x: T) -> T { x }
+fn first(v: vector<K>) -> K { v[0]! }
+fn pick(c: boolean, k: K) -> K { if c { k } else { mk(1) } }
+fn same_hash(h: hash<K[n]>) -> hash<K[n]> { h }
+fn same_sorted(h: sorted<K[n]>) -> sorted<K[n]> { h }
+fn same_vector(v: vector<K>) -> vector<K> { v }
+
+fn a_record() -> integer { k = mk(4); t = (id(k), 2); k.n = 9; t.0.n }
+fn a_generic() -> integer { k = mk(4); t = (any(k), 2); k.n = 9; t.0.n }
+fn the_member_written() -> integer { k = mk(4); t = (id(k), 2); t.0.n = 9; k.n }
+fn an_element() -> integer { v = [mk(4)]; t = (first(v), 2); v[0].n = 9; t.0.n }
+fn of_a_parameter(k: K) -> integer { t = (id(k), 2); k.n = 9; t.0.n }
+fn of_a_call() -> integer { t = (id(mk(4)), 2); u = (any(mk(5)), 2); t.0.n + u.0.n }
+fn may_hand_it_back() -> integer {
+  k = mk(4);
+  s = 0;
+  for i in 0..3 { t = (pick(i > 0, k), 2); t.0.n += 10; s += t.0.n; }
+  s * 10 + k.n
+}
+fn inside_a_tuple() -> integer { k = mk(4); t = ((id(k), 2), 1); k.n = 9; t.0.0.n }
+
+fn a_hash() -> integer {
+  h: hash<K[n]> = [];
+  h += [K { n: 1 }];
+  t = (same_hash(h), 2);
+  h += [K { n: 2 }];
+  len(t.0) * 10 + len(h)
+}
+fn a_sorted() -> integer {
+  h: sorted<K[n]> = [];
+  h += [K { n: 1 }];
+  t = ((same_sorted(h), 2), 1);
+  h += [K { n: 2 }];
+  len(t.0.0) * 10 + len(h)
+}
+fn a_hash_of_a_call() -> integer { t = (same_hash(same_hash([K { n: 1 }])), 2); len(t.0) }
+fn a_vector() -> integer { v = [mk(4)]; t = (same_vector(v), 2); v[0].n = 9; t.0[0]!.n }
+
+fn test_records() {
+  assert(a_record() == 4, "a record");
+  assert(a_generic() == 4, "through a generic");
+  assert(the_member_written() == 4, "the member written");
+  assert(an_element() == 4, "an element");
+  k = mk(4);
+  assert(of_a_parameter(k) == 4 && k.n == 9, "a parameter");
+  assert(of_a_call() == 9, "what another call answered");
+  assert(may_hand_it_back() == 394, "one that may hand it back");
+  assert(inside_a_tuple() == 4, "in a tuple inside a tuple");
+}
+fn test_collections() {
+  assert(a_hash() == 12, "a hash");
+  assert(a_sorted() == 12, "a sorted");
+  assert(a_hash_of_a_call() == 1, "a hash another call answered");
+  assert(a_vector() == 4, "a vector");
+}

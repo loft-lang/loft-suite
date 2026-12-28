@@ -1,0 +1,103 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-P-Cap-View` — A CAPTURE ANSWERS THE VALUE IT MATCHED, ALSO AFTER ITS PLACE GETS A NEW ONE.
+//
+// A capture is a view of the subject's place, so `k.n = 9` writes the subject.  Where the arm gives
+// that place, or a value that holds it, a new value and reads `k` afterwards, `k` moves to a copy in
+// front of that write (`scopes::capture_keep`): it answers the old value, and a write through it
+// reaches that one only.  Each form of a new value has its row: a field, a field that may be null, a
+// list, a hash, the whole subject, a tuple member, an element, a branch, a loop, a closure, and a
+// function that does the writing, with a value it was given and with a literal written in place.
+//
+// @falsified-at: LOFT_NO_CAPTURE_KEEP=1 — interpret exit 1 -> 0, native exit 1 -> 0
+// CHANNEL: value (asserts on the capture and on the place).
+// ARMED: every record holds a number no other one has at that field, and one is built after each
+//        new value, which fills the store a stale read would look in.
+// HOLDS: a write in front of the new value reaches the subject with and without the cure.
+
+struct K { n: integer, sub: vector<K> }
+struct E { key: text, n: integer }
+struct B { k: K, l: vector<integer>, q: K?, h: hash<E[key]> }
+enum T { Lf { a: integer }, Nd { a: integer, k: K } }
+
+fn mk(a: integer) -> K { K { n: a, sub: [K { n: a + 1, sub: [] }] } }
+fn mb(a: integer) -> B { B { k: mk(a), l: [a], q: mk(a), h: [E { key: "a", n: a }] } }
+fn show(k: K) -> integer { k.n * 100 + k.sub[0]!.n }
+fn setk(b: B) { b.k = mk(50); }
+fn literal(b: B) { b.k = K { n: 50, sub: [] }; }
+fn literal_in(v: vector<B>) { v[0].k = K { n: 50, sub: [] }; }
+fn whole(b: &B) { b = mb(50); }
+
+fn test_a_field() {
+  b = mb(5);
+  match b { B { k } => { b.k = mk(50); y = mk(900); assert(show(k) == 506 && b.k.n == 50 && y.n == 900, "read: {show(k)}"); } }
+  b = mb(5);
+  match b { B { k } => { k.n = 9; assert(b.k.n == 9, "written through: {b.k.n}"); b.k = mk(50); k.n += 1; assert(k.n == 10 && b.k.n == 50, "written after: {k.n} {b.k.n}"); } }
+  b = mb(5);
+  match b { B { q } => { b.q = null; y = mk(900); assert(show(q!) == 506 && b.q == null && y.n == 900, "a null: {show(q!)}"); } }
+}
+fn test_a_collection() {
+  b = mb(5);
+  match b { B { l } => { l += [6]; b.l = [50, 51]; l += [7]; assert("{l} {b.l}" == "[5,6,7] [50,51]", "a list: {l} {b.l}"); } }
+  b = mb(5);
+  match b { B { h } => { h["a"]!.n = 2; b.h = [E { key: "b", n: 3 }]; assert(h["a"]!.n == 2 && len(h) == 1 && b.h["b"]!.n == 3, "a hash: {len(h)}"); } }
+}
+fn test_the_whole_subject() {
+  b = mb(5);
+  match b { B { k } => { k.n = 9; b = mb(50); y = mk(900); assert(show(k) == 906 && b.k.n == 50 && y.n == 900, "a struct: {show(k)}"); } }
+  e: T = Nd { a: 1, k: mk(5) };
+  match e { Nd { k } => { e = Lf { a: 3 }; y = mk(900); assert(show(k) == 506 && y.n == 900, "another variant: {show(k)}"); }, _ => { assert(false, "no Nd"); } }
+  t = (mk(5), 2);
+  match t { (a, c) => { t.0 = mk(50); y = mk(900); assert(show(a) == 506 && c == 2 && t.0.n == 50 && y.n == 900, "a member: {show(a)}"); } }
+}
+fn test_an_element() {
+  v = [mb(4), mb(5)]; i = 1;
+  match v[i]! { B { k } => { k.n = 7; v[i].k = mk(50); y = mk(900); assert(show(k) == 706 && v[1]!.k.n == 50 && y.n == 900, "a field of one: {show(k)}"); } }
+  w = [mk(5), mk(6)];
+  match w { [a, ..] => { w[0] = mk(50); y = mk(900); assert(show(a) == 506 && w[0]!.n == 50 && y.n == 900, "one itself: {show(a)}"); }, _ => { assert(false, "no element"); } }
+}
+fn test_on_some_paths() {
+  s = "";
+  for c in 0..2 { b = mb(5); match b { B { k } => { k.n = 6; if c == 1 { b.k = mk(50); } k.n += 1; s += "{k.n} {b.k.n} "; } } }
+  assert(s == "7 7 7 50 ", "a branch: {s}");
+  b = mb(5); s = "";
+  match b { B { k } => { for i in 0..3 { k.n += 1; s += "{k.n} {b.k.n} "; b.k = mk(50 + i); } } }
+  assert("{s}{b.k.n}" == "6 6 7 50 8 51 52", "a loop: {s}");
+}
+fn test_a_closure_holds_it() {
+  b = mb(5);
+  match b { B { k } => { g = || { show(k) }; b.k = mk(50); y = mk(900); assert(g() == 506 && y.n == 900, "a closure: {g()}"); } }
+}
+fn test_a_function_writes_it() {
+  b = mb(5);
+  match b { B { k } => { k.n = 7; setk(b); y = mk(900); assert(show(k) == 706 && b.k.n == 50 && y.n == 900, "a value: {show(k)}"); } }
+  b = mb(5);
+  match b { B { k } => { k.n = 7; literal(b); assert(show(k) == 706 && b.k.n == 50, "a literal: {show(k)}"); } }
+  v = [mb(5)];
+  match v[0]! { B { k } => { literal_in(v); assert(show(k) == 506 && v[0]!.k.n == 50, "in an element: {show(k)}"); } }
+  b = mb(5);
+  match b { B { k } => { whole(b); y = mk(900); assert(show(k) == 506 && b.k.n == 50 && y.n == 900, "the whole: {show(k)}"); } }
+}
+fn test_another_place_ends_nothing() {
+  b = mb(5);
+  match b { B { k } => { b.q = mk(60); b.l = [7]; k.n = 9; assert(b.k.n == 9 && b.q!.n == 60, "a sibling: {b.k.n}"); } }
+}
+
+// `p += e` with the program's own operator writes the subject through the capture, so the capture
+// answers it; the name bound below it keeps what it matched.
+struct Step { n: integer }
+struct Path { k: Step, x: integer }
+operator plus(self: Path, other: Path) -> Path { Path { k: Step { n: self.k.n + other.k.n }, x: self.x + other.x } }
+struct Trip { p: Path }
+fn grow(p: Path) { p += Path { k: Step { n: 1 }, x: 1 }; }
+
+fn test_a_new_value_through_the_capture() {
+  h = Trip { p: Path { k: Step { n: 5 }, x: 1 } };
+  inner = match h { Trip { p } => match p { Path { k } => { p += Path { k: Step { n: 10 }, x: 2 }; "{k.n} {p.k.n} {h.p.k.n} {p.x} {h.p.x}" } } };
+  assert(inner == "5 15 15 3 3", "written in the arm: {inner}");
+  called = match h { Trip { p } => { grow(p); "{p.x} {h.p.x}" } };
+  assert(called == "4 4", "written by a callee: {called}");
+  after = match h { Trip { p } => { h.p = Path { k: Step { n: 70 }, x: 70 }; p += Path { k: Step { n: 1 }, x: 1 }; "{p.x} {h.p.x}" } };
+  assert(after == "5 70", "written after the place got a new value: {after}");
+}

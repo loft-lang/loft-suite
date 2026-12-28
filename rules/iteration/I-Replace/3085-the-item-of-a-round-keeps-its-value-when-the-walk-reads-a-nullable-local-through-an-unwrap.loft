@@ -1,0 +1,76 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3085, `@FR-I-Replace`, `@FR-I-Item` — `for k in x!.sub`, with `x` a nullable local, walks a
+// field of `x` as `for k in x.sub` does: a body that gives `x` a new value leaves the walk on the
+// vector it started with, and the item of that round holds its value.
+//
+// Values by hand: `mk(5)` holds 6 and 8, below them 7 and 9; `mk(50)` holds 51 and 53.
+//
+// Axes this file MOVES:  the new value (a fresh record, null, another local, the item, an element
+//                        of the item); the walk (plain, `rev`, filtered, a comprehension); where
+//                        the write stands (alone, in one arm, in an inner loop).
+// Axes it HOLDS FIXED:   the unwrap stands on a whole local, one field from the collection; the
+//                        local is not null when the walk starts.
+//
+// @falsified-at: e971d5d4013a1ac23d3866316e3a464260275bac — interpret exit 1 -> 0, native exit 1 -> 0
+//   CHANNEL: the items read after the write, and how many rounds ran.
+//   ARMED: none.
+//   HOLDS: the walk over a local that is not nullable, which that compiler already kept.
+
+struct K { n: integer, t: text, sub: vector<K> }
+
+fn mk(a: integer) -> K {
+  K { n: a, t: "a{a}", sub: [
+    K { n: a + 1, t: "b{a}", sub: [K { n: a + 2, t: "c{a}", sub: [] }] },
+    K { n: a + 3, t: "d{a}", sub: [K { n: a + 4, t: "e{a}", sub: [] }] }
+  ] }
+}
+
+fn test_a_fresh_record() {
+  x: K? = mk(5); s = "";
+  for k in x!.sub { x = mk(50); s += "{k.n} {k.t} "; }
+  assert(s == "6 b5 8 d5 ", "after the write: {s}");
+  assert(x!.n == 50, "the new value: {x!.n}");
+}
+fn test_null() {
+  x: K? = mk(5); s = "";
+  for k in x!.sub { x = null; s += "{k.n} "; }
+  assert(s == "6 8 ", "after the write: {s}");
+  assert(x == null, "x is null");
+}
+fn test_a_value_held_elsewhere() {
+  x: K? = mk(5); y = mk(50); s = "";
+  for k in x!.sub { x = y; s += "{k.n} "; }
+  assert(s == "6 8 ", "another local: {s}");
+  x = mk(5); s = "";
+  for k in x!.sub { x = k; s += "{k.n} {x!.n} "; }
+  assert(s == "6 6 8 8 ", "the item: {s}");
+  x = mk(5); s = "";
+  for k in x!.sub { x = k.sub[0]; s += "{k.n} {x!.n} "; }
+  assert(s == "6 7 8 9 ", "an element of the item: {s}");
+}
+fn test_the_other_walks() {
+  x: K? = mk(5); s = "";
+  for k in rev(x!.sub) { x = mk(50); s += "{k.n} "; }
+  assert(s == "8 6 ", "rev: {s}");
+  x = mk(5); s = "";
+  for k in x!.sub if k.n > 6 { x = mk(50); s += "{k.n} "; }
+  assert(s == "8 ", "filtered: {s}");
+  x = mk(5);
+  v = [for k in x!.sub { x = mk(50); k.n }];
+  assert(len(v) == 2 && v[0]! == 6 && v[1]! == 8, "a comprehension: {v}");
+}
+fn test_in_one_arm_and_an_inner_loop() {
+  x: K? = mk(5); s = "";
+  for k in x!.sub { if k.n == 6 { x = mk(50); } s += "{k.n} "; }
+  assert(s == "6 8 ", "one arm: {s}");
+  x = mk(5); s = "";
+  for k in x!.sub { for j in k.sub { x = mk(50); s += "{j.n} "; } s += "{k.n} "; }
+  assert(s == "7 6 9 8 ", "both items: {s}");
+}
+fn test_a_local_that_is_not_nullable() {
+  x = mk(5); s = "";
+  for k in x.sub { x = mk(50); s += "{k.n} "; }
+  assert(s == "6 8 ", "without the unwrap: {s}");
+}

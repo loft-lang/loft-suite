@@ -1,0 +1,106 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A NARROW NUMBER THAT NOBODY GAVE A VALUE IS 0, OR THE BOUND OF ITS RANGE NEAREST TO 0
+// (`@FR-D-Scalar`, `@FR-E-Uncomp-NN`, loft#3159), whichever way its record is made: a literal that
+// leaves the field out, a text cast, `T.parse`, a key given `null`, a value of another kind, and a
+// number its slot cannot code.  A text cast wrote the code 0 into the slot, which is the lowest
+// number of the range: an `i16` read -32768.
+//
+// Axes it MOVES: the way the record is made; where the record lies (alone, a field of another, a
+// list, a hash, a sorted, a variant's payload, a nullable field, a list cast on its own); the
+// range (0 inside it with a lower bound below 0, above 0 and at 0; a range below 0; a range above
+// 0) in one, two, four and eight bytes, signed and unsigned.
+//
+// Every record holds the same fourteen numbers, computed by hand from the declared ranges.
+//
+// Cross-backend.
+//
+// @falsified-at: caea887418, interpret and native: the cast reads `-32768 -128 -10 5 -30 0 0 …`.
+// CHANNEL: the asserts.
+// ARMED: no instrument.
+// WITNESS: each message prints the numbers.
+// HOLDS: `operational/E-Uncomp-NN/every-uncomputable-arrival-takes-the-default-whatever-code-is-spare`.
+
+type Below = integer limit(-30, -20);
+type Above = integer limit(100000, 200000);
+type FarBelow = integer limit(-200000, -100000);
+type Around = integer limit(-10, 10);
+
+struct N {
+  a: i16, b: i8, c: Around, d: integer limit(5, 300), e: Below, f: Above, g: FarBelow,
+  h: u8, i: u16, j: u32, k: i32, l: integer, m: integer limit(-300, 9), n: integer limit(-300, -299)
+}
+struct K { id: integer, n: N, z: i16 }
+struct O { id: integer, inner: N, list: vector<K> }
+struct H { byid: hash<K[id]> }
+struct T { srt: sorted<K[id]> }
+enum Ev { Put { v: i16, w: N }, Del }
+struct Q { ev: Ev = Del }
+struct Opt { tagged: N? }
+
+const WANT = "0 0 0 5 -20 100000 -100000 0 0 0 0 0 0 -299";
+
+fn show(n: N) -> text { "{n.a} {n.b} {n.c} {n.d} {n.e} {n.f} {n.g} {n.h} {n.i} {n.j} {n.k} {n.l} {n.m} {n.n}" }
+
+fn holds(n: N, how: text) { assert(show(n) == WANT, "{how}: {show(n)}"); }
+
+fn test_a_literal_that_leaves_the_field_out() {
+  holds(N {}, "literal");
+  k = K { id: 1 };
+  holds(k.n, "a record in a literal");
+  assert(k.z == 0, "beside a record in a literal: {k.z}");
+  v: vector<N> = [];
+  v += [N {}];
+  holds(v[0]!, "a literal in a list");
+}
+
+fn test_a_text_that_leaves_the_field_out() {
+  holds("{{}}" as N, "cast");
+  holds(N.parse("{{}}"), "parse");
+  o = "{{\"id\": 1, \"list\": [{{\"id\": 2}}, {{\"id\": 3, \"n\": {{}}}}]}}" as O;
+  holds(o.inner, "a record in a record");
+  assert(len(o.list) == 2, "{len(o.list)} in the list");
+  for r in o.list {
+    holds(r.n, "a record in a list");
+    assert(r.z == 0, "beside a record in a list: {r.z}");
+  }
+  h = "{{\"byid\": [{{\"id\": 4}}]}}" as H;
+  holds(h.byid[4]!.n, "a record in a hash");
+  assert(h.byid[4]!.z == 0, "beside a record in a hash: {h.byid[4]!.z}");
+  t = "{{\"srt\": [{{\"id\": 5}}]}}" as T;
+  holds(t.srt[5]!.n, "a record in a sorted");
+  assert(t.srt[5]!.z == 0, "beside a record in a sorted: {t.srt[5]!.z}");
+  w = "[{{\"id\": 6}}]" as vector<K>;
+  holds(w[0]!.n, "a record in a list cast on its own");
+  opt = "{{\"tagged\": {{}}}}" as Opt;
+  assert(opt.tagged != null, "no nullable record");
+  holds(opt.tagged!, "a nullable record");
+}
+
+fn test_a_variant_that_leaves_the_field_out() {
+  q = "{{\"ev\": {{\"Put\": {{}}}}}}" as Q;
+  match q.ev {
+    Put { v, w } => {
+      holds(w, "a record in a variant");
+      assert(v == 0, "a variant's own field: {v}");
+    },
+    Del => { assert(false, "no variant"); },
+  }
+}
+
+fn test_a_key_whose_value_the_field_cannot_take() {
+  names = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n"];
+  nulls = [for x in names { "\"{x}\": null" }];
+  holds("{{{nulls.join(",")}}}" as N, "null");
+  words = [for x in names { "\"{x}\": \"x\"" }];
+  holds("{{{words.join(",")}}}" as N, "another kind of value");
+  // The wide fields hold every number a text can name.
+  far = [for x in names if x != "f" && x != "g" && x != "l" { "\"{x}\": 99999999999" }];
+  holds("{{{far.join(",")}}}" as N, "a number no slot can code");
+}
+
+fn test_an_element_given_null() {
+  v = "[1, null, 3]" as vector<i16>;
+  assert("{v}" == "[1,0,3]", "{v}");
+}

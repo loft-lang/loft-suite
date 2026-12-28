@@ -1,0 +1,120 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-F-Ret` — A RETURNED LITERAL REACHES THE CALLER ONCE.
+//
+// A function whose early `return` answers a call answers every other `return` through the same
+// buffer.  The literal its last `return` builds is put there once: it was delivered by the
+// `return` and appended again, to itself, at the end of the body, so `[7, 8]` came back as
+// `[7, 8, 7, 8]`.  Shapes of the literal and of the function round it are here, and a last
+// `return` whose branches differ: one builds a literal, the other answers a field, a constant, a
+// slice or a call through a function value.
+//
+// @falsified-at: 612852e331 — 5 of 6 tests fail there, on the interpreter and on native
+// CHANNEL: the assertions, on the length and the elements the caller sees.
+// WITNESS: a literal of n elements answered 2n.
+// HOLDS: `test_branches_that_differ` passes on both builds; it is the control for the delivery
+//   branch by branch.
+
+struct Rec { n: integer, s: text }
+struct Holder { k: integer, items: vector<integer> }
+FIXED = [4, 5];
+
+fn upto(n: integer) -> vector<integer> { out = []; for i in 0..n { out += [i]; } return out; }
+fn recs(n: integer) -> vector<Rec> {
+  out: vector<Rec> = [];
+  for i in 0..n { out += [Rec { n: i, s: "r{i}" }]; }
+  return out;
+}
+fn words(n: integer) -> vector<text> {
+  out: vector<text> = [];
+  for i in 0..n { out += ["w{i}"]; }
+  return out;
+}
+
+fn integers(c: boolean) -> vector<integer> { if c { return upto(2); } return [7, 8]; }
+fn records(c: boolean) -> vector<Rec> { if c { return recs(2); } return [Rec { n: 7, s: "a" }]; }
+fn texts(c: boolean) -> vector<text> { if c { return words(2); } return ["a", "b"]; }
+fn nullable(c: integer) -> vector<integer>? {
+  if c == 0 { return upto(2); }
+  if c == 1 { return null; }
+  return [7, 8];
+}
+fn after_a_match(c: integer) -> vector<integer> {
+  match c { 0 => { return upto(2); }, _ => {} }
+  return [7, 8];
+}
+fn pair(self: Holder, c: boolean) -> vector<integer> { if c { return upto(2); } return [self.k, 8]; }
+fn reads_a_local(c: boolean) -> vector<integer> {
+  out = upto(1);
+  if c { return upto(2); }
+  return [out[0]! + 7, len(out)];
+}
+fn calls_itself(n: integer) -> vector<integer> { if n > 0 { return calls_itself(n - 1); } return [7, 8]; }
+fn after_a_loop(c: integer) -> vector<integer> {
+  if c == 0 { return upto(2); }
+  for z in 0..3 { if z == c { return [z, z]; } }
+  return [7, 8];
+}
+
+fn or_a_field(c: integer) -> vector<integer> {
+  h = Holder { k: 1, items: [3, 4] };
+  if c == 0 { return upto(2); }
+  return if c == 1 { [7, 8] } else { h.items };
+}
+fn or_a_constant(c: integer) -> vector<integer> {
+  if c == 0 { return upto(2); }
+  return if c == 1 { [7, 8] } else { FIXED };
+}
+fn or_a_slice(c: integer, p: vector<integer>) -> vector<integer> {
+  if c == 0 { return upto(2); }
+  return if c == 1 { [7, 8] } else { p[0..2] };
+}
+fn or_a_function_value(c: integer, f: fn(integer) -> vector<integer>) -> vector<integer> {
+  if c == 0 { return upto(2); }
+  return if c == 1 { [7, 8] } else { f(3) };
+}
+
+fn test_the_element_types() {
+  assert("{integers(true)} {integers(false)}" == "[0,1] [7,8]", "integers: {integers(false)}");
+  r = records(false);
+  assert(len(r) == 1 && r[0]!.n == 7 && r[0]!.s == "a", "records: {r}");
+  assert(len(records(true)) == 2, "records of the call");
+  t = texts(false);
+  assert(len(t) == 2 && t[0]! == "a" && t[1]! == "b", "texts: {t}");
+  assert(len(texts(true)) == 2, "texts of the call");
+}
+
+fn test_a_nullable_result() {
+  assert("{nullable(0)} {nullable(2)}" == "[0,1] [7,8]", "nullable: {nullable(2)}");
+  assert(nullable(1) == null, "null stays null");
+}
+
+fn test_the_shapes_of_the_literal() {
+  assert("{reads_a_local(true)} {reads_a_local(false)}" == "[0,1] [7,1]", "reads a local: {reads_a_local(false)}");
+}
+
+fn test_the_shapes_of_the_function() {
+  assert("{after_a_match(0)} {after_a_match(1)}" == "[0,1] [7,8]", "after a match: {after_a_match(1)}");
+  h = Holder { k: 7, items: [] };
+  assert("{h.pair(true)} {h.pair(false)}" == "[0,1] [7,8]", "a method: {h.pair(false)}");
+  assert("{calls_itself(0)} {calls_itself(3)}" == "[7,8] [7,8]", "calls itself: {calls_itself(3)}");
+  assert("{after_a_loop(0)} {after_a_loop(1)} {after_a_loop(9)}" == "[0,1] [1,1] [7,8]", "after a loop: {after_a_loop(9)}");
+  f = fn(c: boolean) -> vector<integer> { if c { return upto(2); } return [7, 8]; };
+  assert("{f(true)} {f(false)}" == "[0,1] [7,8]", "a lambda: {f(false)}");
+}
+
+fn test_a_caller_that_loops() {
+  total = 0;
+  for i in 0..4 { total += len(integers(i % 2 == 0)); }
+  assert(total == 8, "four answers of two: {total}");
+}
+
+fn test_branches_that_differ() {
+  p = [5, 6, 9];
+  assert("{or_a_field(0)} {or_a_field(1)} {or_a_field(2)}" == "[0,1] [7,8] [3,4]", "or a field");
+  assert("{or_a_constant(0)} {or_a_constant(1)} {or_a_constant(2)}" == "[0,1] [7,8] [4,5]", "or a constant");
+  assert("{or_a_slice(0, p)} {or_a_slice(1, p)} {or_a_slice(2, p)}" == "[0,1] [7,8] [5,6]", "or a slice");
+  assert("{or_a_function_value(0, upto)} {or_a_function_value(1, upto)} {or_a_function_value(2, upto)}" == "[0,1] [7,8] [0,1,2]", "or a function value");
+  assert("{p}" == "[5,6,9]", "the argument stands: {p}");
+}

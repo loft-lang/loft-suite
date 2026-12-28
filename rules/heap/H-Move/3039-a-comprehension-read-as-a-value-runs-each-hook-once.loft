@@ -1,0 +1,130 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// loft#3039, `@FR-H-Move` — a value a comprehension builds moves into the vector: its hook runs once,
+// when the vector ends, also where the comprehension is read as a value no context gives a type (an
+// argument of `len`, a `for` source, an arm of an `if`, an operand of `+`, a tuple's member) and where
+// it is appended through a `&` link to the vector it reads.
+//
+// Every expected sequence is worked out by hand: `D<id>` a release, `n<len>` where the vector is
+// read, `r` the writer's next statement.
+//
+// @falsified-at: 47c7f67182 — interpret exit 1 -> 0, interpret 7 assertion failures -> 0, native exit
+//   1 -> 0, native 14 assertion failures -> 0
+// CHANNEL: the hook order each test asserts, and a value released twice, which ends the run.
+// ARMED: no instrument — each release is written to this guard's own trace file.
+// WITNESS: `an_argument` traces `D2,D3,n2,D2,D3`: each element's hook runs in the loop as well.
+// HOLDS: `a_typed_argument`, whose parameter gives the element its type.
+
+fn trace_path() -> text { return "loft_comprehension_value_trace.tmp"; }
+
+fn note(s: text) {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  if cur != "" { cur += ","; }
+  cur += s;
+  bytes: vector<u8> = [];
+  for c in cur { bytes += [c as u8 ?? 0]; }
+  if !write_bytes(trace_path(), bytes) { println("trace write failed"); }
+}
+
+fn drain() -> text {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  empty: vector<u8> = [];
+  if !write_bytes(trace_path(), empty) { println("trace clear failed"); }
+  return cur;
+}
+
+struct Res { id: integer }
+operator drop(self: Res) { note("D{self.id}"); }
+struct Box { r: Res, k: integer }
+enum Any { One { r: Res }, Two { k: integer } }
+fn mk(i: integer) -> Res { Res { id: i } }
+fn count(v: vector<Res>) -> integer { len(v) }
+
+fn an_argument() { note("n{len([for i in 0..2 { Res { id: 2 + i } }])}"); }
+fn a_call_in_the_body() { note("n{len([for i in 0..2 { mk(2 + i) }])}"); }
+#test
+fn test_an_argument() {
+  _ = drain();
+  an_argument();
+  assert_eq(drain(), "n2,D2,D3", "an argument");
+  a_call_in_the_body();
+  assert_eq(drain(), "n2,D2,D3", "a call in the body");
+}
+
+fn a_for_source() { for r in [for i in 0..2 { Res { id: 2 + i } }] { note("r{r.id}"); } }
+#test
+fn test_a_for_source() {
+  _ = drain();
+  a_for_source();
+  assert_eq(drain(), "r2,r3,D2,D3", "a for source");
+}
+
+fn an_arm(c: boolean) { v = if c { [for i in 0..2 { Res { id: 2 + i } }] } else { [] }; note("n{len(v)}"); }
+#test
+fn test_an_arm_of_an_if() {
+  _ = drain();
+  an_arm(true);
+  assert_eq(drain(), "n2,D2,D3", "the arm that builds");
+  an_arm(false);
+  assert_eq(drain(), "n0", "the arm that does not");
+}
+
+fn a_field() { note("n{len([for i in 0..2 { Box { r: Res { id: 2 + i }, k: i } }])}"); }
+fn a_variant() { note("n{len([for i in 0..2 { One { r: Res { id: 2 + i } } }])}"); }
+#test
+fn test_an_element_that_holds_one() {
+  _ = drain();
+  a_field();
+  assert_eq(drain(), "n2,D2,D3", "a field");
+  a_variant();
+  assert_eq(drain(), "n2,D2,D3", "a variant");
+}
+
+fn filtered() { note("n{len([for i in 0..4 if i % 2 == 0 { Res { id: 2 + i } }])}"); }
+fn over_a_vector() { w = [1, 2]; note("n{len([for x in w { Res { id: x } }])}"); }
+#test
+fn test_another_source() {
+  _ = drain();
+  filtered();
+  assert_eq(drain(), "n2,D2,D4", "a filter");
+  over_a_vector();
+  assert_eq(drain(), "n2,D1,D2", "a vector");
+}
+
+fn an_operand() { v = [Res { id: 1 }]; note("n{len(v + [for i in 0..2 { Res { id: 2 + i } }])}"); }
+fn a_member() { t = ([for i in 0..2 { Res { id: 2 + i } }], 7); note("n{len(t.0)}"); }
+#test
+fn test_a_part_of_a_value() {
+  _ = drain();
+  an_operand();
+  assert_eq(drain(), "n3,D1,D2,D3", "an operand");
+  a_member();
+  assert_eq(drain(), "n2,D2,D3", "a tuple's member");
+}
+
+fn in_a_loop() { for q in 0..2 { note("n{len([for i in 0..2 { Res { id: 10 * q + i } }])}"); } }
+#test
+fn test_each_pass_releases_its_own() {
+  _ = drain();
+  in_a_loop();
+  assert_eq(drain(), "n2,D0,D1,n2,D10,D11", "in a loop");
+}
+
+fn grow(q: &vector<Res>) { q += [for i in 0..len(q) + 1 { Res { id: 2 + i } }]; note("r"); }
+fn through_a_link() { v = [Res { id: 1 }]; grow(v); note("n{len(v)}"); }
+#test
+fn test_appended_through_a_link() {
+  _ = drain();
+  through_a_link();
+  assert_eq(drain(), "r,n3,D1,D2,D3", "one that reads the vector");
+}
+
+fn a_typed_argument() { note("n{count([for i in 0..2 { Res { id: 2 + i } }])}"); }
+#test
+fn test_a_typed_argument() {
+  _ = drain();
+  a_typed_argument();
+  assert_eq(drain(), "n2,D2,D3", "a typed argument");
+}

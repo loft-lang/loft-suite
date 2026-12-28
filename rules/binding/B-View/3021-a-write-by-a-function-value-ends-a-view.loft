@@ -1,0 +1,72 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A PLAIN BIND KEEPS ITS VALUE WHERE A FUNCTION VALUE WRITES ITS PLACE (loft#3021).
+//
+// What a call through a function value writes is not read off its spelling, so it counts as a write
+// of what it was handed and of what it captured (@FR-B-View, @FR-L-CapWrite): a function handed on
+// to the callee that calls it, a closure another frame made over the record, a closure kept in a
+// struct field, built in place or by a callee.  `c = o.a` holds the value at the bind (@FR-B-Copy).
+//
+// Axes it MOVES: who calls the function value (this frame, a callee, a callee's callee), who made
+// it, where it is kept.  Every expected value is the one the place held at the bind.
+//
+// CHANNEL: the asserts on both backends.  ARMED: no instrument.
+// @falsified-at: f5688e67f3 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 1 assertion failures -> 0
+//   WITNESS: `applied(): 9/[9,2]`: the bind reads what the function value wrote.
+//   HOLDS: both trees compile the file, and neither reports a store not freed.
+
+struct In { n: integer, xs: vector<integer> }
+struct Out { a: In, items: vector<In>, e: integer }
+
+fn i(n: integer) -> In { In { n: n, xs: [n, n + 1] } }
+fn mk() -> Out { Out { a: i(1), items: [i(2), i(3)], e: 0 } }
+fn show(c: In) -> text { "{c.n}/{c.xs}" }
+struct Key { k: integer, n: integer }
+struct Keep { h: hash<Key[k]>, s: sorted<Key[k]>, i: index<Key[k]> }
+struct Job { name: text, f: fn() }
+
+fn set_a(o: Out) { o.a.n = 9; o.a.xs[0] = 9; }
+fn apply(o: Out, f: fn(Out)) { f(o); }
+fn onward(o: Out, f: fn(Out)) { apply(o, f); }
+fn run(j: Job) { j.f(); }
+fn writer(o: Out) -> fn() { fn() { set_a(o); } }
+fn install(j: Job, o: Out) { j.f = fn() { set_a(o); }; }
+fn handed(o: Out, g: fn()) -> text { c = o.a; g(); show(c) }
+
+fn applied() -> text { o = mk(); c = o.a; apply(o, set_a); show(c) }
+fn passed_on() -> text { o = mk(); c = o.a; onward(o, set_a); show(c) }
+fn by_lambda() -> text { o = mk(); c = o.a; apply(o, fn(q: Out) { q.a.n = 9; q.a.xs[0] = 9; }); show(c) }
+fn another_frames() -> text { o = mk(); g = fn() { o.a.n = 9; o.a.xs[0] = 9; }; handed(o, g) }
+fn made_there() -> text { o = mk(); g = writer(o); c = o.a; g(); show(c) }
+fn in_a_field() -> text { o = mk(); c = o.a; j = Job { name: "j", f: fn() { o.a.n = 9; o.a.xs[0] = 9; } }; run(j); show(c) }
+fn installed() -> text { o = mk(); c = o.a; j = Job { name: "j", f: fn() { } }; install(j, o); j.f(); show(c) }
+fn in_a_lambda() -> text { o = mk(); f = fn() -> text { c = o.a; apply(o, set_a); show(c) }; f() }
+fn applied_inside() -> text { o = mk(); c = o.a; g = fn() { apply(o, set_a); }; g(); show(c) }
+fn keep() -> Keep {
+  Keep {
+    h: [Key { k: 1, n: 1 }, Key { k: 2, n: 2 }],
+    s: [Key { k: 1, n: 1 }, Key { k: 2, n: 2 }],
+    i: [Key { k: 1, n: 1 }, Key { k: 2, n: 2 }]
+  }
+}
+// A walk over a keyed collection steps from record to record, a hash's through a scratch that
+// holds the hash's own records.
+fn walked_hash() -> text { o = keep(); g = fn() { for x in o.h { x.n = 9; } }; c = o.h[1]!; g(); "{c.n} {o.h[1]!.n}" }
+fn walked_sorted() -> text { o = keep(); g = fn() { for x in o.s { x.n = 9; } }; c = o.s[1]!; g(); "{c.n} {o.s[1]!.n}" }
+fn walked_index() -> text { o = keep(); g = fn() { for x in o.i { x.n = 9; } }; c = o.i[1]!; g(); "{c.n} {o.i[1]!.n}" }
+
+fn main() {
+  assert(applied() == "1/[1,2]", "applied(): {applied()}");
+  assert(passed_on() == "1/[1,2]", "passed_on(): {passed_on()}");
+  assert(by_lambda() == "1/[1,2]", "by_lambda(): {by_lambda()}");
+  assert(another_frames() == "1/[1,2]", "another_frames(): {another_frames()}");
+  assert(made_there() == "1/[1,2]", "made_there(): {made_there()}");
+  assert(in_a_field() == "1/[1,2]", "in_a_field(): {in_a_field()}");
+  assert(installed() == "1/[1,2]", "installed(): {installed()}");
+  assert(in_a_lambda() == "1/[1,2]", "in_a_lambda(): {in_a_lambda()}");
+  assert(applied_inside() == "1/[1,2]", "applied_inside(): {applied_inside()}");
+  assert(walked_hash() == "1 9", "walked_hash(): {walked_hash()}");
+  assert(walked_sorted() == "1 9", "walked_sorted(): {walked_sorted()}");
+  assert(walked_index() == "1 9", "walked_index(): {walked_index()}");
+}

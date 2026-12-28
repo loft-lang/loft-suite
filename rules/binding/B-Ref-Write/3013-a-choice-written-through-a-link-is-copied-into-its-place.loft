@@ -1,0 +1,99 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// loft#3013, `@FR-B-Ref-Write` — a choice (`if`, `match`, `??`) written through a `&` link is COPIED
+// into the place the link names, as a plain value is: each store has one owner and is freed once
+// (`@FR-O-Move`), a source the arm answers stays the program's own (`@FR-B-Copy`), an arm of `null`
+// empties a place that may be empty, and an arm that leaves writes nothing.
+//
+// Every expected text is worked out by hand from the values the arms make.  Each test runs its cells
+// three times, so a store left behind or freed twice reaches the next pass.
+//
+// @falsified-at: f5688e67f3 — interpret exit 1 -> 0, interpret 11 of 17 tests fail -> 0, native exit 1 -> 0,
+//   native 17 of 17 tests fail -> 0 (the C unit does not compile)
+// CHANNEL: a store freed twice ends the run; the leak gate.
+// ARMED: no instrument.  `LOFT_NO_LINK_CHOICE_INTO=1` brings the double free back.
+// WITNESS: `enum_link` binds the store its literal arm made to the variable and frees it again.
+// HOLDS: every test, on both backends.
+// @catches: LOFT_NO_LINK_CHOICE_INTO
+
+struct Res { id: integer, note: text }
+struct Node { v: Res, alt: Res?, kids: vector<Res> }
+enum Sh { Dot { n: integer }, Pair { a: Res, b: Res }, Non }
+struct Tree { v: integer, left: reference<Tree>? }
+fn mk(n: integer) -> Res { Res { id: n, note: "n{n}" } }
+fn mkn(c: boolean, n: integer) -> Res? { if c { return mk(n); } null }
+fn idr(r: Res) -> Res { r }
+fn sh(s: Sh) -> text { match s { Dot { n } => "dot{n}", Pair { a, b } => "pair{a.id}{a.note}{b.id}{b.note}", Non => "non" } }
+fn ids(r: Res?) -> text { if r == null { "null" } else { "{r!.id}{r!.note}" } }
+
+fn enum_link(c: boolean, w: text) { v: Sh = Dot { n: 1 }; q = &v; q = if c { Pair { a: mk(2), b: mk(3) } } else { Non }; assert_eq(sh(v), w, "enum_link"); }
+#test
+fn test_enum_link() { for _ in 0..3 { enum_link(true, "pair2n23n3"); enum_link(false, "non"); } }
+
+fn enum_self(c: boolean, w: text) { v: Sh = Pair { a: mk(2), b: mk(3) }; q = &v; q = match q { Pair { a, b } => if c { Pair { a: b, b: a } } else { Dot { n: a.id } }, _ => Non }; assert_eq(sh(v), w, "enum_self"); }
+#test
+fn test_enum_self() { for _ in 0..3 { enum_self(true, "pair3n32n2"); enum_self(false, "dot2"); } }
+
+fn enum_opt(c: boolean, w: text) { v: Sh? = Dot { n: 1 }; q = &v; q = if c { Dot { n: 5 } } else { null }; assert_eq(if v == null { "null" } else { sh(v!) }, w, "enum_opt"); }
+#test
+fn test_enum_opt() { for _ in 0..3 { enum_opt(true, "dot5"); enum_opt(false, "null"); } }
+
+fn from_inside(c: boolean, w: text) { v = [mk(1), mk(2)]; v[0] = if c { v[1]! } else { mk(9) }; v[1]!.id = 70; assert_eq("{v[0]!.id}{v[0]!.note}", w, "from_inside"); }
+#test
+fn test_from_inside() { for _ in 0..3 { from_inside(true, "2n2"); from_inside(false, "9n9"); } }
+
+fn kid(c: boolean, w: text) { n = Node { v: mk(1), alt: mk(4), kids: [mk(5), mk(6)] }; n.v = if n.v.id == 1 && c { n.kids[1]! } else { idr(n.v) }; assert_eq(ids(n.v), w, "kid"); }
+#test
+fn test_kid() { for _ in 0..3 { kid(true, "6n6"); kid(false, "1n1"); } }
+
+fn alt_in(c: boolean, w: text) { n = Node { v: mk(1), alt: mk(4), kids: [] }; q = &n; q = if c { Node { v: q.alt!, alt: null, kids: [q.v] } } else { Node { v: mk(8), alt: q.v, kids: [] } }; assert_eq("{ids(n.v)},{ids(n.alt)},{len(n.kids)}", w, "alt_in"); }
+#test
+fn test_alt_in() { for _ in 0..3 { alt_in(true, "4n4,null,1"); alt_in(false, "8n8,1n1,0"); } }
+
+fn opt_var(c: boolean, w: text) { v: Res? = mk(1); a: Res? = null; b = mkn(true, 6); q = &v; q = if c { a } else { b }; assert_eq(ids(v), w, "opt_var"); if b != null { b!.id = 90; } assert_eq(ids(v), w, "opt_var2"); }
+#test
+fn test_opt_var() { for _ in 0..3 { opt_var(true, "null"); opt_var(false, "6n6"); } }
+
+fn opt_elem(i: integer, w: text) { v: Res? = mk(1); k = [mk(7)]; q = &v; q = if i < 5 { k[i] } else { mk(3) }; assert_eq(ids(v), w, "opt_elem"); }
+#test
+fn test_opt_elem() { for _ in 0..3 { opt_elem(0, "7n7"); opt_elem(3, "null"); opt_elem(6, "3n3"); } }
+
+fn opt_field(c: boolean, w: text) { v: Res? = mk(1); n = Node { v: mk(2), alt: if c { mk(4) } else { null }, kids: [] }; q = &v; q = if n.v.id == 2 { n.alt } else { mk(3) }; assert_eq(ids(v), w, "opt_field"); n.v.id = 9; if n.alt != null { n.alt!.id = 9; } assert_eq(ids(v), w, "opt_field2"); }
+#test
+fn test_opt_field() { for _ in 0..3 { opt_field(true, "4n4"); opt_field(false, "null"); } }
+
+fn leaves(c: boolean, w: text) -> integer { v = mk(1); q = &v; q = if c { mk(2) } else { return 5; }; assert_eq(ids(v), w, "leaves"); 1 }
+#test
+fn test_leaves() { for _ in 0..3 { _ = leaves(true, "2n2"); _ = leaves(false, "x"); } }
+
+fn leaves_opt(c: boolean, w: text) -> integer { v: Res? = mk(1); q = &v; for i in 0..3 { q = if i == 1 { continue; } else if i == 2 && c { break; } else if i == 2 { null } else { mk(2) }; } assert_eq(ids(v), w, "leaves_opt"); 1 }
+#test
+fn test_leaves_opt() { for _ in 0..3 { _ = leaves_opt(true, "2n2"); _ = leaves_opt(false, "null"); } }
+
+fn gen<T>(q: &T, a: T, b: T, c: boolean) { q = if c { a } else { b }; }
+fn gen_opt<T>(q: &T?, a: T, c: boolean) { q = if c { a } else { null }; }
+fn generic(c: boolean, w: text) { v = mk(1); a = mk(2); b = mk(3); gen(v, a, b, c); a.id = 80; b.id = 80; assert_eq(ids(v), w, "generic"); }
+#test
+fn test_generic() { for _ in 0..3 { generic(true, "2n2"); generic(false, "3n3"); } }
+
+fn generic_opt(c: boolean, w: text) { v: Res? = mk(1); a = mk(2); gen_opt(v, a, c); a.id = 80; assert_eq(ids(v), w, "generic_opt"); }
+#test
+fn test_generic_opt() { for _ in 0..3 { generic_opt(true, "2n2"); generic_opt(false, "null"); } }
+
+fn param_opt(q: &Res?, c: boolean) { q = if c { mkn(true, 6) } else { mkn(false, 6) ?? Res { id: 4, note: "four" } }; }
+fn p_opt(c: boolean, w: text) { v: Res? = null; param_opt(v, c); assert_eq(ids(v), w, "p_opt"); }
+#test
+fn test_p_opt() { for _ in 0..3 { p_opt(true, "6n6"); p_opt(false, "4four"); } }
+
+fn deep(q: &Res, n: integer) { q = if n == 0 { mk(40) } else { r = &q; r = if n > 1 { mk(41) } else { idr(q) }; mk(n) }; }
+fn deeper(w: text, n: integer) { v = mk(1); deep(v, n); assert_eq(ids(v), w, "deep"); }
+#test
+fn test_deeper() { for _ in 0..3 { deeper("40n40", 0); deeper("1n1", 1); deeper("2n2", 2); } }
+
+fn matched(n: integer, w: text) { v = mk(1); q = &v; q = match n { 1 => mk(2), 2 => Res { id: 3, note: "t" }, 3 => { z = mk(5); z.id += 1; z }, _ => idr(q) }; assert_eq(ids(v), w, "matched"); }
+#test
+fn test_matched() { for _ in 0..3 { matched(1, "2n2"); matched(2, "3t"); matched(3, "6n5"); matched(4, "1n1"); } }
+
+fn closed(c: boolean, w: text) { v = mk(1); f = fn(n: integer) -> Res { mk(n + v.id) }; q = &v; q = if c { f(5) } else { f(6) }; assert_eq(ids(q), w, "closed"); }
+#test
+fn test_closed() { for _ in 0..3 { closed(true, "6n6"); closed(false, "7n7"); } }

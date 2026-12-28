@@ -1,0 +1,83 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A VECTOR A CALL ANSWERS RUNS ITS ELEMENTS' HOOKS WHERE THE FUNCTION THAT BOUND IT ENDS, HOWEVER
+// OFTEN THAT FUNCTION IS ENTERED (`@FR-H-Drop`, `@FR-R-WorkBuffer`'s result clause).  Entered
+// again and again, a function may be handed the buffer of its call's result by its caller; the
+// store then outlives the call, and no release of the caller's runs a hook, so a buffer whose
+// elements own a droppable stays the function's.
+//
+// The axes: how the result is read (its length, an element, a walk, a walk of the call itself, an
+// early return, a branch), what it holds (the droppable, vectors of it, structs of it), and how the
+// function is entered (a loop, a `while`, one function further, three calls in a row).  The last two
+// lines of the table are controls: a vector built in the function, and the calls outside a loop.
+//
+// @falsified-at: 6965a4c245 — by hand: `length: got , want 11 12 21 22 31 32`, on both backends.
+//   CHANNEL: the asserts (each compares the whole trace).
+//   ARMED: no instrument — each hook writes this cell's trace file.
+//   WITNESS: each message prints the trace.
+//   HOLDS: `built` and the calls in a row answer the same there.
+
+struct Dr { n: integer }
+struct Holder { items: vector<Dr>, k: integer }
+
+operator drop(self: Dr) { put("{file(trace_path()).content() ?? ""}{self.n} "); }
+
+fn trace_path() -> text { "loft_3138_trace.tmp" }
+
+fn put(s: text) {
+  bytes: vector<u8> = [];
+  for c in s { bytes += [c as u8 ?? 0]; }
+  assert(write_bytes(trace_path(), bytes), "the trace is written");
+}
+
+fn pair(q: integer) -> vector<Dr> { [Dr { n: q * 10 + 1 }, Dr { n: q * 10 + 2 }] }
+fn nest(q: integer) -> vector<vector<Dr>> { [pair(q)] }
+fn holders(q: integer) -> vector<Holder> { [Holder { items: pair(q), k: q }] }
+
+fn by_length(i: integer) -> integer { v = pair(i); len(v) }
+fn by_element(i: integer) -> integer { v = pair(i); v[0]!.n }
+fn by_walk(i: integer) -> integer { v = pair(i); s = 0; for x in v { s += x.n; } s }
+fn by_call_walk(i: integer) -> integer { s = 0; for x in pair(i) { s += x.n; } s }
+fn by_early(i: integer) -> integer { v = pair(i); if i == 2 { return 1; } len(v) }
+fn by_branch(i: integer) -> integer { if i > 0 { v = pair(i); len(v) } else { 0 } }
+fn by_nest(i: integer) -> integer { v = nest(i); len(v) }
+fn by_holder(i: integer) -> integer { v = holders(i); len(v) }
+fn built(i: integer) -> integer { v = [Dr { n: i * 10 + 1 }, Dr { n: i * 10 + 2 }]; len(v) }
+fn further(i: integer) -> integer { by_length(i) + 0 }
+
+fn told(shape: text) {
+  assert_eq(file(trace_path()).content() ?? "", "11 12 21 22 31 32 ", shape);
+  put("");
+}
+
+fn main() {
+  put("");
+  n = 0;
+  for i in 1..4 { n += by_length(i); }
+  told("length");
+  for i in 1..4 { n += by_element(i); }
+  told("element");
+  for i in 1..4 { n += by_walk(i); }
+  told("walk");
+  for i in 1..4 { n += by_call_walk(i); }
+  told("walk of the call");
+  for i in 1..4 { n += by_early(i); }
+  told("early return");
+  for i in 1..4 { n += by_branch(i); }
+  told("branch");
+  for i in 1..4 { n += by_nest(i); }
+  told("vector of vectors");
+  for i in 1..4 { n += by_holder(i); }
+  told("vector of structs");
+  for i in 1..4 { n += further(i); }
+  told("one function further");
+  at = 1;
+  while at < 4 { n += by_length(at); at += 1; }
+  told("while");
+  for i in 1..4 { n += built(i); }
+  told("built in the function");
+  // 6 + 63 + 129 + 129 + 5 + 6 + 3 + 3 + 6 + 6 + 6
+  assert_eq(n, 362, "the values read");
+  _ = delete(trace_path());
+}

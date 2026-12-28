@@ -1,0 +1,157 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3098, `@FR-R-BoundAppend` — `r = f(); k += r` is appended where the call makes it, also where the
+// elements run a drop hook.  The rewrite takes the bind of `r` away; `r` still named the call's
+// buffer, the elements were released through it, and the compiler stopped on a local with no place.
+//
+// Axes it MOVES: the length (0, 1, 2), what stands between the bind and the append, a loop, two
+// appends in one block, an arm, an element that holds the droppable one level down, the target (a
+// local, one that is returned, a parameter), a way out after the append, a bind that is given
+// another value later (which the rule leaves alone).
+//
+// `L<n>` is the length after the append and `<id>` a release, in the order they happen.
+//
+// Cross-backend; `main` runs every cell so the leak gate reads the file.
+//
+// @falsified-at: 54be50fcee — interpret exit 1 -> 0, native exit 101 -> 0: the compiler stops there
+//   CHANNEL: the compiler's own stop (`Incorrect var r`), so no function of the file runs.
+//   WITNESS: the stop comes back with the cure undone; the assertions then read each trace.
+//   HOLDS: `rebound`, whose bind the rule leaves alone, compiles by itself on both builds.
+fn trace_path() -> text { return "loft_3098_release_trace.tmp"; }
+
+fn note(s: text) {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  if cur != "" { cur += ","; }
+  cur += s;
+  bytes: vector<u8> = [];
+  for c in cur { bytes += [c as u8 ?? 0]; }
+  if !write_bytes(trace_path(), bytes) { println("trace write failed"); }
+}
+
+fn drain() -> text {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  empty: vector<u8> = [];
+  if !write_bytes(trace_path(), empty) { println("trace clear failed"); }
+  return cur;
+}
+
+fn check(got: text, want: text) { assert(got == want, "got {got}, want {want}"); }
+
+struct H3098 { id: integer }
+operator drop(self: H3098) { note("{self.id}"); }
+struct W3098 { h: H3098, b: integer }
+fn none3098(n: integer) -> vector<H3098> { v: vector<H3098> = []; if n > 9 { v += [H3098 { id: n }]; } v }
+fn held_list3098(n: integer) -> vector<W3098> { [W3098 { h: H3098 { id: n }, b: 1 }] }
+fn joined3098() -> vector<H3098> { k: vector<H3098> = []; r = two3098(1); k += r; k }
+fn add3098(k: vector<H3098>) { r = two3098(1); k += r; }
+fn early3098(c: boolean) -> integer {
+  k: vector<H3098> = [];
+  r = two3098(1);
+  k += r;
+  if c { return 5; }
+  q = two3098(4);
+  k += q;
+  len(k)
+}
+fn two3098(n: integer) -> vector<H3098> { [H3098 { id: n }, H3098 { id: n + 1 }] }
+fn maybe3098(n: integer) -> vector<H3098>? { if n > 5 { return null; } [H3098 { id: n }] }
+
+fn plain3098() {
+  k: vector<H3098> = [];
+  r = two3098(1);
+  k += r;
+  note("L{len(k)}");
+}
+fn length_between3098() {
+  k: vector<H3098> = [];
+  r = two3098(1);
+  n = len(r);
+  k += r;
+  note("L{len(k)}N{n}");
+}
+fn rounds3098() {
+  k: vector<H3098> = [];
+  for i in 0..2 {
+    r = two3098(i * 2);
+    k += r;
+  }
+  note("L{len(k)}");
+}
+fn twice3098() {
+  k: vector<H3098> = [];
+  r = two3098(1);
+  k += r;
+  q = two3098(4);
+  k += q;
+  note("L{len(k)}");
+}
+fn in_an_arm3098() {
+  k: vector<H3098> = [];
+  if len(k) == 0 {
+    r = two3098(1);
+    k += r;
+  }
+  note("L{len(k)}");
+}
+fn empty3098() {
+  k: vector<H3098> = [H3098 { id: 7 }];
+  r = none3098(1);
+  k += r;
+  note("L{len(k)}");
+}
+fn held3098() {
+  k: vector<W3098> = [];
+  r = held_list3098(4);
+  k += r;
+  note("L{len(k)}");
+}
+fn answered3098() {
+  k = joined3098();
+  note("L{len(k)}");
+}
+fn parameter3098() {
+  k: vector<H3098> = [H3098 { id: 9 }];
+  add3098(k);
+  note("L{len(k)}");
+}
+fn leaves3098() {
+  note("A{early3098(true)}");
+  note("A{early3098(false)}");
+}
+fn rebound3098() {
+  k: vector<H3098> = [];
+  r = two3098(1);
+  k += r;
+  r = two3098(4);
+  note("L{len(k)}{len(r)}");
+}
+
+fn test_plain() { _was = drain(); plain3098(); check(drain(), "L2,1,2"); }
+fn test_length_between() { _was = drain(); length_between3098(); check(drain(), "L2N2,1,2"); }
+fn test_rounds() { _was = drain(); rounds3098(); check(drain(), "L4,0,1,2,3"); }
+fn test_twice() { _was = drain(); twice3098(); check(drain(), "L4,1,2,4,5"); }
+fn test_in_an_arm() { _was = drain(); in_an_arm3098(); check(drain(), "L2,1,2"); }
+fn test_empty() { _was = drain(); empty3098(); check(drain(), "L1,7"); }
+fn test_held() { _was = drain(); held3098(); check(drain(), "L1,4"); }
+fn test_answered() { _was = drain(); answered3098(); check(drain(), "L2,1,2"); }
+fn test_parameter() { _was = drain(); parameter3098(); check(drain(), "L3,9,1,2"); }
+fn test_leaves() { _was = drain(); leaves3098(); check(drain(), "1,2,A5,1,2,4,5,A4"); }
+fn test_rebound() { _was = drain(); rebound3098(); check(drain(), "L22,4,5,1,2"); }
+
+fn main() {
+  test_plain();
+  test_length_between();
+  test_rounds();
+  test_twice();
+  test_in_an_arm();
+  test_empty();
+  test_held();
+  test_answered();
+  test_parameter();
+  test_leaves();
+  test_rebound();
+  _d = delete(trace_path());
+}

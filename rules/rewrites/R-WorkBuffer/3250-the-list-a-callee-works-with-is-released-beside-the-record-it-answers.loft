@@ -1,0 +1,128 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3250, `@FR-R-WorkBuffer`, `@FR-O-Complete` — THE LIST A CALLEE WORKS WITH IS RELEASED BY THE
+// FRAME THAT LENT IT, whatever holds the record the same call answers.
+// `fn total(n) -> Sum { v: vector<integer> = []; …; Sum { n: len(v) } }`: the caller hands a buffer
+// for the answer and one for `v`, and only the first of them is the store of `s = total(3)`.
+//
+// Axes it MOVES: how many lists the callee works with (one, two) and of what; what the answer is
+// (a record, a record with a list, an enum with fields, a list); where the call stands (a bind, a
+// loop, an arm, a local built from itself, a `return`, a function that hands on what another
+// answered, an argument); an early return in the callee.
+// Axes it HOLDS FIXED: lists of scalars, which are the lists a caller lends.
+// Values by hand: `total(n)` counts 0..n, so n; `twice(n)` adds n and 2n; `kept(n)` holds n
+// elements 0..n and n; `evens(n)` holds n elements.
+//
+// @falsified-at: 4f46e552e7 — interpret exit 1 -> 0, native exit 1 -> 0
+//   CHANNEL: the leak check reports lists still live when the program ends, on both backends.
+//   ARMED: LOFT_LEAK_CHECK=1 LOFT_NATIVE_LEAK_CHECK=1 LOFT_POISON=1.
+//   HOLDS: every assertion passes on both backends, nothing leaks, nothing is freed twice.
+
+struct Sum { n: integer }
+struct Kept { items: vector<integer>, n: integer }
+enum Shape { Dot { at: integer }, Line { from: integer, to: integer } }
+
+fn total(n: integer) -> Sum {
+  v: vector<integer> = [];
+  for i in 0..n { v += [i]; }
+  Sum { n: len(v) }
+}
+
+fn twice(n: integer) -> Sum {
+  v: vector<integer> = [];
+  w: vector<float> = [];
+  for _i in 0..n { v += [1]; w += [1.0, 2.0]; }
+  Sum { n: len(v) + len(w) }
+}
+
+fn kept(n: integer) -> Kept {
+  seen: vector<boolean> = [];
+  out: vector<integer> = [];
+  for i in 0..n { seen += [true]; out += [i]; }
+  return Kept { items: out, n: len(seen) };
+}
+
+fn early(n: integer) -> Sum {
+  if n < 0 { return Sum { n: -1 }; }
+  v: vector<integer> = [];
+  for i in 0..n { v += [i]; }
+  return Sum { n: len(v) };
+}
+
+fn shape(n: integer) -> Shape {
+  v: vector<integer> = [];
+  for i in 0..n { v += [i]; }
+  Line { from: 1, to: len(v) }
+}
+
+fn evens(n: integer) -> vector<integer> {
+  v: vector<integer> = [];
+  for i in 0..n { v += [i * 2]; }
+  out: vector<integer> = [];
+  for i in 0..len(v) { out += [v[i]!]; }
+  return out;
+}
+
+fn next(s: Sum) -> Sum {
+  v: vector<integer> = [];
+  for i in 0..s.n { v += [i]; }
+  Sum { n: len(v) + 1 }
+}
+
+fn handed_on(n: integer) -> Sum { return total(n); }
+fn read_from(n: integer) -> Sum { return Sum { n: total(n).n + 1 }; }
+fn stepped(s: Sum) -> integer { t = next(s); t = next(t); t.n }
+fn count(s: Sum) -> integer { s.n }
+
+fn bound() { s = total(3); assert(s.n == 3, "bound"); }
+fn two_lists() { s = twice(3); assert(s.n == 9, "two lists"); }
+fn with_a_list() {
+  k = kept(4);
+  assert(k.n == 4 && len(k.items) == 4 && k.items[3]! == 3, "a list in the record");
+}
+fn an_enum() {
+  s = shape(5);
+  far = match s { Dot { at } => at, Line { to } => to };
+  assert(far == 5, "an enum");
+}
+fn a_list() { e = evens(3); assert(len(e) == 3 && e[2]! == 4, "a list"); }
+fn left_early(n: integer, want: integer) { s = early(n); assert(s.n == want, "early {n}"); }
+fn in_an_arm(p: boolean) {
+  s = if p { total(2) } else { twice(1) };
+  assert(s.n == if p { 2 } else { 3 }, "in an arm {p}");
+}
+fn in_a_loop() {
+  sum = 0;
+  for i in 0..4 { s = total(i); sum += s.n; }
+  assert(sum == 6, "in a loop");
+}
+fn bound_again() { s = total(2); first = s.n; s = total(5); assert(first == 2 && s.n == 5, "bound again"); }
+fn both_kinds() { s = total(2); t = total(4); assert(s.n == 2 && t.n == 4, "two at a time"); }
+fn through_another() {
+  s = handed_on(3);
+  t = read_from(3);
+  assert(s.n == 3 && t.n == 4, "through another");
+}
+fn from_itself() { s = total(1); assert(stepped(s) == 3 && s.n == 1, "a local built from itself"); }
+fn an_argument() { assert(count(total(6)) == 6, "an argument"); }
+
+fn main() {
+  for _i in 0..3 {
+    bound();
+    two_lists();
+    with_a_list();
+    an_enum();
+    a_list();
+    left_early(-1, -1);
+    left_early(2, 2);
+    in_an_arm(true);
+    in_an_arm(false);
+    in_a_loop();
+    bound_again();
+    both_kinds();
+    through_another();
+    from_itself();
+    an_argument();
+  }
+}

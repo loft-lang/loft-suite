@@ -1,0 +1,168 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-H-Drop`: a `match` arm that is one statement without braces releases what that statement
+// displaces or discards, where it does so, as the same statement in braces does (loft#3051).  The
+// arm stood without a list of statements around it, and the releases are written into lists: a
+// record built again in place lost its hook, a vector handed to a call kept its elements' hooks for
+// ever, and a vector bound from a call that reads it came back empty in a loop.
+//
+// Each trace is written out by hand from the rule and compared whole; the twin in braces is held to
+// the same trace.  The displacing forms: a call, a literal, a record holding a record and a vector,
+// a vector's call, literal and append; the discarding ones: a record and a vector given to a call.
+//
+// @falsified-at: f5688e67f3 — interpret exit 1 -> 0, interpret 7 assertion failures -> 0, native exit 1 -> 0, native 14 assertion failures -> 0
+//   CHANNEL: the asserts, on the trace the hooks leave.  ARMED: LOFT_LEAK_CHECK=1 LOFT_NATIVE_LEAK_CHECK=1.
+//   WITNESS: `given: s0,d0,v1,s2,d2,v3,e`: the vectors' elements run no hook.
+//   HOLDS: both trees compile the file; every twin in braces, and `call` and `record`, pass on both.
+
+struct Res { id: integer }
+struct Held { r: Res, v: vector<integer> }
+
+fn trace_path() -> text { "{temp_dir() ?? "/tmp"}/loft_suite_3051.trace" }
+
+fn note(s: text) {
+  f = file(trace_path());
+  had = if f.exists() { f.content() } else { "" };
+  f.write(if had == "" { s } else { had + "," + s });
+}
+
+operator drop(self: Res) { note("d{self.id}"); }
+
+fn traced(what: text, want: text) {
+  got = file(trace_path()).content();
+  delete(trace_path());
+  assert(got == want, "{what}: {got}");
+}
+
+fn mk(id: integer) -> Res { Res { id: id } }
+fn less(r: Res) -> Res { Res { id: r.id - 1 } }
+fn less_held(h: Held) -> Held { Held { r: Res { id: h.r.id - 1 }, v: h.v + [1] } }
+fn many(id: integer) -> vector<Res> { [Res { id: id }] }
+fn less_all(v: vector<Res>) -> vector<Res> { [for r in v { Res { id: r.id - 1 } }] }
+fn show(r: Res) { note("s{r.id}"); }
+fn show_all(v: vector<Res>) { note("v{v[0].id}"); }
+
+fn by_call() { r = Res { id: 9 }; for i in 0..4 { match i % 2 { 0 => r = less(r), _ => {} } } note("e{r.id}"); }
+fn by_call_braced() { r = Res { id: 9 }; for i in 0..4 { match i % 2 { 0 => { r = less(r); }, _ => {} } } note("e{r.id}"); }
+fn by_literal() { r = Res { id: 9 }; for i in 0..4 { match i % 2 { 0 => r = mk(i), _ => r = Res { id: 50 + i } } } note("e{r.id}"); }
+fn by_literal_braced() { r = Res { id: 9 }; for i in 0..4 { match i % 2 { 0 => { r = mk(i); }, _ => { r = Res { id: 50 + i }; } } } note("e{r.id}"); }
+fn by_literal_once() { r = Res { id: 9 }; k = r.id; match k { 9 => r = Res { id: 5 }, _ => {} } note("e{r.id}"); }
+fn by_literal_once_braced() { r = Res { id: 9 }; k = r.id; match k { 9 => { r = Res { id: 5 }; }, _ => {} } note("e{r.id}"); }
+fn by_record() { h = Held { r: Res { id: 9 }, v: [] }; for i in 0..4 { match i % 2 { 0 => h = less_held(h), _ => {} } } note("e{h.r.id}{h.v}"); }
+fn by_record_braced() { h = Held { r: Res { id: 9 }, v: [] }; for i in 0..4 { match i % 2 { 0 => { h = less_held(h); }, _ => {} } } note("e{h.r.id}{h.v}"); }
+fn by_vector() { v = [Res { id: 5 }]; for i in 0..3 { match i { 0 => v = less_all(v), 1 => v = [Res { id: 70 }], _ => v += [Res { id: 80 }] } } note("e{len(v)}"); }
+fn by_vector_braced() { v = [Res { id: 5 }]; for i in 0..3 { match i { 0 => { v = less_all(v); }, 1 => { v = [Res { id: 70 }]; }, _ => { v += [Res { id: 80 }]; } } } note("e{len(v)}"); }
+fn by_vector_feeds() { v = [Res { id: 5 }]; for i in 0..4 { match i % 2 { 0 => v = less_all(v), _ => {} } } note("e{len(v)}"); }
+fn by_vector_feeds_braced() { v = [Res { id: 5 }]; for i in 0..4 { match i % 2 { 0 => { v = less_all(v); }, _ => {} } } note("e{len(v)}"); }
+fn by_given() { for i in 0..4 { match i % 2 { 0 => show(mk(i)), _ => show_all(many(i)) } } note("e"); }
+fn by_given_braced() { for i in 0..4 { match i % 2 { 0 => { show(mk(i)); }, _ => { show_all(many(i)); } } } note("e"); }
+fn by_given_once() { k = len(many(4)); match k { 1 => show_all(many(7)), _ => show(mk(8)) } note("e"); }
+fn by_given_once_braced() { k = len(many(4)); match k { 1 => { show_all(many(7)); }, _ => { show(mk(8)); } } note("e"); }
+
+fn test_call() {
+  delete(trace_path());
+  by_call();
+  traced("call", "d9,d8,e7,d7");
+}
+
+fn test_call_braced() {
+  delete(trace_path());
+  by_call_braced();
+  traced("call_braced", "d9,d8,e7,d7");
+}
+
+fn test_literal() {
+  delete(trace_path());
+  by_literal();
+  traced("literal", "d9,d0,d51,d2,e53,d53");
+}
+
+fn test_literal_braced() {
+  delete(trace_path());
+  by_literal_braced();
+  traced("literal_braced", "d9,d0,d51,d2,e53,d53");
+}
+
+fn test_literal_once() {
+  delete(trace_path());
+  by_literal_once();
+  traced("literal_once", "d9,e5,d5");
+}
+
+fn test_literal_once_braced() {
+  delete(trace_path());
+  by_literal_once_braced();
+  traced("literal_once_braced", "d9,e5,d5");
+}
+
+fn test_record() {
+  delete(trace_path());
+  by_record();
+  traced("record", "d9,d8,e7[1,1],d7");
+}
+
+fn test_record_braced() {
+  delete(trace_path());
+  by_record_braced();
+  traced("record_braced", "d9,d8,e7[1,1],d7");
+}
+
+fn test_vector() {
+  delete(trace_path());
+  by_vector();
+  traced("vector", "d5,d4,e2,d70,d80");
+}
+
+fn test_vector_braced() {
+  delete(trace_path());
+  by_vector_braced();
+  traced("vector_braced", "d5,d4,e2,d70,d80");
+}
+
+fn test_vector_feeds() {
+  delete(trace_path());
+  by_vector_feeds();
+  traced("vector_feeds", "d5,d4,e1,d3");
+}
+
+fn test_vector_feeds_braced() {
+  delete(trace_path());
+  by_vector_feeds_braced();
+  traced("vector_feeds_braced", "d5,d4,e1,d3");
+}
+
+fn test_given() {
+  delete(trace_path());
+  by_given();
+  traced("given", "s0,d0,v1,d1,s2,d2,v3,d3,e");
+}
+
+fn test_given_braced() {
+  delete(trace_path());
+  by_given_braced();
+  traced("given_braced", "s0,d0,v1,d1,s2,d2,v3,d3,e");
+}
+
+fn test_given_once() {
+  delete(trace_path());
+  by_given_once();
+  traced("given_once", "d4,v7,d7,e");
+}
+
+fn test_given_once_braced() {
+  delete(trace_path());
+  by_given_once_braced();
+  traced("given_once_braced", "d4,v7,d7,e");
+}
+
+fn lower(v: vector<integer>) -> vector<integer> { [for x in v { x - 1 }] }
+
+fn test_the_store_is_not_handed_to_its_reader() {
+  v = [5, 6, 7];
+  for i in 0..4 { match i % 2 { 0 => v = [for x in v { x - 1 }], _ => {} } }
+  assert("{v}" == "[3,4,5]", "built: {v}");
+  w = [5, 6, 7];
+  for i in 0..4 { match i % 2 { 0 => w = lower(w), _ => {} } }
+  assert("{w}" == "[3,4,5]", "called: {w}");
+}

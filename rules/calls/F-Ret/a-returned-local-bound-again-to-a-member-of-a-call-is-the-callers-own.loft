@@ -1,0 +1,128 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @catches: LOFT_NO_BUFFER_MEMBER_COPY
+//
+// `@FR-F-Ret`, `@FR-B-Copy` — a local that a function answers is the caller's own value, also
+// where it was bound again to a collection read out of a call's answer (`w = [x]; if c { w =
+// mb(x).xs; } w`).  That answer ends with the statement, so the bind copies the collection.
+//
+// Each cell answers twice, builds a list that takes the memory a released answer leaves, and
+// answers again: a view of a released store reads right until then.
+//
+// Moved: how the second bind is reached (one branch, both, a `match` arm, a loop that binds more
+// than once), what is read (numbers, texts, records, a hash, a sorted list, a member two deep),
+// whose answer it is (a call, a method), and how the local leaves (the tail, an early `return`,
+// through `??`).
+//
+// @falsified-at: 0a8367dad0 — by hand, `LOFT_NO_BUFFER_MEMBER_COPY=1`, which binds as that build
+//   does: four of the eight tests fail, on both backends.  With the cure all pass.
+// ARMED: no instrument.  Under `LOFT_POISON=1` with the leak checks the control fails five.
+// CHANNEL: the answers.
+// WITNESS: `whole` answers [] [] [1,2,3,4,5,6] [9,9] for [7,7] [8,8] [1,2,3,4,5,6] [9,9], and so
+//   does `looped`; `words` answers texts that are no texts, `records` an empty list.
+// HOLDS: the early return, the join, the member two deep and the method, in their values.
+//
+struct Pt { a: integer, s: text }
+struct Bx { xs: vector<integer>, ts: vector<text>, ps: vector<Pt>, n: integer }
+struct Wr { a: Bx, n: integer }
+struct Hh { h: hash<Pt[a]>, n: integer }
+
+struct Ho { o: sorted<Pt[a]>, n: integer }
+
+fn mb(x: integer) -> Bx { Bx { xs: [x, x], ts: ["t{x}", "u{x}"], ps: [Pt { a: x, s: "p{x}" }], n: 3 } }
+
+fn mw(x: integer) -> Wr { Wr { a: mb(x), n: 1 } }
+
+fn mh(x: integer) -> Hh { Hh { h: [Pt { a: x, s: "h{x}" }], n: 2 } }
+
+fn mo(x: integer) -> Ho { Ho { o: [Pt { a: x, s: "o{x}" }], n: 2 } }
+
+fn twin(self: Bx, x: integer) -> Bx { mb(self.n + x) }
+
+fn whole(x: integer, c: boolean) -> vector<integer> { w = [x]; if c { w = mb(x).xs; } w }
+
+fn either(x: integer, c: boolean) -> vector<integer> { w = [x]; if c { w = mb(x).xs; } else { w = mb(x + 1).xs; } w }
+
+fn matched(x: integer, k: integer) -> vector<integer> { w = [x]; match k { 0 => { w = mb(x).xs; }, 1 => { w = [k]; }, _ => { w += [k]; } } w }
+
+fn looped(x: integer, n: integer) -> vector<integer> { w = [x]; for i in 0..n { w = mb(x + i).xs; } w }
+
+fn words(x: integer, c: boolean) -> vector<text> { w = ["n{x}"]; if c { w = mb(x).ts; } w }
+
+fn records(x: integer, c: boolean) -> vector<Pt> { w = [Pt { a: 0, s: "z" }]; if c { w = mb(x).ps; } w }
+
+fn hashed(x: integer, c: boolean) -> hash<Pt[a]> { w: hash<Pt[a]> = [Pt { a: 0, s: "z" }]; if c { w = mh(x).h; } w }
+
+fn ordered(x: integer, c: boolean) -> sorted<Pt[a]> { w: sorted<Pt[a]> = [Pt { a: 0, s: "z" }]; if c { w = mo(x).o; } w }
+
+fn deep(x: integer, c: boolean) -> vector<integer> { w = [x]; if c { w = mw(x).a.xs; } w }
+
+fn early(x: integer, c: boolean) -> vector<integer> { w = [x]; if c { w = mb(x).xs; return w; } w += [1]; w }
+
+fn joined(x: integer, c: boolean) -> vector<integer> { w = [x]; if c { w = mb(x).xs; } n: vector<integer>? = null; n ?? w }
+
+fn method(b: Bx, x: integer, c: boolean) -> vector<integer> { w = [x]; if c { w = b.twin(x).xs; } w }
+
+fn declared(x: integer, c: boolean) -> vector<integer> { w: vector<integer> = []; if c { w = mb(x).xs; } w }
+
+// Two answers, a list that takes the memory of a released one, and a third answer.
+#test
+fn a_branch_that_rebinds_it() {
+  a = whole(7, true); b = whole(8, true); d = [1, 2, 3, 4, 5, 6]; e = whole(9, true);
+  assert("{a} {b} {d} {e}" == "[7,7] [8,8] [1,2,3,4,5,6] [9,9]", "whole: {a} {b} {d} {e}");
+  assert("{whole(7, false)}" == "[7]", "whole, not taken");
+  a = either(7, true); b = either(7, false); d = [1, 2, 3, 4, 5, 6]; e = either(9, false);
+  assert("{a} {b} {d} {e}" == "[7,7] [8,8] [1,2,3,4,5,6] [10,10]", "either: {a} {b} {d} {e}");
+  a = declared(7, true); b = declared(8, true); d = [1, 2, 3, 4, 5, 6]; e = declared(9, false);
+  assert("{a} {b} {d} {e}" == "[7,7] [8,8] [1,2,3,4,5,6] []", "declared: {a} {b} {d} {e}");
+}
+
+#test
+fn a_match_arm_and_a_loop_that_rebind_it() {
+  a = matched(7, 0); b = matched(8, 0); d = [1, 2, 3, 4, 5, 6]; e = matched(9, 1); f = matched(9, 2);
+  assert("{a} {b} {d} {e} {f}" == "[7,7] [8,8] [1,2,3,4,5,6] [1] [9,2]", "matched: {a} {b} {d} {e} {f}");
+  a = looped(7, 1); b = looped(8, 3); d = [1, 2, 3, 4, 5, 6]; e = looped(9, 0);
+  assert("{a} {b} {d} {e}" == "[7,7] [10,10] [1,2,3,4,5,6] [9]", "looped: {a} {b} {d} {e}");
+}
+
+#test
+fn texts() {
+  a = words(7, true); b = words(8, true); d = ["x", "y", "z", "q"]; e = words(9, false);
+  assert("{a} {b} {d} {e}" == "[\"t7\",\"u7\"] [\"t8\",\"u8\"] [\"x\",\"y\",\"z\",\"q\"] [\"n9\"]", "texts: {a} {b} {d} {e}");
+}
+
+#test
+fn records_of_a_struct() {
+  a = records(7, true); b = records(8, true); d = [Pt { a: 1, s: "d" }, Pt { a: 2, s: "e" }]; e = records(9, false);
+  assert("{a[0]!.a}{a[0]!.s} {b[0]!.a}{b[0]!.s} {len(a)}{len(b)}" == "7p7 8p8 11", "records: {a} {b}");
+  assert("{d[1]!.s} {e[0]!.s} {len(e)}" == "e z 1", "records beside: {d} {e}");
+}
+
+#test
+fn a_hash() {
+  a = hashed(7, true); b = hashed(8, true); d = [Pt { a: 1, s: "d" }, Pt { a: 2, s: "e" }]; e = hashed(9, false);
+  assert("{a[7]!.s} {b[8]!.s} {d[1]!.s} {e[0]!.s} {len(a)}{len(b)}{len(e)}" == "h7 h8 e z 111", "hashed");
+}
+
+#test
+fn a_sorted_list() {
+  a = ordered(7, true); b = ordered(8, true); d = [Pt { a: 1, s: "d" }, Pt { a: 2, s: "e" }]; e = ordered(9, false);
+  assert("{a[7]!.s} {b[8]!.s} {d[1]!.s} {e[0]!.s} {len(a)}{len(b)}{len(e)}" == "o7 o8 e z 111", "ordered");
+}
+
+#test
+fn a_member_two_deep_and_a_method() {
+  a = deep(7, true); b = deep(8, true); d = [1, 2, 3, 4, 5, 6]; e = deep(9, false);
+  assert("{a} {b} {d} {e}" == "[7,7] [8,8] [1,2,3,4,5,6] [9]", "deep: {a} {b} {d} {e}");
+  k = mb(1);
+  a = method(k, 7, true); b = method(k, 8, true); d = [1, 2, 3, 4, 5, 6]; e = method(k, 9, false);
+  assert("{a} {b} {d} {e} {k.xs}" == "[10,10] [11,11] [1,2,3,4,5,6] [9] [1,1]", "method: {a} {b} {d} {e} {k.xs}");
+}
+
+#test
+fn an_early_return_and_a_join() {
+  a = early(7, true); b = early(8, true); d = [1, 2, 3, 4, 5, 6]; e = early(9, false);
+  assert("{a} {b} {d} {e}" == "[7,7] [8,8] [1,2,3,4,5,6] [9,1]", "early: {a} {b} {d} {e}");
+  a = joined(7, true); b = joined(8, true); d = [1, 2, 3, 4, 5, 6]; e = joined(9, false);
+  assert("{a} {b} {d} {e}" == "[7,7] [8,8] [1,2,3,4,5,6] [9]", "joined: {a} {b} {d} {e}");
+}

@@ -1,0 +1,86 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// AN ARM THAT ANSWERS A PLACE OF A PARAMETER IS THE CALLER'S COPY (loft#3021).
+//
+// `match n { 0 => pass(mk(4)), _ => e.items[0]! }` answers a fresh record on one arm and an element
+// of the caller's own record on the other (@FR-F-Ret).  The arms are bound to one return temp:
+// it copies what a call may hand back, and it names the parameter's element as it is, for the
+// caller's bind to copy (@FR-B-Copy).  Both backends read that choice in one place
+// (@FR-O-NoDiverge).  An element of a LOCAL ends with the frame, so it leaves as a copy.
+//
+// Axes it MOVES: what the arm answers (a call's answer, a field, an element, a keyed element, an
+// element of a local, a plain bind, a link), who writes afterwards (the caller through the answer, the
+// caller through the source), whether the answer is named.  Every value is the one the place held
+// at the call.
+//
+// CHANNEL: the asserts on both backends.  ARMED: no instrument.
+// @falsified-at: none — a conformance guard; every cell answers as hand-computed on f5688e67f3 too,
+//   interpret and native.  What moved is a store, not a value: the interpreter copied the
+//   parameter's place where the C did not, which `scripts/bind_census.py --check` reports.
+
+struct Ex { v: integer, s: text }
+struct K { by: hash<Ex[s]> }
+struct E { items: vector<Ex>, one: Ex, k: K }
+
+fn mk() -> E {
+  E { items: [Ex { v: 3, s: "t" }, Ex { v: 4, s: "u" }], one: Ex { v: 7, s: "o" }, k: K { by: [Ex { v: 8, s: "k" }] } }
+}
+fn pass(x: Ex) -> Ex { if x.v > 100 { return Ex { v: 0, s: "big" }; } x }
+fn named(e: E, k: integer) -> Ex { Ex { v: k + 0 * len(e.items), s: "n" } }
+
+fn arms(e: E, n: integer) -> Ex {
+  match n {
+    0 => pass(named(e, 4)),
+    1 => e.one,
+    2 => { if e.items[0]!.v > 1 { return pass(named(e, 5)); } e.items[0]! },
+    3 => { l = mk(); l.items[1]! },
+    4 => { l = mk(); l.one },
+    5 => { l = e.items[1]!; e.items[1]!.v = 44; l },
+    6 => { l = &e.one; l },
+    7 => e.k.by["k"]!,
+    _ => e.items[0]!
+  }
+}
+
+// The answer, then the answer after the source was written and the source after the answer was.
+fn apart(n: integer) -> text {
+  e = mk();
+  a = arms(e, n);
+  was = a.v;
+  a.v = 50;
+  kept = "{e.items[0]!.v != 50 && e.items[1]!.v != 50 && e.one.v != 50 && e.k.by["k"]!.v != 50}";
+  e.items[0]!.v = 90;
+  e.items[1]!.v = 91;
+  e.one.v = 92;
+  e.k.by["k"]!.v = 93;
+  "{was}{a.s} {a.v} {kept}"
+}
+
+fn in_a_loop() -> text {
+  e = mk();
+  t = 0;
+  for k in 0..18 {
+    r = arms(e, k % 9);
+    r.v += 100;
+    t += r.v;
+  }
+  "{t} {e.items[0]!.v} {e.items[1]!.v} {e.one.v}"
+}
+
+fn test_each_arm() {
+  want = ["4n", "7o", "5n", "4u", "7o", "4u", "7o", "8k", "3t"];
+  for n in 0..9 {
+    got = apart(n);
+    assert(got == "{want[n]!} 50 true", "arm {n}: {got}");
+  }
+}
+fn test_unnamed() {
+  got = "";
+  for n in 0..9 { got += "{arms(mk(), n).v},"; }
+  assert(got == "4,7,5,4,7,4,7,8,3,", "unnamed: {got}");
+}
+// Pass one answers 49 and the 9 hundreds; pass two reads the 44 arm 5 wrote.
+fn test_in_a_loop() { assert(in_a_loop() == "1938 3 44 7", "in_a_loop: {in_a_loop()}"); }
+
+fn main() { test_each_arm(); test_unnamed(); test_in_a_loop(); println("ok"); }

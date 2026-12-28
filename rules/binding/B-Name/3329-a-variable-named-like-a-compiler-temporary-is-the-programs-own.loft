@@ -1,0 +1,309 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A VARIABLE NAMED LIKE A COMPILER TEMPORARY IS THE PROGRAM'S OWN (`@FR-B-Name`, loft#3329).
+// After the compiler has minted a temporary of its own (`_elm_1`, `__work_1`, `__ref_1`,
+// `__vdb_1`, and every other temporary family in `NameKind::Made`), a later plain assignment,
+// typed declaration, pattern capture, loop variable or parameter of the same spelling binds and
+// reads in `NameKind::Written` alone, never colliding with the temporary's slot or type.
+//
+// Values hand-computed:
+//   issue cases: len([[1],[2]])==2 && _elm_1==4; len([P{1},P{2}])==2 && _elm_1==4;
+//   typed `_elm_1: integer = 4` after `[P{1}]` -> "1 4"; `s = "a{1}"; __work_1 = 5` -> "a1 5";
+//   work/buffer families: 18 names summed 1..=18 = 171;
+//   literal/slice/tuple/place families: 46 names summed 1..=46 = 1081;
+//   walk/cursor/par families: 35 names summed 1..=35 = 630;
+//   match/pattern/format/link/null families: 49 names summed 1..=49 = 1225.
+//
+// Cross-backend; `main` runs every cell so the leak gate reads the file.
+//
+// @falsified-at: 1d73436422 — `el_vars::var` defaulted to `NameKind::Spelled`, falling back from
+// `v.names` to `v.made_names`, so `_elm_1 = 4`, `_elm_1: integer = 4` and `__work_1 = 5` after a
+// nested vector literal, record vector literal or format string hit the compiler's temporary and
+// were refused as a type change on both halves of the port.
+// CHANNEL: the absence of a type-change refusal, and the asserts.
+// ARMED: no instrument.
+// WITNESS: each assert message prints the computed values.
+// HOLDS: every cell, on Rust (`--interpret` and `--native`) and both port halves (`lil_vm` and `cgen`).
+
+struct P { a: integer }
+struct Boxed { p: P, label: text }
+enum Choice { Pick { a: integer }, Empty }
+
+fn mk_p(n: integer) -> P { P { a: n } }
+fn mk_text(n: integer) -> text { "t{n}" }
+fn maybe_p(b: boolean) -> P? { if b { P { a: 8 } } else { null } }
+fn bump_link(_plink_1: &integer) { _plink_1 += 1; }
+fn take_value_param(__tp_p: P, __closure: integer) -> integer { __tp_p.a + __closure }
+
+#test
+fn test_issue_3329_nested_and_record_vectors_and_format_buffers() {
+  v1 = [[1], [2]];
+  _elm_1 = 4;
+  assert(len(v1) == 2 && _elm_1 == 4, "nested vec then _elm_1: {len(v1)} {_elm_1}");
+
+  v2 = [P { a: 1 }, P { a: 2 }];
+  _elm_2 = 9;
+  assert(len(v2) == 2 && _elm_2 == 9, "record vec then _elm_2: {len(v2)} {_elm_2}");
+
+  s = "a{1}";
+  __work_1 = 5;
+  assert("{s} {__work_1}" == "a1 5", "format then __work_1: {s} {__work_1}");
+}
+
+#test
+fn test_issue_3329_typed_declaration_after_record_vector_literal() {
+  v = [P { a: 1 }];
+  _elm_1: integer = 4;
+  assert("{v[0].a} {_elm_1}" == "1 4", "typed _elm_1: {v[0].a} {_elm_1}");
+}
+
+#test
+fn test_work_and_buffer_temporary_families() {
+  // Trigger work texts, caller text buffers, record return buffers, vector backings, format
+  // buffers, closures, boxed cells and return buffers first, then bind each temporary family's
+  // spelling to an integer of the program's own.
+  seed_t = "x{mk_text(3)}y";
+  seed_p = mk_p(7);
+  seed_v = [10, 20];
+  box_n = 1;
+  bump = fn(k: integer) -> integer {
+    box_n += k;
+    box_n
+  };
+  assert(bump(2) == 3 && len(seed_t) == 4 && seed_p.a == 7 && len(seed_v) == 2, "seed");
+
+  __work_1 = 1;
+  __work_c1 = 2;
+  __work_p2_1 = 3;
+  __work_ret = 4;
+  __ref_1 = 5;
+  __ref_p2_1 = 6;
+  __retbuf = 7;
+  __retbuf_orig = 8;
+  __ret_copy_1 = 9;
+  __ret_join_1 = 10;
+  __vdb_1 = 11;
+  __fmt_1 = 12;
+  __kvb_1 = 13;
+  __ncc_1 = 14;
+  __stg_p2_1 = 15;
+  ___clos_1 = 16;
+  __held_fn = 17;
+  __bx_box_n = 18;
+  sum = __work_1 + __work_c1 + __work_p2_1 + __work_ret + __ref_1 + __ref_p2_1
+    + __retbuf + __retbuf_orig + __ret_copy_1 + __ret_join_1 + __vdb_1 + __fmt_1
+    + __kvb_1 + __ncc_1 + __stg_p2_1 + ___clos_1 + __held_fn + __bx_box_n;
+  assert(sum == 171 && take_value_param(P { a: 4 }, 6) == 10, "work families: {sum}");
+}
+
+#test
+fn test_literal_slice_tuple_and_place_temporary_families() {
+  // Trigger vector literals, slices, tuple copies, concatenations, discards and updates first.
+  base_v = [10, 20, 30, 40];
+  sl = base_v[1..3];
+  cat = sl + [50];
+  tup = ([1, 2], "ok");
+  _ = mk_p(3);
+  b0 = Boxed { p: P { a: 2 }, label: "a" };
+  b1 = Boxed { label: "b", ..b0 };
+  assert(len(cat) == 3 && len(tup.0) == 2 && b1.p.a == 2 && b1.label == "b" && cat == [20, 30, 50], "seed");
+
+  _elm_1 = 1;
+  _vec_1 = 2;
+  _vector_1 = 3;
+  _lit_1 = 4;
+  _discard_1 = 5;
+  ___1 = 6;
+  _build_src_1 = 7;
+  _build_val_1 = 8;
+  _comp_1 = 9;
+  _concat_1 = 10;
+  _const_view_1 = 11;
+  _field_1 = 12;
+  ___elm_idx_1 = 13;
+  ___place_ix_1 = 14;
+  __place_1 = 15;
+  __vplace_1 = 16;
+  ___vp_ans_1 = 17;
+  ___pans_1 = 18;
+  ___part_1 = 19;
+  _slice_lo_1 = 20;
+  _slice_hi_1 = 21;
+  _slice_len_1 = 22;
+  _slice_elm_1 = 23;
+  _slice_null_1 = 24;
+  _slice_from_1 = 25;
+  _slice_till_1 = 26;
+  _slice_end_1 = 27;
+  _slice_sub_1 = 28;
+  _slice_tuple_1 = 29;
+  _tupcopy_1 = 30;
+  _tuphold_1 = 31;
+  _tsnap_1 = 32;
+  __tup_link_1 = 33;
+  __tcall_1 = 34;
+  __tconv_1 = 35;
+  ___tuple_fn_1 = 36;
+  _tuple_sub_1 = 37;
+  ___veq_1 = 38;
+  _veq_a_1 = 39;
+  _veq_b_1 = 40;
+  _veq_i_1 = 41;
+  _veq_r_1 = 42;
+  _veq_x_1 = 43;
+  _veq_y_1 = 44;
+  _wf_1 = 45;
+  __fwd = 46;
+  sum = _elm_1 + _vec_1 + _vector_1 + _lit_1 + _discard_1 + ___1 + _build_src_1 + _build_val_1
+    + _comp_1 + _concat_1 + _const_view_1 + _field_1 + ___elm_idx_1 + ___place_ix_1 + __place_1
+    + __vplace_1 + ___vp_ans_1 + ___pans_1 + ___part_1 + _slice_lo_1 + _slice_hi_1 + _slice_len_1
+    + _slice_elm_1 + _slice_null_1 + _slice_from_1 + _slice_till_1 + _slice_end_1 + _slice_sub_1
+    + _slice_tuple_1 + _tupcopy_1 + _tuphold_1 + _tsnap_1 + __tup_link_1 + __tcall_1 + __tconv_1
+    + ___tuple_fn_1 + _tuple_sub_1 + ___veq_1 + _veq_a_1 + _veq_b_1 + _veq_i_1 + _veq_r_1
+    + _veq_x_1 + _veq_y_1 + _wf_1 + __fwd;
+  assert(sum == 1081, "literal/slice/tuple families: {sum}");
+}
+
+#test
+fn test_walk_cursor_and_parallel_temporary_families() {
+  // Trigger range walks, text walks, comprehensions and reduce first.
+  acc = 0;
+  for r in 1..4 {
+    acc += r;
+  }
+  for ch in "ab" {
+    if ch == 'a' {
+      acc += 1;
+    }
+  }
+  comp = [for x in [1, 2, 3] { x * 2 }];
+  red = comp.reduce(0, |a, b| { a + b });
+  assert(acc == 7 && red == 12, "walk seed: {acc} {red}");
+
+  _index_1 = 1;
+  __index_1 = 2;
+  _next_1 = 3;
+  __next_1 = 4;
+  _iter_1 = 5;
+  _range_start_1 = 6;
+  _range_end_1 = 7;
+  _for_text_1 = 8;
+  _for_result_1 = 9;
+  _hash_scratch_1 = 10;
+  ___iter_obj_1 = 11;
+  ___iter_vec_1 = 12;
+  ___key_t_1 = 13;
+  ___gen_1 = 14;
+  _gen_set_1 = 15;
+  _next_gen_1 = 16;
+  _next_val_1 = 17;
+  __peek1 = 18;
+  _reduce_acc_1 = 19;
+  _reduce_elm_1 = 20;
+  _reduce_fn_1 = 21;
+  _reduce_idx_1 = 22;
+  _reduce_init_1 = 23;
+  _reduce_vec_1 = 24;
+  _rel_i_1 = 25;
+  _rel_rec_1 = 26;
+  _rel_state_1 = 27;
+  _ycap_1 = 28;
+  _yieldcopy_1 = 29;
+  _yielditem_1 = 30;
+  ___yf_item_1 = 31;
+  ___yf_sub_1 = 32;
+  _par_len_1 = 33;
+  _par_results_1 = 34;
+  _par_mat_l0 = 35;
+  sum = _index_1 + __index_1 + _next_1 + __next_1 + _iter_1 + _range_start_1 + _range_end_1
+    + _for_text_1 + _for_result_1 + _hash_scratch_1 + ___iter_obj_1 + ___iter_vec_1 + ___key_t_1
+    + ___gen_1 + _gen_set_1 + _next_gen_1 + _next_val_1 + __peek1 + _reduce_acc_1 + _reduce_elm_1
+    + _reduce_fn_1 + _reduce_idx_1 + _reduce_init_1 + _reduce_vec_1 + _rel_i_1 + _rel_rec_1
+    + _rel_state_1 + _ycap_1 + _yieldcopy_1 + _yielditem_1 + ___yf_item_1 + ___yf_sub_1
+    + _par_len_1 + _par_results_1 + _par_mat_l0;
+  assert(sum == 630, "walk families: {sum}");
+}
+
+#test
+fn test_match_pattern_format_link_and_null_temporary_families() {
+  // Trigger match subject/capture temps, `is` capture temps, `??` / `!` temps, format loop temps
+  // and link-argument temps first.
+  c = Pick { a: 5 };
+  got = match c { Pick { a } => a, Empty => 0 };
+  is_got = if c is Pick { a } { a } else { 0 };
+  unw = maybe_p(true)!.a;
+  coal = (maybe_p(false) ?? P { a: 3 }).a;
+  fmt_loop = "{for q in [1, 2] {q}}";
+  linked = 10;
+  bump_link(linked);
+  assert(got == 5 && is_got == 5 && unw == 8 && coal == 3 && fmt_loop == "[1,2]" && linked == 11, "seed: {fmt_loop}");
+
+  _match_subj_1 = 1;
+  _match_subj_late_1 = 2;
+  _match_tuple_1 = 3;
+  _is_subj_1 = 4;
+  _fp_subj_1 = 5;
+  _mv_a_1 = 6;
+  _alt_pos_1 = 7;
+  _grp_end_1 = 8;
+  _rep_base_1 = 9;
+  _rep_end_1 = 10;
+  _cursor_1 = 11;
+  _cursor_pos_1 = 12;
+  _cursor_seg_1 = 13;
+  _cursor_src_1 = 14;
+  _rule_elm_1 = 15;
+  _rule_x_1 = 16;
+  _stream_buf_1 = 17;
+  _stream_done_1 = 18;
+  _stream_elm_1 = 19;
+  _stream_gen_1 = 20;
+  _stream_n_1 = 21;
+  _stream_x_1 = 22;
+  _hole_subject_1 = 23;
+  _hole_subject_late_1 = 24;
+  _count_1 = 25;
+  _val_1 = 26;
+  _read_1 = 27;
+  _sizeof_disc_1 = 28;
+  _ncr_1 = 29;
+  _ncc_inner_1 = 30;
+  _ncc_rec_inner_1 = 31;
+  _nulltest_t_1 = 32;
+  __dn4_1 = 33;
+  __enum_of_1 = 34;
+  __fit_1 = 35;
+  _amp_ret_1 = 36;
+  _plink_1 = 37;
+  _pslot_1 = 38;
+  ___fn_host_1 = 39;
+  ___fn_ref_tmp_1 = 40;
+  ___fnlink_1 = 41;
+  _lambda_ret_1 = 42;
+  _lambda_view_1 = 43;
+  ___oldrec_1 = 44;
+  ___home_val_1 = 45;
+  _upd_stage_1 = 46;
+  _written_back_1 = 47;
+  __kfill_rhs_1 = 48;
+  __p154_rhs_1 = 49;
+  sum = _match_subj_1 + _match_subj_late_1 + _match_tuple_1 + _is_subj_1 + _fp_subj_1 + _mv_a_1
+    + _alt_pos_1 + _grp_end_1 + _rep_base_1 + _rep_end_1 + _cursor_1 + _cursor_pos_1
+    + _cursor_seg_1 + _cursor_src_1 + _rule_elm_1 + _rule_x_1 + _stream_buf_1 + _stream_done_1
+    + _stream_elm_1 + _stream_gen_1 + _stream_n_1 + _stream_x_1 + _hole_subject_1
+    + _hole_subject_late_1 + _count_1 + _val_1 + _read_1 + _sizeof_disc_1 + _ncr_1 + _ncc_inner_1
+    + _ncc_rec_inner_1 + _nulltest_t_1 + __dn4_1 + __enum_of_1 + __fit_1 + _amp_ret_1 + _plink_1
+    + _pslot_1 + ___fn_host_1 + ___fn_ref_tmp_1 + ___fnlink_1 + _lambda_ret_1 + _lambda_view_1
+    + ___oldrec_1 + ___home_val_1 + _upd_stage_1 + _written_back_1 + __kfill_rhs_1 + __p154_rhs_1;
+  assert(sum == 1225, "match/pattern/format/link/null families: {sum}");
+}
+
+fn main() {
+  test_issue_3329_nested_and_record_vectors_and_format_buffers();
+  test_issue_3329_typed_declaration_after_record_vector_literal();
+  test_work_and_buffer_temporary_families();
+  test_literal_slice_tuple_and_place_temporary_families();
+  test_walk_cursor_and_parallel_temporary_families();
+  test_match_pattern_format_link_and_null_temporary_families();
+}

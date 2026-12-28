@@ -1,0 +1,165 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3054, `@FR-C-Par` / `@FR-O-Complete` — a `par` loop's results end with the loop at every
+// way out of it: past its last row, by `return`, by `?? return`, by a break or a continue of a
+// loop around it.  They were released only past the last row, so after any other exit an outer
+// `par` loop read the inner loop's rows, and records and vectors leaked.
+//
+// Axes it MOVES: the way out (`return`, `?? return`, `o#break`, `o#continue`), the result's type
+// (integer, text, record, vector, struct enum, function), how deep the `par` loop left stands
+// (1, 2, 3), what the exit carries (the row, a part of it, a copy, nothing), and what follows
+// (an outer `par` loop that goes on, a second `par` loop).  Every value is written by hand.
+//
+// Cross-backend; `main` runs every cell so the leak gate reads the file.
+//
+// @catches: LOFT_NO_PAR_EXIT_DROP — the switch drops a `par` loop's results past its last row alone, so every other exit leaves them standing.
+// @falsified-at: 54be50fcee — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 1 assertion failures -> 0
+//   CHANNEL: the assertions, and the leaked stores of records, vectors and struct enums.
+//   ARMED: `LOFT_LEAK_CHECK=1`, for the leaks under `--tests`.
+//   WITNESS: under `--tests` the control fails 9 of 9 tests on the interpreter: 7 values
+//   (`501 10 10;20 20 20;…` where `501 10 501;…` is right) and 2 by leaked stores alone.
+//   HOLDS: panics and refusals are clean on both trees and both backends.
+
+struct S3054 { n: integer, t: text, v: vector<integer> }
+enum E3054 { A3054 { n: integer }, B3054 { t: text } }
+
+fn wi3054(x: integer) -> integer { x * 10 }
+fn wt3054(x: integer) -> text { "t{x}" }
+fn ws3054(x: integer) -> S3054 { S3054 { n: x, t: "s{x}", v: [x, x] } }
+// The outer loops' workers: no row of theirs is one of an inner loop's.
+fn oi3054(x: integer) -> integer { x + 500 }
+fn ot3054(x: integer) -> text { "o{x}" }
+fn os3054(x: integer) -> S3054 { S3054 { n: x + 50, t: "r{x}", v: [x] } }
+fn wv3054(x: integer) -> vector<text> { ["v{x}", "w{x}"] }
+fn we3054(x: integer) -> E3054 { if x == 2 { B3054 { t: "e{x}" } } else { A3054 { n: x } } }
+fn wo3054(x: integer) -> integer? { if x == 2 { null } else { x * 10 } }
+fn wn3054(x: integer) -> S3054? { if x == 2 { null } else { ws3054(x) } }
+fn wf3054(x: integer) -> fn(integer) -> integer {
+  if x == 2 { fn(q: integer) -> integer { q + 2 } } else { fn(q: integer) -> integer { q + 1 } }
+}
+
+fn int3054(k: integer) -> integer { for x in [1, 2, 3] par(r = wi3054(x), 2) { if x == k { return r; } } -1 }
+fn text3054(k: integer) -> text { for x in [1, 2, 3] par(r = wt3054(x), 2) { if x == k { return r; } } "none" }
+fn part3054(k: integer) -> text { for x in [1, 2, 3] par(r = ws3054(x), 2) { if x == k { return r.t; } } "none" }
+fn record3054(k: integer) -> S3054 {
+  for x in [1, 2, 3] par(r = ws3054(x), 2) { if x == k { return r; } }
+  S3054 { n: -1, t: "none", v: [] }
+}
+fn vector3054(k: integer) -> vector<text> { for x in [1, 2, 3] par(r = wv3054(x), 2) { if x == k { return r; } } [] }
+fn enum3054(k: integer) -> E3054 { for x in [1, 2, 3] par(r = we3054(x), 2) { if x == k { return r; } } A3054 { n: -1 } }
+fn fun3054(k: integer) -> fn(integer) -> integer {
+  for x in [1, 2, 3] par(r = wf3054(x), 2) { if x == k { return r; } }
+  fn(q: integer) -> integer { q }
+}
+fn void3054(k: integer, out: &vector<integer>) {
+  for x in [1, 2, 3] par(r = wi3054(x), 2) { if x == k { return; } out += [r]; }
+}
+fn copy3054(k: integer) -> S3054 {
+  for x in [1, 2, 3] par(r = ws3054(x), 2) { mine = r; mine.n += 100; if x == k { return mine; } }
+  ws3054(0)
+}
+fn absent3054(k: integer) -> integer { t = 0; for x in [1, 2, 3] par(r = wo3054(x), 2) { t += r ?? return t + k; } t }
+fn absent_record3054(k: integer) -> text {
+  t = "q";
+  for x in [1, 2, 3] par(r = wn3054(x), 2) { s = r ?? return "{t}{k}"; t += s.t; }
+  t
+}
+fn nested3054(k: integer) -> text {
+  for x in [1, 2, 3] par(r = ws3054(x), 2) {
+    for y in [1, 2, 3] par(q = wt3054(y), 2) {
+      for z in [1, 2, 3] par(p = wi3054(z), 2) { if x == k && y == k && z == k { return "{r.t}{q}{p}"; } }
+    }
+  }
+  "none"
+}
+fn show3054(e: E3054) -> text { match e { A3054 { n } => "A{n}", B3054 { t } => "B{t}" } }
+
+#test
+fn test_a_return_leaves_an_outer_loop_its_own_integers() {
+  got = "";
+  for x in [1, 2, 3] par(r = oi3054(x), 2) { got += "{r} {int3054(x)} {r};"; }
+  assert(got == "501 10 501;502 20 502;503 30 503;", got);
+}
+
+#test
+fn test_a_return_leaves_an_outer_loop_its_own_texts() {
+  got = "";
+  for x in [1, 2, 3] par(r = ot3054(x), 2) { got += "{r} {text3054(x)} {r};"; }
+  assert(got == "o1 t1 o1;o2 t2 o2;o3 t3 o3;", got);
+}
+
+#test
+fn test_a_return_leaves_an_outer_loop_its_own_records() {
+  got = "";
+  for x in [1, 2, 3] par(r = os3054(x), 2) {
+    s = record3054(x);
+    got += "{r.n}{r.t}{r.v} {s.n}{s.t}{s.v} {part3054(x)} {r.n}{r.t}{r.v};";
+  }
+  assert(got == "51r1[1] 1s1[1,1] s1 51r1[1];52r2[2] 2s2[2,2] s2 52r2[2];53r3[3] 3s3[3,3] s3 53r3[3];", got);
+}
+
+#test
+fn test_a_return_carries_every_other_kind_of_row() {
+  got = "";
+  for x in [1, 2, 9] {
+    f = fun3054(x);
+    got += "{vector3054(x)} {show3054(enum3054(x))} {f(1)} {copy3054(x).n};";
+  }
+  assert(got == "[\"v1\",\"w1\"] A1 2 101;[\"v2\",\"w2\"] Be2 3 102;[] A-1 1 0;", got);
+}
+
+#test
+fn test_a_return_without_a_value() {
+  got: vector<integer> = [];
+  for x in [1, 2, 3] par(r = oi3054(x), 2) { void3054(x, got); got += [r]; }
+  assert(got == [501, 10, 502, 10, 20, 503], "{got}");
+}
+
+#test
+fn test_an_absent_row_that_returns() {
+  got = "";
+  for x in [1, 2, 3] par(r = ot3054(x), 2) { got += "{absent3054(x)} {absent_record3054(x)} {r};"; }
+  assert(got == "11 qs11 o1;12 qs12 o2;13 qs13 o3;", got);
+}
+
+#test
+fn test_a_return_out_of_three_par_loops() {
+  got = "";
+  for x in [1, 2, 3] par(r = ot3054(x), 2) { got += "{nested3054(x)} {r};"; }
+  assert(got == "s1t110 o1;s2t220 o2;s3t330 o3;", got);
+}
+
+#test
+fn test_a_break_of_the_loop_around_a_par_loop() {
+  got = "";
+  for a in [1, 2] par(m = oi3054(a), 2) {
+    for o in 0..3 { for x in [1, 2, 3] par(r = wi3054(x), 2) { got += "{r},"; if x == 2 { o#break; } } }
+    for o in 0..3 { for x in [1, 2, 3] par(r = ws3054(x), 2) { got += "{r.t},"; if x == 1 { o#break; } } }
+    got += "{m};";
+  }
+  assert(got == "10,20,s1,501;10,20,s1,502;", got);
+}
+
+#test
+fn test_a_continue_of_the_loop_around_a_par_loop() {
+  got = "";
+  for a in [1, 2] par(m = ot3054(a), 2) {
+    for o in 0..2 { for x in [1, 2, 3] par(r = wt3054(x), 2) { got += "{r},"; if x == 1 { o#continue; } } }
+    for o in 0..2 { for x in [1, 2, 3] par(r = wv3054(x), 2) { got += "{r},"; if x == 1 { o#continue; } } }
+    got += "{m};";
+  }
+  assert(got == "t1,t1,[\"v1\",\"w1\"],[\"v1\",\"w1\"],o1;t1,t1,[\"v1\",\"w1\"],[\"v1\",\"w1\"],o2;", got);
+}
+
+fn main() {
+  test_a_return_leaves_an_outer_loop_its_own_integers();
+  test_a_return_leaves_an_outer_loop_its_own_texts();
+  test_a_return_leaves_an_outer_loop_its_own_records();
+  test_a_return_carries_every_other_kind_of_row();
+  test_a_return_without_a_value();
+  test_an_absent_row_that_returns();
+  test_a_return_out_of_three_par_loops();
+  test_a_break_of_the_loop_around_a_par_loop();
+  test_a_continue_of_the_loop_around_a_par_loop();
+}

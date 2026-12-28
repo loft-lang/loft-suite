@@ -1,0 +1,129 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3131, `@FR-C-ParInput` — the body of a `par` loop writes nothing its workers read, and a
+// closure it runs is no way round that: every worker runs before the body, so none would see the
+// write.  Each function below is refused, once.
+//
+// Axes this file MOVES:  how the closure writes (a field, an element, through a function it calls,
+//                        through a link), how the body reaches it (by its name, by another name,
+//                        handed to a function, through a closure over it, built in the body, in a
+//                        field, given in an arm), what is written (a record, a vector, the source).
+// Axes it HOLDS FIXED:   the loop stands in a function, not in a closure.
+//
+// @EXPECT_ERROR: the body of this `par` loop writes `a_bag`, which its workers read: every worker runs before the body, so none would see the write — copy it before the loop (`a_bag_start = a_bag`) and hand the workers the copy
+// @EXPECT_ERROR: the body of this `par` loop writes `b_bag`, which its workers read
+// @EXPECT_ERROR: the body of this `par` loop writes `c_bag`, which its workers read
+// @EXPECT_ERROR: the body of this `par` loop writes `d_bag`, which its workers read
+// @EXPECT_ERROR: the body of this `par` loop writes `e_bag`, which its workers read
+// @EXPECT_ERROR: the body of this `par` loop writes `f_bag`, which its workers read
+// @EXPECT_ERROR: the body of this `par` loop writes `g_bag`, which its workers read
+// @EXPECT_ERROR: the body of this `par` loop writes `h_bag`, which its workers read
+// @EXPECT_ERROR: the body of this `par` loop writes `i_bag`, which its workers read
+// @EXPECT_ERROR: the body of this `par` loop writes `j_bag`, which its workers read
+// @EXPECT_ERROR: the body of this `par` loop writes `k_bag`, which its workers read
+// @EXPECT_ERROR: the body of this `par` loop writes `l_bag`, which its workers read
+// @EXPECT_ERROR: the body of this `par` loop writes `m_items`, which its workers read: every worker runs before the body, so none would see the write — copy it before the loop (`m_items_start = m_items`) and walk the copy
+//
+// @falsified-at: 4f46e552e7 — by hand, on both backends.
+//   CHANNEL: the expected errors.
+//   WITNESS: the control compiles every one and prints what the workers read before the writes.
+//   HOLDS: `a-closure-a-par-body-runs-may-write-what-no-worker-reads` for the programs that are right.
+
+struct Bag { n: integer, xs: vector<integer> }
+struct Held { f: fn(integer) }
+
+fn work(i: integer, b: Bag) -> integer { i + b.n }
+fn sized(i: integer, v: vector<integer>) -> integer { i + len(v) }
+fn twice(i: integer) -> integer { i * 2 }
+fn add(b: Bag, k: integer) { b.n += k; }
+fn apply(f: fn(integer), k: integer) { f(k); }
+fn bag() -> Bag { Bag { n: 1, xs: [1] } }
+
+fn a_field() {
+  a_bag = bag();
+  bump = fn(k: integer) { a_bag.n += k; };
+  for i in [1, 2] par(r = work(i, a_bag), 2) { bump(1); println("{r}"); }
+}
+
+fn through_a_function() {
+  b_bag = bag();
+  bump = fn(k: integer) { add(b_bag, k); };
+  for i in [1, 2] par(r = work(i, b_bag), 2) { bump(1); println("{r}"); }
+}
+
+fn an_element() {
+  c_bag = bag();
+  bump = fn(k: integer) { c_bag.xs += [k]; };
+  for i in [1, 2] par(r = work(i, c_bag), 2) { bump(1); println("{r}"); }
+}
+
+fn a_closure_over_it() {
+  d_bag = bag();
+  bump = fn(k: integer) { d_bag.n += k; };
+  outer = fn(k: integer) { bump(k); };
+  for i in [1, 2] par(r = work(i, d_bag), 2) { outer(1); println("{r}"); }
+}
+
+fn a_closure_built_in_one() {
+  e_bag = bag();
+  outer = fn(k: integer) { inner = fn(j: integer) { e_bag.n += j; }; inner(k); };
+  for i in [1, 2] par(r = work(i, e_bag), 2) { outer(1); println("{r}"); }
+}
+
+fn handed_on() {
+  f_bag = bag();
+  bump = fn(k: integer) { f_bag.n += k; };
+  for i in [1, 2] par(r = work(i, f_bag), 2) { apply(bump, 1); println("{r}"); }
+}
+
+fn by_another_name() {
+  g_bag = bag();
+  bump = fn(k: integer) { g_bag.n += k; };
+  same = bump;
+  for i in [1, 2] par(r = work(i, g_bag), 2) { same(1); println("{r}"); }
+}
+
+fn given_before_an_arm() {
+  h_bag = bag();
+  other = bag();
+  bump = fn(k: integer) { h_bag.n += k; };
+  if len(other.xs) > 5 { bump = fn(k: integer) { other.n += k; }; }
+  for i in [1, 2] par(r = work(i, h_bag), 2) { bump(1); println("{r}"); }
+}
+
+fn built_in_the_body() {
+  i_bag = bag();
+  for i in [1, 2] par(r = work(i, i_bag), 2) { bump = fn(k: integer) { i_bag.n += k; }; bump(1); println("{r}"); }
+}
+
+fn through_a_link() {
+  j_bag = bag();
+  l = &j_bag;
+  bump = fn(k: integer) { l.n += k; };
+  for i in [1, 2] par(r = work(i, j_bag), 2) { bump(1); println("{r}"); }
+}
+
+fn in_a_field() {
+  k_bag = bag();
+  h = Held { f: fn(k: integer) { k_bag.n += k; } };
+  for i in [1, 2] par(r = work(i, k_bag), 2) { h.f(1); println("{r}"); }
+}
+
+fn a_vector() {
+  l_bag = [1, 2];
+  bump = fn(k: integer) { l_bag += [k]; };
+  for i in [1, 2] par(r = sized(i, l_bag), 2) { bump(1); println("{r}"); }
+}
+
+fn the_source() {
+  m_items = [1, 2];
+  bump = fn(k: integer) { m_items[1] = k; };
+  for i in m_items par(r = twice(i), 2) { bump(9); println("{i} {r}"); }
+}
+
+fn main() {
+  a_field(); through_a_function(); an_element(); a_closure_over_it(); a_closure_built_in_one();
+  handed_on(); by_another_name(); given_before_an_arm(); built_in_the_body(); through_a_link();
+  in_a_field(); a_vector(); the_source();
+}

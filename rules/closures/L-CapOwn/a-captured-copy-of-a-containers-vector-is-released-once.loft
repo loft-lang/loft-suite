@@ -1,0 +1,295 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-L-CapOwn`, `@FR-B-Copy` — A CAPTURED COPY OF A CONTAINER'S VECTOR IS RELEASED ONCE.
+//
+// `vars = o.f.items` gives `vars` its own copy where the body changes the container later.  A
+// closure over `vars` takes that copy's store over, and the frame released it as well.  Here with
+// the vector two and three fields deep, in an element of a vector, a hash and an index; with one
+// closure, two over the same local, one kept, one answered, one built on some paths only, one
+// ahead of an early exit; with the local read, changed and bound again behind the closure; in a
+// loop; and with elements of several types.
+//
+// @catches: LOFT_NO_CAPTURED_COPY_BACKING — the switch copies into a buffer the local does not name, which the closure's record and the frame both release.
+//
+// Every expected value is computed by hand: `Item`s 1 and 2, and a write that makes the first 5
+// and adds 100 behind the bind, so a copy reads 1 and 2 (3) and a view 5 and 2 (7).
+//
+// Axes this file MOVES:  the depth and kind of the place; how the closure is held; where it is
+//                        built; what happens to the local afterwards; the element type.
+// Axes it HOLDS FIXED:   the container is a parameter, changed by a call or an append.
+//
+// @falsified-at: 0801bff7fe — all 5 tests fail there, on the interpreter and on native
+// CHANNEL: `a store was freed twice` ends each test; the leak check after it.
+// WITNESS: `two`, the first program, stops as it returns.
+// ARMED: no instrument needed for the second free; LOFT_LEAK_CHECK=1 (LOFT_NATIVE_LEAK_CHECK=1
+//   on native) for a copy nobody frees.
+// HOLDS: `record_and_text`, whose binds copy a record and a text, answers right on either build.
+
+struct Item { n: integer, name: text }
+struct F { items: vector<Item>, one: Item, t: text }
+struct G { f: F }
+struct D { id: integer, f: F, g: G }
+struct R { d: vector<D> }
+struct H { d: hash<D[id]> }
+struct X { d: index<D[id]> }
+struct S { t: integer, l: text }
+struct K { f: fn(integer) -> integer }
+struct T { n: integer, kids: vector<T> }
+
+fn each(k: integer, f: fn(integer)) { for x in 0..k { f(x); } }
+fn made() -> F {
+  F { items: [Item { n: 1, name: "a" }, Item { n: 2, name: "b" }], one: Item { n: 3, name: "c" }, t: "t" }
+}
+fn dd() -> D { D { id: 7, f: made(), g: G { f: made() } } }
+fn rr() -> R { R { d: [dd()] } }
+fn change(f: F) {
+  f.items[0]!.n = 5;
+  f.items += [Item { n: 100, name: "z" }];
+  f.one.n = 8;
+  f.t = "u";
+}
+fn touch(d: D) { change(d.f); change(d.g.f); }
+
+fn two(r: R) -> integer {
+  s = S { t: 0, l: "" };
+  vars = r.d[0]!.f.items;
+  each(2, fn(n: integer) { s.t += vars[n]!.n; });
+  touch(r.d[0]!);
+  s.t + 100 * len(vars)
+}
+fn three(r: R) -> integer {
+  s = S { t: 0, l: "" };
+  vars = r.d[0]!.g.f.items;
+  each(2, fn(n: integer) { s.t += vars[n]!.n; });
+  touch(r.d[0]!);
+  s.t + 100 * len(vars)
+}
+fn hashed(h: H) -> integer {
+  s = S { t: 0, l: "" };
+  vars = h.d[7]!.f.items;
+  each(2, fn(n: integer) { s.t += vars[n]!.n; });
+  touch(h.d[7]!);
+  s.t + 100 * len(vars)
+}
+fn indexed(x: X) -> integer {
+  s = S { t: 0, l: "" };
+  vars = x.d[7]!.f.items;
+  each(2, fn(n: integer) { s.t += vars[n]!.n; });
+  touch(x.d[7]!);
+  s.t + 100 * len(vars)
+}
+
+#test
+fn a_place_at_any_depth() {
+  r = rr();
+  assert("{two(r)} {two(r)}" == "203 307", "two fields deep");
+  q = rr();
+  assert("{three(q)} {three(q)}" == "203 307", "three fields deep");
+  h = H { d: [dd()] };
+  assert("{hashed(h)} {hashed(h)}" == "203 307", "in an element of a hash");
+  x = X { d: [dd()] };
+  assert("{indexed(x)} {indexed(x)}" == "203 307", "in an element of an index");
+}
+
+fn twice(r: R) -> integer {
+  s = S { t: 0, l: "" };
+  vars = r.d[0]!.f.items;
+  each(2, fn(n: integer) { s.t += vars[n]!.n; });
+  touch(r.d[0]!);
+  each(2, fn(n: integer) { s.t += 10 * vars[n]!.n + len(vars); });
+  s.t
+}
+fn kept(r: R) -> integer {
+  vars = r.d[0]!.f.items;
+  f = fn(n: integer) -> integer { vars[n]!.n };
+  touch(r.d[0]!);
+  f(0) + 10 * f(1)
+}
+fn answered(r: R) -> fn(integer) -> integer {
+  vars = r.d[0]!.f.items;
+  touch(r.d[0]!);
+  fn(n: integer) -> integer { vars[n]!.n }
+}
+fn in_a_field(r: R) -> integer {
+  vars = r.d[0]!.f.items;
+  k = K { f: fn(n: integer) -> integer { vars[n]!.n } };
+  touch(r.d[0]!);
+  k.f(0) + 10 * k.f(1)
+}
+
+#test
+fn however_the_closure_is_held() {
+  r = rr();
+  assert("{twice(r)} {twice(r)}" == "37 83", "two closures over one local");
+  r = rr();
+  assert("{kept(r)} {kept(r)}" == "21 25", "a closure in a local");
+  r = rr();
+  assert("{answered(r)(0)} {answered(r)(0)}" == "1 5", "a closure that leaves");
+  r = rr();
+  assert("{in_a_field(r)} {in_a_field(r)}" == "21 25", "a closure in a field");
+}
+
+fn on_one_path(r: R) -> integer {
+  vars = r.d[0]!.f.items;
+  s = S { t: 0, l: "" };
+  if len(vars) == 2 { each(2, fn(n: integer) { s.t += vars[n]!.n; }); }
+  touch(r.d[0]!);
+  s.t + 10 * len(vars)
+}
+fn behind_an_exit(r: R) -> integer {
+  vars = r.d[0]!.f.items;
+  s = S { t: 0, l: "" };
+  touch(r.d[0]!);
+  if len(vars) == 2 { return 8; }
+  each(2, fn(n: integer) { s.t += vars[n]!.n; });
+  s.t
+}
+fn or_another(r: R) -> fn(integer) -> integer {
+  vars = r.d[0]!.f.items;
+  touch(r.d[0]!);
+  if len(vars) == 3 { return fn(n: integer) -> integer { n + 70 }; }
+  fn(n: integer) -> integer { vars[n]!.n }
+}
+fn in_a_pass(r: R) -> integer {
+  s = S { t: 0, l: "" };
+  for i in 0..3 {
+    vars = r.d[0]!.f.items;
+    each(2, fn(n: integer) { s.t += vars[n]!.n; });
+    if i == 1 { touch(r.d[0]!); }
+  }
+  s.t
+}
+fn out_of_a_pass(r: R) -> integer {
+  f = fn(n: integer) -> integer { n };
+  for i in 0..3 {
+    vars = r.d[0]!.f.items;
+    if i == 0 { f = fn(n: integer) -> integer { vars[n]!.n }; }
+    if i == 1 { touch(r.d[0]!); }
+  }
+  f(0)
+}
+
+#test
+fn wherever_it_is_built() {
+  r = rr();
+  assert("{on_one_path(r)} {on_one_path(r)}" == "23 30", "on one path");
+  r = rr();
+  assert("{behind_an_exit(r)} {behind_an_exit(r)}" == "8 7", "behind an early exit");
+  r = rr();
+  assert("{or_another(r)(0)} {or_another(r)(0)}" == "1 70", "one of two that leave");
+  r = rr();
+  assert("{in_a_pass(r)} {in_a_pass(r)}" == "13 21", "in each pass of a loop");
+  r = rr();
+  assert("{out_of_a_pass(r)} {out_of_a_pass(r)}" == "1 5", "kept from the first pass");
+}
+
+fn read_again(r: R) -> integer {
+  s = S { t: 0, l: "" };
+  vars = r.d[0]!.f.items;
+  each(2, fn(n: integer) { s.t += vars[n]!.n; });
+  touch(r.d[0]!);
+  s.t + 100 * vars[0]!.n + 1000 * len(vars)
+}
+fn changed(r: R) -> integer {
+  vars = r.d[0]!.f.items;
+  each(2, fn(n: integer) { vars += [Item { n: n, name: "q" }]; });
+  touch(r.d[0]!);
+  len(vars)
+}
+fn bound_again(r: R) -> integer {
+  vars = r.d[0]!.f.items;
+  f = fn(n: integer) -> integer { vars[n]!.n };
+  touch(r.d[0]!);
+  vars = r.d[0]!.g.f.items;
+  f(0) + 10 * vars[0]!.n
+}
+fn bound_to_its_own_part(h: vector<T>) -> integer {
+  s = S { t: 0, l: "" };
+  vars = h;
+  vars = vars[0]!.kids;
+  each(1, fn(n: integer) { s.t += vars[n]!.n; });
+  h[0]!.kids += [T { n: 9, kids: [] }];
+  s.t * 10 + len(vars)
+}
+fn handed_out(r: R) -> vector<Item> {
+  s = S { t: 0, l: "" };
+  vars = r.d[0]!.f.items;
+  each(2, fn(n: integer) { s.t += vars[n]!.n; });
+  touch(r.d[0]!);
+  vars
+}
+
+#test
+fn whatever_happens_to_the_local() {
+  r = rr();
+  assert("{read_again(r)} {read_again(r)}" == "2103 3507", "read behind the call");
+  r = rr();
+  assert("{changed(r)} {changed(r)}" == "4 5", "grown by the closure");
+  r = rr();
+  assert("{bound_again(r)} {bound_again(r)}" == "51 55", "bound again");
+  h = [T { n: 1, kids: [T { n: 2, kids: [] }] }];
+  assert("{bound_to_its_own_part(h)} {bound_to_its_own_part(h)}" == "21 22", "bound to a part of itself");
+  r = rr();
+  assert("{len(handed_out(r))} {len(handed_out(r))}" == "2 3", "answered");
+}
+
+struct NI { v: vector<integer> }
+struct BI { f: NI }
+struct NT { v: vector<text> }
+struct BT { f: NT }
+struct NN { v: vector<vector<integer>> }
+struct BN { f: NN }
+struct NO { v: vector<integer>? }
+struct BO { f: NO }
+
+fn integers(b: BI) -> text {
+  s = S { t: 0, l: "" };
+  vars = b.f.v;
+  each(2, fn(n: integer) { s.l += "{vars[n]!},"; });
+  b.f.v += [6];
+  s.l + "{len(vars)}"
+}
+fn texts(b: BT) -> text {
+  s = S { t: 0, l: "" };
+  vars = b.f.v;
+  each(2, fn(n: integer) { s.l += "{vars[n]!},"; });
+  b.f.v += ["r"];
+  s.l + "{len(vars)}"
+}
+fn nested(b: BN) -> text {
+  s = S { t: 0, l: "" };
+  vars = b.f.v;
+  each(2, fn(n: integer) { s.l += "{len(vars[n]!)},"; });
+  b.f.v += [[4]];
+  s.l + "{len(vars)}"
+}
+fn nullable(b: BO) -> text {
+  s = S { t: 0, l: "" };
+  vars = b.f.v;
+  each(2, fn(n: integer) { s.l += "{(vars ?? [])[n]!},"; });
+  b.f.v += [6];
+  s.l + "{len(vars ?? [])}"
+}
+fn record_and_text(r: R) -> text {
+  s = S { t: 0, l: "" };
+  one = r.d[0]!.f.one;
+  t = r.d[0]!.f.t;
+  each(1, fn(n: integer) { s.l += "{one.n + n}{t}"; });
+  touch(r.d[0]!);
+  s.l + "{one.n}{t}"
+}
+
+#test
+fn elements_of_several_types() {
+  bi = BI { f: NI { v: [4, 5] } };
+  assert("{integers(bi)} {integers(bi)}" == "4,5,2 4,5,3", "integers");
+  bt = BT { f: NT { v: ["p", "q"] } };
+  assert("{texts(bt)} {texts(bt)}" == "p,q,2 p,q,3", "texts");
+  bn = BN { f: NN { v: [[1], [2, 3]] } };
+  assert("{nested(bn)} {nested(bn)}" == "1,2,2 1,2,3", "vectors");
+  bo = BO { f: NO { v: [4, 5] } };
+  assert("{nullable(bo)} {nullable(bo)}" == "4,5,2 4,5,3", "a nullable vector");
+  r = rr();
+  assert("{record_and_text(r)} {record_and_text(r)}" == "3t3t 8u8u", "a record and a text");
+}

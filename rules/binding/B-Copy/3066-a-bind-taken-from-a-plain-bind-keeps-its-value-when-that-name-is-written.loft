@@ -1,0 +1,105 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-B-Copy` — A BIND TAKEN FROM A PLAIN BIND KEEPS ITS VALUE WHEN THAT NAME IS
+// WRITTEN.
+//
+// `k = x.a; y = k.f` names a place of `x` twice.  A write through `k` goes to `k`'s own copy, and
+// `y` is a value of that copy: a view of the root alone was asked for, so the write was not seen
+// to reach `y`, which read the new value.
+//
+// Axes: the name in between (a field, an element, a keyed entry, a second record, a chain of two,
+// a loop variable's bind, a `??`, an `if`, a `match`, rebound); what `y` is (a record, an element,
+// a list, a slot that may be null, a choice); the write (a field, a replaced, inserted, removed,
+// appended element, a null, a callee, a closure, a link); the record a local, a parameter or a
+// capture.
+//
+// Expected, hand-computed: `y` is what was there at its bind, `k` is changed, `x` is not.
+//
+// @falsified-at: dc6a74f2f2 — 14 of the 22 fail, `y` printing the written value; b37561e8f0 fails
+//   `an_element`, `two_in_a_row` and `a_slot_set_to_null`.
+// CHANNEL: the asserts, on `--interpret` and `--native`, and the store count at the exit.
+// ARMED: no instrument.
+// WITNESS: `an_element` answers `90 90 32` for `32 90 32`.
+// HOLDS: `another_field` on every build.
+
+struct Leaf { n: integer }
+struct Mid { f: Leaf, v: vector<Leaf>, o: Leaf? }
+struct Kept { k: integer, m: Mid }
+struct Top { a: Mid, b: Mid, m: vector<Mid>, p: Mid?, h: hash<Kept[k]> }
+struct Root { t: Top }
+
+fn mid(n: integer) -> Mid { Mid { f: Leaf { n: n + 1 }, v: [Leaf { n: n + 2 }, Leaf { n: n + 3 }], o: Leaf { n: n + 4 } } }
+fn top() -> Top { Top { a: mid(10), b: mid(20), m: [mid(30), mid(40)], p: mid(50), h: [Kept { k: 1, m: mid(60) }] } }
+fn write_all(m: Mid) { m.f.n = 90; m.v[0]!.n = 90; m.o!.n = 90; }
+fn write_deep(m: Mid) { write_all(m); }
+fn list(v: vector<Leaf>) -> text { r = ""; for l in v { r += "{l.n},"; } r }
+fn same(got: text, want: text) { assert(got == want, "{got}, not {want}"); }
+
+fn of_parameter(x: Top) -> text { k = x.a; y = k.v[0]!; write_all(k); "{y.n} {k.v[0]!.n} {x.a.v[0]!.n}" }
+
+#test
+fn a_field() { x = top(); k = x.a; y = k.f; k.f.n = 90; same("{y.n} {k.f.n} {x.a.f.n}", "11 90 11"); }
+
+#test
+fn an_element() { x = top(); k = x.m[0]!; y = k.v[0]!; k.v[0]!.n = 90; same("{y.n} {k.v[0]!.n} {x.m[0]!.v[0]!.n}", "32 90 32"); }
+
+#test
+fn a_keyed_entry() { x = top(); k = x.h[1]!.m; y = k.v[0]!; write_all(k); same("{y.n} {k.v[0]!.n} {x.h[1]!.m.v[0]!.n}", "62 90 62"); }
+
+#test
+fn another_record() { x = top(); r = Root { t: x }; j = r.t; k = j.a; y = k.v[0]!; write_all(j.a); same("{y.n} {k.v[0]!.n} {j.a.v[0]!.n} {r.t.a.v[0]!.n}", "12 12 90 12"); }
+
+#test
+fn two_in_a_row() { x = top(); j = x.m; k = j[1]!; y = k.v[0]!; k.v[0]!.n = 90; same("{y.n} {k.v[0]!.n} {j[1]!.v[0]!.n} {x.m[1]!.v[0]!.n}", "42 90 42 42"); }
+
+#test
+fn of_a_loop_variable() { x = top(); for j in x.m { k = j; y = k.v[0]!; write_all(k); same("{y.n} {k.v[0]!.n} {j.v[0]!.n}", "32 90 32"); break; } }
+
+#test
+fn a_default() { x = top(); k = x.p ?? x.b; y = k.v[0]!; write_all(k); same("{y.n} {k.v[0]!.n} {x.p!.v[0]!.n}", "52 90 52"); }
+
+#test
+fn a_choice() { x = top(); k = if x.a.f.n == 11 { x.a } else { x.b }; y = k.v[0]!; write_all(k); same("{y.n} {k.v[0]!.n} {x.a.v[0]!.n}", "12 90 12"); }
+
+#test
+fn a_match() { x = top(); k = match x.a.f.n { 1 => x.a, _ => x.b }; y = k.v[0]!; write_all(k); same("{y.n} {k.v[0]!.n} {x.b.v[0]!.n}", "22 90 22"); }
+
+#test
+fn rebound() { x = top(); k = x.b; k = x.a; y = k.v[0]!; write_all(k); same("{y.n} {k.v[0]!.n} {x.a.v[0]!.n}", "12 90 12"); }
+
+#test
+fn a_list() { x = top(); k = x.a; y = k.v; k.v.insert(0, Leaf { n: 90 }); same("{list(y)} {list(k.v)} {list(x.a.v)}", "12,13, 90,12,13, 12,13,"); }
+
+#test
+fn an_element_removed() { x = top(); k = x.a; y = k.v[0]!; k.v.remove(0); same("{y.n} {list(k.v)} {list(x.a.v)}", "12 13, 12,13,"); }
+
+#test
+fn an_element_replaced() { x = top(); k = x.a; y = k.v[0]!; k.v[0] = Leaf { n: 90 }; same("{y.n} {list(k.v)} {list(x.a.v)}", "12 90,13, 12,13,"); }
+
+#test
+fn a_slot_set_to_null() { x = top(); k = x.a; y = k.o!; k.o = null; same("{y.n} {k.o == null} {x.a.o!.n}", "14 true 14"); }
+
+#test
+fn a_chosen_place() { x = top(); k = x.a; y = if k.f.n > 0 { k.f } else { k.v[1]! }; k.f.n = 90; same("{y.n} {k.f.n} {x.a.f.n}", "11 90 11"); }
+
+#test
+fn by_a_callee() { x = top(); k = x.a; y = k.v[0]!; write_all(k); same("{y.n} {k.v[0]!.n} {x.a.v[0]!.n}", "12 90 12"); }
+
+#test
+fn by_a_deeper_callee() { x = top(); k = x.a; y = k.v[0]!; write_deep(k); same("{y.n} {k.v[0]!.n} {x.a.v[0]!.n}", "12 90 12"); }
+
+#test
+fn by_a_closure() { x = top(); k = x.a; y = k.v[0]!; g = fn() { write_all(k); }; g(); same("{y.n} {k.v[0]!.n} {x.a.v[0]!.n}", "12 90 12"); }
+
+#test
+fn by_a_link() { x = top(); k = x.a; y = k.v[0]!; l = &k; l.v[0]!.n = 90; same("{y.n} {k.v[0]!.n} {x.a.v[0]!.n}", "12 90 12"); }
+
+#test
+fn a_parameter() { x = top(); same(of_parameter(x), "12 90 12"); }
+
+#test
+fn a_capture() { x = top(); g = fn() -> text { k = x.a; y = k.v[0]!; write_all(k); "{y.n} {k.v[0]!.n} {x.a.v[0]!.n}" }; same(g(), "12 90 12"); }
+
+#test
+fn another_field() { x = top(); k = x.a; y = k.f; k.v[0]!.n = 90; same("{y.n} {list(k.v)} {list(x.a.v)}", "11 90,13, 12,13,"); }

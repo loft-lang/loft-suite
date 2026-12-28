@@ -1,0 +1,166 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// @FR-R-Base (the counter clause): a counter below `len(v)` needs no index test only while the
+// loop keeps that length.  A loop that hands `v` to a function which shortens it reads null past
+// the new end (@FR-H-Index), and a write there does nothing (@FR-H-WriteOOB).
+//
+// (Each vector is built in its test: one a call answered has its index tested in any case.)
+//
+// @falsified-at: a389820cbc — interpret exit 0 -> 0, native exit 1 -> 0
+//   CHANNEL: the asserts, on --native.
+//   WITNESS: `the length in the head: 190` where the file says -17999.
+//   HOLDS: --interpret is green on both trees.
+
+struct Named {
+  a: integer,
+  s: text,
+}
+
+// Two elements stay.
+fn trim(v: vector<integer>) {
+  for _i in 0..len(v) - 2 { v.remove(len(v) - 1); }
+}
+
+fn trim_floats(v: vector<float>) {
+  for _i in 0..len(v) - 2 { v.remove(len(v) - 1); }
+}
+
+fn refill(v: vector<Named>) {
+  v.clear();
+  for j in 0..3 {
+    v += [
+      Named { a: 10 + j, s: "new {j}, also long enough for a block of its own" },
+    ];
+  }
+}
+
+fn replace(v: &vector<integer>) {
+  v = [1, 2];
+}
+
+// 0 + 1, then 18 elements that are gone: 1 - 18000.
+fn test_the_length_in_the_head() {
+  v = [for j in 0..20 { j }];
+  t = 0;
+  for i in 0..len(v) {
+    if i == 1 { trim(v); }
+    t += v[i] ?? -1000;
+  }
+  assert(t == -17999, "the length in the head: {t}");
+}
+
+fn test_the_length_in_a_local() {
+  v = [for j in 0..20 { j }];
+  t = 0;
+  n = len(v);
+  for i in 0..n {
+    if i == 1 { trim(v); }
+    t += v[i] ?? -1000;
+  }
+  assert(t == -17999, "the length in a local: {t}");
+}
+
+// 0.5 + 1.5, then 18 times -1000.
+fn test_floats() {
+  v = [for j in 0..20 { j as float + 0.5 }];
+  t = 0.0;
+  for i in 0..len(v) {
+    if i == 1 { trim_floats(v); }
+    t += v[i] ?? -1000.0;
+  }
+  assert(t == -17998.0, "floats: {t}");
+}
+
+// The indices are 1..19 and then 0: v[1] at 0, v[0] at 19, and 2..19 are gone.
+fn test_a_wrapped_counter() {
+  v = [for j in 0..20 { j }];
+  t = 0;
+  n = len(v);
+  for i in 0..n {
+    if i == 1 { trim(v); }
+    t += v[(i + 1) % n] ?? -1000;
+  }
+  assert(t == -17999, "a wrapped counter: {t}");
+}
+
+// 0 + 1 of the old elements, 12 of the new ones, then 197 times -1000.
+fn test_a_field_of_a_record() {
+  v = [
+    for j in 0..200 {
+      Named { a: j, s: "the text of element {j}, in a block of its own" }
+    }
+  ];
+  t = 0;
+  for i in 0..len(v) {
+    if i == 2 { refill(v); }
+    t += v[i].a ?? -1000;
+  }
+  assert(t == -196987, "a field of a record: {t}");
+}
+
+// 0 and 1 have their old text, 2 its new one; the others are gone.
+fn test_a_text_of_a_record() {
+  v = [
+    for j in 0..200 {
+      Named { a: j, s: "the text of element {j}, in a block of its own" }
+    }
+  ];
+  t = 0;
+  for i in 0..len(v) {
+    if i == 2 { refill(v); }
+    if v[i].s != null { t += 1; }
+  }
+  assert(t == 3, "a text of a record: {t}");
+}
+
+// 0, then 2 of the new vector, then 18 times -1000.
+fn test_a_shorter_vector_through_a_reference() {
+  v = [for j in 0..20 { j }];
+  t = 0;
+  for i in 0..len(v) {
+    if i == 1 { replace(v); }
+    t += v[i] ?? -1000;
+  }
+  assert(t == -17998, "a shorter vector through a reference: {t}");
+}
+
+// Element 1 is read and written after the call; nothing past it comes back.
+fn test_a_write_beside_the_read() {
+  v = [for j in 0..20 { j }];
+  t = 0;
+  for i in 0..len(v) {
+    if i == 1 { trim(v); }
+    t += v[i] ?? -1000;
+    v[i] = 7 + i;
+  }
+  assert(t == -17999, "the read: {t}");
+  assert("{v}" == "[7,8]", "the write: {v}");
+}
+
+// The refill's records keep their texts: a write past the third lands nowhere.
+fn test_a_write_past_a_refill() {
+  v = [
+    for j in 0..200 {
+      Named { a: j, s: "the text of element {j}, in a block of its own" }
+    }
+  ];
+  for i in 0..len(v) {
+    if i == 2 { refill(v); }
+    v[i].a = -5;
+  }
+  assert(len(v) == 3, "three records: {len(v)}");
+  assert(v[0].a == 10 && v[1].a == 11 && v[2].a == -5, "the numbers: {v[0].a} {v[1].a} {v[2].a}");
+  assert(v[2].s == "new 2, also long enough for a block of its own", "the text: {v[2].s}");
+}
+
+// An inner loop that shortens nothing runs to the length it finds: 190, 1, 1.
+fn test_an_inner_loop_beside_the_call() {
+  v = [for j in 0..20 { j }];
+  t = 0;
+  for k in 0..3 {
+    if k == 1 { trim(v); }
+    for i in 0..len(v) { t += v[i] ?? -1000; }
+  }
+  assert(t == 192, "an inner loop beside the call: {t}");
+}

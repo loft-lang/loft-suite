@@ -1,0 +1,178 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3137 — `@FR-L-CapOwn` with `@FR-H-Drop`: in a loop, a closure over a local of an inner block is
+// held by a local of the loop's body and called behind that block.  What it captured lives as long as
+// the closure: it is read before its drop hook runs, the hook runs at the end of the pass, and no other
+// record takes its store in between.
+//
+// Axes it MOVES: the captured type (a record with and without a hook, a vector, a record that holds a
+// hash), the block (an arm taken on every, some or no pass, two arms, a bare block, two blocks deep, a
+// loop of its own), how the closure reaches its holder (directly, through another local, another closure
+// or a callee), how the pass ends (its end, `continue`, `break`, `return`), and one or two captures.
+//
+// Cross-backend; the trace carries `R<n>` for a read, `E` for the end of a pass and `D<n>` for a drop
+// hook, in order.
+//
+// @falsified-at: 7a55ad76c6 — interpret exit 1 -> 0, native exit 1 -> 0
+//   CHANNEL: the trace, and the value read behind the block.
+//   WITNESS: `for … { k = f0; if c { q = D { … }; k = fn() { q.n }; } k() }` ran the hook of `q` ahead of
+//            the read, and read the record another literal had made in its store.
+//   HOLDS: a captured local of the loop's own body, a holder declared outside the loop.
+//   ARMED: strict stores (LOFT_STRICT_STORES), and the leak gate (LOFT_LEAK_CHECK, LOFT_NATIVE_LEAK_CHECK)
+// @catches: LOFT_NO_CAPTURE_SPAN
+
+fn trace_path() -> text { "{temp_dir() ?? "/tmp"}/loft_suite_3137.trace" }
+
+fn note(s: text) {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  if cur != "" { cur += ","; }
+  cur += s;
+  bytes: vector<u8> = [];
+  for c in cur { bytes += [c as u8 ?? 0]; }
+  if !write_bytes(trace_path(), bytes) { println("trace write failed"); }
+}
+
+fn drain() -> text {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  empty: vector<u8> = [];
+  if !write_bytes(trace_path(), empty) { println("trace clear failed"); }
+  cur
+}
+
+struct D { n: integer }
+operator drop(self: D) { note("D{self.n}"); }
+
+struct Plain { n: integer }
+struct E { n: integer }
+struct Keyed { h: hash<E[n]> }
+
+fn zero() -> fn() -> integer { fn() -> integer { 0 } }
+fn odd(i: integer) -> boolean { i % 2 == 1 }
+fn same(f: fn() -> integer) -> fn() -> integer { f }
+
+fn some_passes() {
+  for i in 1..5 { k = zero(); if odd(i) { q = D { n: i }; k = fn() -> integer { q.n }; } note("R{k()}"); note("E"); }
+}
+fn a_vector() {
+  for i in 1..5 { k = zero(); if odd(i) { q = [D { n: i }]; k = fn() -> integer { q[0]!.n }; } note("R{k()}"); note("E"); }
+}
+fn two_arms() {
+  for i in 1..4 {
+    k = zero();
+    if odd(i) { q = D { n: i }; k = fn() -> integer { q.n }; } else { q = D { n: i * 10 }; k = fn() -> integer { q.n }; }
+    note("R{k()}"); note("E");
+  }
+}
+fn two_deep() {
+  for i in 1..3 { k = zero(); { { q = D { n: i }; k = fn() -> integer { q.n }; } note("B"); } note("R{k()}"); note("E"); }
+}
+fn two_captures() {
+  for i in 1..3 {
+    k = zero();
+    if odd(1) { q = D { n: i }; r = D { n: i + 5 }; k = fn() -> integer { q.n * 10 + r.n }; }
+    note("R{k()}"); note("E");
+  }
+}
+fn another_name() {
+  for i in 1..3 { k = zero(); if odd(1) { q = D { n: i }; c = fn() -> integer { q.n }; k = c; } note("R{k()}"); note("E"); }
+}
+fn another_closure() {
+  for i in 1..3 {
+    k = zero();
+    if odd(1) { q = D { n: i }; c = fn() -> integer { q.n }; k2 = fn() -> integer { c() * 10 }; note("R{k2()}"); }
+    note("R{k()}"); note("E");
+  }
+}
+fn a_callee() {
+  for i in 1..3 { k = zero(); if odd(1) { q = D { n: i }; k = same(fn() -> integer { q.n }); } note("R{k()}"); note("E"); }
+}
+fn a_continue() {
+  for i in 1..5 {
+    k = zero();
+    if odd(i) { q = D { n: i }; k = fn() -> integer { q.n }; if i == 3 { note("C"); continue; } }
+    note("R{k()}"); note("E");
+  }
+}
+fn a_break() {
+  for i in 1..5 {
+    k = zero();
+    if odd(i) { q = D { n: i }; k = fn() -> integer { q.n }; if i == 3 { note("B"); break; } }
+    note("R{k()}"); note("E");
+  }
+  note("X");
+}
+fn a_return() -> integer {
+  for i in 1..5 {
+    k = zero();
+    if odd(i) { q = D { n: i }; k = fn() -> integer { q.n }; if i == 3 { return k(); } }
+    note("R{k()}"); note("E");
+  }
+  0
+}
+fn a_loop_of_its_own() {
+  for i in 1..3 {
+    k = zero();
+    for j in 0..2 { q = D { n: i * 10 + j }; k = fn() -> integer { q.n }; }
+    note("R{k()}"); note("E");
+  }
+}
+fn held_outside() {
+  k = zero();
+  for i in 1..3 { { q = D { n: i }; k = fn() -> integer { q.n }; } note("E"); }
+  note("R{k()}"); note("E");
+}
+fn of_the_pass() {
+  for i in 1..5 { k = zero(); q = D { n: i }; if odd(i) { k = fn() -> integer { q.n }; } note("R{k()}"); note("E"); }
+}
+
+// No hook: another record made behind the block must not take the store the closure reads.
+fn no_hook() -> text {
+  out = "";
+  for i in 1..4 {
+    k = zero();
+    if odd(1) { q = Plain { n: i }; k = fn() -> integer { q.n }; }
+    other = Plain { n: 99 };
+    out += "{k()} {other.n},";
+  }
+  out
+}
+fn a_hash() -> text {
+  out = "";
+  for i in 1..4 {
+    k = zero();
+    if odd(1) { q = Keyed { h: [E { n: i }, E { n: 7 }] }; k = fn() -> integer { len(q.h) * 10 + (q.h[i]?.n ?? -1) }; }
+    other = Keyed { h: [E { n: 50 }] };
+    out += "{k()} {len(other.h)},";
+  }
+  out
+}
+
+fn traced(f: fn()) -> text { _ = drain(); f(); drain() }
+
+fn check(got: text, want: text, name: text) {
+  assert(got == want, "{name}: {got}, want {want}");
+}
+
+fn main() {
+  sometimes = "R1,E,D1,R0,E,R3,E,D3,R0,E";
+  each = "R1,E,D1,R2,E,D2";
+  check(traced(some_passes), sometimes, "an arm some passes take");
+  check(traced(a_vector), sometimes, "a vector");
+  check(traced(two_arms), "R1,E,D1,R20,E,D20,R3,E,D3", "two arms");
+  check(traced(two_deep), "B,R1,E,D1,B,R2,E,D2", "two blocks deep");
+  check(traced(two_captures), "R16,E,D6,D1,R27,E,D7,D2", "two captures");
+  check(traced(another_name), each, "through another name");
+  check(traced(another_closure), "R10,D1,R0,E,R20,D2,R0,E", "through another closure, which ends with the block");
+  check(traced(a_callee), each, "through a callee");
+  check(traced(a_continue), "R1,E,D1,R0,E,C,D3,R0,E", "a `continue`");
+  check(traced(a_break), "R1,E,D1,R0,E,B,D3,X", "a `break`");
+  check(traced(fn() { note("A{a_return()}"); }), "R1,E,D1,R0,E,D3,A3", "a `return`");
+  check(traced(a_loop_of_its_own), "D10,R11,E,D11,D20,R21,E,D21", "a loop of its own");
+  check(traced(held_outside), "E,D1,E,R2,E,D2", "a holder outside the loop");
+  check(traced(of_the_pass), "R1,E,D1,R0,E,D2,R3,E,D3,R0,E,D4", "a local of the pass");
+  check(no_hook(), "1 99,2 99,3 99,", "a record without a hook");
+  check(a_hash(), "21 1,22 1,23 1,", "a record that holds a hash");
+}

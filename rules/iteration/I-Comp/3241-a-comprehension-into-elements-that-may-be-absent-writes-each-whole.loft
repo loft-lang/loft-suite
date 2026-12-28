@@ -1,0 +1,78 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3241, loft#3256, loft#3257 — `@FR-I-Comp`, `@FR-L-Null-Tag`, `@FR-B-Copy`: a comprehension into a declared
+// `vector<τ?>` writes each value as an append does: present and whole, or absent, and a copy of what it read.
+//
+// Axes this file MOVES:  the element (a record with text, a vector, a struct that holds itself), the body (the loop
+//                        value, a call, a call that may answer null, an `if` with a null, a `??`, a `match`, a block
+//                        with a local), the source (dense, nullable).
+// Axes it HOLDS FIXED:   the list is a local; the source is a vector.
+//
+// @falsified-at: 4f46e552e7 — by hand, on both backends.
+//   CHANNEL: the assertions, both backends, and the exit code.
+//   WITNESS: `[,null,]` for `[{a:1,n:"x"},null,{a:3,n:"z"}]`; "a store was freed twice" for the inner lists.
+//   ARMED: every run.
+//   HOLDS: the source of each keeps its elements, and no store is left at the end.
+
+struct R { a: integer, n: text }
+struct L { v: integer, next: L? }
+
+fn mk(a: integer) -> R { R { a: a, n: "m" } }
+fn may(a: integer) -> R? { if a == 2 { null } else { mk(a) } }
+
+fn rows() -> vector<R> { [R { a: 1, n: "x" }, R { a: 2, n: "y" }, R { a: 3, n: "z" }] }
+
+#test
+fn test_a_record_from_the_source() {
+  v = rows();
+  r: vector<R?> = [for e in v { if e.a == 2 { null } else { e } }];
+  assert("{r}" == "[{{a:1,n:\"x\"}},null,{{a:3,n:\"z\"}}]", "if {r}");
+  w: vector<R?> = [for e in v { e }];
+  w[0] = null;
+  assert("{w}" == "[null,{{a:2,n:\"y\"}},{{a:3,n:\"z\"}}]", "value {w}");
+  b: vector<R?> = [for e in v { t = e; t }];
+  assert("{b[1]!.n}{len(b)}" == "y3", "block {b}");
+  assert("{v}" == "{rows()}", "the source {v}");
+}
+
+#test
+fn test_a_record_made_in_the_body() {
+  v = rows();
+  c: vector<R?> = [for e in v { mk(e.a) }];
+  m: vector<R?> = [for e in v { may(e.a) }];
+  assert("{c}" == "[{{a:1,n:\"m\"}},{{a:2,n:\"m\"}},{{a:3,n:\"m\"}}]", "call {c}");
+  assert("{m}" == "[{{a:1,n:\"m\"}},null,{{a:3,n:\"m\"}}]", "may {m}");
+  i: vector<R?> = [for e in v { if e.a == 2 { null } else { R { a: e.a * 10, n: e.n } } }];
+  assert("{i}" == "[{{a:10,n:\"x\"}},null,{{a:30,n:\"z\"}}]", "literal {i}");
+  k: vector<R?> = [for e in v { match e.a { 2 => null, _ => mk(e.a) } }];
+  assert("{k}" == "{m}", "match {k}");
+}
+
+#test
+fn test_a_nullable_source() {
+  q: vector<R?> = [R { a: 1, n: "x" }, null];
+  d = R { a: 7, n: "d" };
+  s: vector<R?> = [for e in q { e }];
+  t: vector<R?> = [for e in q { e ?? d }];
+  u = [for e in q { e }];
+  assert("{s}" == "{q}" && "{u}" == "{q}", "handed on {s} {u}");
+  assert("{t}" == "[{{a:1,n:\"x\"}},{{a:7,n:\"d\"}}]" && d.a == 7, "default {t}");
+}
+
+#test
+fn test_inner_lists() {
+  v = [[1], [2, 3]];
+  w: vector<vector<integer>?> = [for x in v { x }];
+  z: vector<vector<integer>?> = [for x in v { if len(x) == 1 { null } else { x } }];
+  assert("{w} {z} {v}" == "[[1],[2,3]] [null,[2,3]] [[1],[2,3]]", "lists {w} {z} {v}");
+}
+
+#test
+fn test_a_struct_that_holds_itself() {
+  s = [L { v: 1 }, L { v: 2, next: L { v: 3 } }];
+  d: vector<L?> = [for x in s { x }];
+  o: vector<L?> = [for x in s { if x.v == 1 { null } else { x } }];
+  assert(d[0]!.v == 1 && d[1]!.v == 2 && d[1]!.next!.v == 3, "values {len(d)}");
+  assert(o[0] == null && o[1]!.next!.v == 3 && len(o) == 2, "absent {len(o)}");
+}

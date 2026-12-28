@@ -1,0 +1,117 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// loft#3014, `@FR-H-CopySelf` with `@FR-H-Copy` and `@FR-H-Move` — a choice written over the record its condition reads is
+// written as any choice is: the arm that makes a record hands it to the place, and only an arm whose
+// value LIES INSIDE the place is copied out first.  Copied out as a whole, a literal arm released its
+// record twice and a call arm left its own behind.  The value a field held goes with no hook
+// (`@FR-H-Drop-Not`).
+//
+// Every expected sequence is worked out by hand: `D<id>` a release, `n` a read after the write.
+//
+// @falsified-at: f5688e67f3 — interpret exit 1 -> 0, interpret 6 of 7 tests fail -> 0, native exit 1 -> 0,
+//   native 6 of 7 tests fail -> 0
+// CHANNEL: the hook order each test asserts, and the leak gate.
+// ARMED: no instrument — each release is written to this guard's own trace file.
+//   `LOFT_NO_ARM_STAGE=1` brings the old answers back.
+// WITNESS: `the_condition_reads` false traces `n9,D9,D9`; true leaves one store unfreed.
+// HOLDS: `an_element`, whose read is spelled another way than its place on the old tree.
+// @catches: LOFT_NO_ARM_STAGE
+
+fn trace_path() -> text { return "loft_arm_stage_trace.tmp"; }
+
+fn note(s: text) {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  if cur != "" { cur += ","; }
+  cur += s;
+  bytes: vector<u8> = [];
+  for c in cur { bytes += [c as u8 ?? 0]; }
+  if !write_bytes(trace_path(), bytes) { println("trace write failed"); }
+}
+
+fn drain() -> text {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  empty: vector<u8> = [];
+  if !write_bytes(trace_path(), empty) { println("trace clear failed"); }
+  return cur;
+}
+
+struct Res { id: integer }
+operator drop(self: Res) { note("D{self.id}"); }
+struct Box { r: Res }
+struct Pair { a: Res, b: Box }
+fn mk(n: integer) -> Res { Res { id: n } }
+
+fn the_condition_reads(c: boolean) { v = Box { r: mk(1) }; v.r = if c { if v.r.id == 1 { mk(8) } else { mk(5) } } else { Res { id: 9 } }; note("n{v.r.id}"); }
+#test
+fn test_the_condition_reads() {
+  _ = drain();
+  the_condition_reads(true);
+  assert_eq(drain(), "n8,D8", "the_condition_reads true");
+  the_condition_reads(false);
+  assert_eq(drain(), "n9,D9", "the_condition_reads false");
+}
+
+fn a_match_reads(c: boolean) { v = Box { r: mk(1) }; v.r = match v.r.id { 1 => if c { Res { id: 8 } } else { mk(9) }, _ => mk(5) }; note("n{v.r.id}"); }
+#test
+fn test_a_match_reads() {
+  _ = drain();
+  a_match_reads(true);
+  assert_eq(drain(), "n8,D8", "a_match_reads true");
+  a_match_reads(false);
+  assert_eq(drain(), "n9,D9", "a_match_reads false");
+}
+
+fn a_literal_reads(c: boolean) { v = Box { r: mk(1) }; v.r = if c { Res { id: v.r.id + 7 } } else { mk(v.r.id + 8) }; note("n{v.r.id}"); }
+#test
+fn test_a_literal_reads() {
+  _ = drain();
+  a_literal_reads(true);
+  assert_eq(drain(), "n8,D8", "a_literal_reads true");
+  a_literal_reads(false);
+  assert_eq(drain(), "n9,D9", "a_literal_reads false");
+}
+
+fn a_binding_reads(c: boolean) { v = Box { r: mk(1) }; v.r = if c { n = v.r.id; mk(n + 7) } else { Res { id: 9 } }; note("n{v.r.id}"); }
+#test
+fn test_a_binding_reads() {
+  _ = drain();
+  a_binding_reads(true);
+  assert_eq(drain(), "n8,D8", "a_binding_reads true");
+  a_binding_reads(false);
+  assert_eq(drain(), "n9,D9", "a_binding_reads false");
+}
+
+fn a_deeper_place(c: boolean) { p = Pair { a: mk(1), b: Box { r: mk(2) } }; p.b.r = if p.b.r.id == 2 && c { mk(8) } else { Res { id: 9 } }; note("n{p.b.r.id}"); }
+#test
+fn test_a_deeper_place() {
+  _ = drain();
+  a_deeper_place(true);
+  assert_eq(drain(), "n8,D8,D1", "a_deeper_place true");
+  a_deeper_place(false);
+  assert_eq(drain(), "n9,D9,D1", "a_deeper_place false");
+}
+
+fn an_element(c: boolean) { v = [mk(1), mk(2)]; v[0] = if v[0]!.id == 1 && c { mk(8) } else { Res { id: 9 } }; note("n{v[0]!.id}"); }
+#test
+fn test_an_element() {
+  _ = drain();
+  an_element(true);
+  assert_eq(drain(), "n8,D8,D2", "an_element true");
+  an_element(false);
+  assert_eq(drain(), "n9,D9,D2", "an_element false");
+}
+
+struct Tree { v: integer, left: vector<Tree> }
+fn a_choice_of_what_it_holds(c: boolean) -> integer {
+  t = Tree { v: 1, left: [Tree { v: 2, left: [Tree { v: 3, left: [] }] }, Tree { v: 4, left: [] }] };
+  w = [t];
+  w[0] = if w[0]!.v == 1 { if c { w[0]!.left[0]! } else { w[0]!.left[1]! } } else { Tree { v: 9, left: [] } };
+  w[0]!.v * 10 + len(w[0]!.left)
+}
+#test
+fn test_a_choice_of_what_it_holds() {
+  assert_eq(a_choice_of_what_it_holds(true), 21, "the first");
+  assert_eq(a_choice_of_what_it_holds(false), 40, "the second");
+}

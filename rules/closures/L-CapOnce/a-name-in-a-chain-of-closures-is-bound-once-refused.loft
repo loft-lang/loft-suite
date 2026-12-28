@@ -1,0 +1,149 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3075, `@FR-L-CapOnce` — A NAME IN A CHAIN OF CLOSURES IS BOUND ONCE.  A name whose closure
+// another closure captured is not given another one, and a name given a closure over a closure holds
+// no other, before it or behind it.
+//
+// Axes it MOVES: which of the two names is bound again; where that bind stands (in a sequence, under
+// a condition, in a later pass of a loop, ahead of a `continue`, in a second loop that spells the
+// name the same); what the second closure is (a call's answer, a lambda, a plain function); how deep
+// the capture is; a `&` parameter.
+// Axes it HOLDS FIXED: closures of no argument.
+//
+// @catches: LOFT_NO_REBOUND_CLOSURE_REFUSAL
+// @falsified-at: b61eeb1b7b — by hand, `--tests` on each backend: the 13 refusals missing -> 0.
+// ARMED: no instrument.
+// CHANNEL: the expected errors.
+// WITNESS: "expected error never emitted".
+// HOLDS: nothing; every function of the file is a refusal.
+
+struct P { a: integer }
+
+fn made(j: integer) -> fn() -> integer { p = P { a: j }; fn() -> integer { p.a } }
+
+fn plain() -> integer { 8 }
+
+fn call(f: fn() -> integer) -> integer { f() }
+
+// @EXPECT_ERROR: `fa` cannot be given another closure: the closure in `ga` captured the one it holds and would go on calling that one. Give the new closure a name of its own (`fa2 = fn(…)`)
+fn the_captured_name(c: boolean) -> fn() -> integer {
+  fa = made(1);
+  ga = fn() -> integer { fa() };
+  fa = made(2);
+  ha = fn() -> integer { fa() };
+  if c { ga } else { ha }
+}
+
+// @EXPECT_ERROR: `fb` cannot be given another closure: the closure in `gb` captured the one it holds
+fn given_a_lambda() -> integer {
+  fb = made(1);
+  gb = fn() -> integer { fb() };
+  fb = fn() -> integer { 7 };
+  gb() * 10 + fb()
+}
+
+// @EXPECT_ERROR: `fc` cannot be given another closure: the closure in `gc` captured the one it holds
+fn given_a_plain_function() -> integer {
+  fc = made(1);
+  gc = fn() -> integer { fc() };
+  fc = plain;
+  gc() * 10 + fc()
+}
+
+// @EXPECT_ERROR: `fd` cannot be given another closure: the closure in `gd` captured the one it holds
+fn under_a_condition(c: boolean) -> integer {
+  fd = made(1);
+  gd = fn() -> integer { fd() };
+  if c { fd = made(3); }
+  gd() * 10 + fd()
+}
+
+// @EXPECT_ERROR: `fe` cannot be given another closure: the closure in `ge` captured the one it holds
+fn in_the_next_pass() -> integer {
+  fe = made(1);
+  s = 0;
+  for i in 0..3 {
+    ge = fn() -> integer { fe() };
+    s = s * 10 + ge();
+    fe = made(i + 5);
+  }
+  s
+}
+
+// @EXPECT_ERROR: `ff` cannot be given another closure: the closure in `gf` captured the one it holds
+fn ahead_of_a_continue() -> integer {
+  ff = made(1);
+  s = 0;
+  for i in 0..4 {
+    gf = fn() -> integer { ff() };
+    s = s * 10 + gf();
+    if i == 1 { ff = made(8); continue; }
+  }
+  s
+}
+
+// @EXPECT_ERROR: `fg` cannot be given another closure: the closure made on line 91 captured the one it holds
+fn captured_by_an_argument() -> integer {
+  fg = made(1);
+  s = 0;
+  for i in 0..3 {
+    s = s * 10 + call(fn() -> integer { fg() });
+    fg = made(i + 5);
+  }
+  s
+}
+
+// @EXPECT_ERROR: `fh` cannot be given another closure
+fn captured_two_deep() -> integer {
+  fh = made(1);
+  gh = fn() -> integer { inner = fn() -> integer { fh() }; inner() };
+  fh = made(2);
+  gh() * 10 + fh()
+}
+
+// @EXPECT_ERROR: `fi` cannot be given another closure: the closure in `gi` captured the one it holds
+fn a_link_parameter(fi: &fn() -> integer) -> integer {
+  gi = fn() -> integer { fi() };
+  fi = made(2);
+  gi() * 10 + fi()
+}
+
+// @EXPECT_ERROR: `gj` cannot be given another closure: the one it holds captured the closure in `fj`. Give the new closure a name of its own (`gj2 = fn(…)`)
+fn the_name_that_holds_the_chain() -> integer {
+  fj = made(1);
+  gj = fn() -> integer { fj() };
+  s = gj();
+  gj = made(4);
+  s * 10 + gj()
+}
+
+// @EXPECT_ERROR: `gk` holds a closure already, so it cannot be given one that captured the closure in `fk`. Give each a name of its own (`gk2 = fn(…)`)
+fn a_name_that_holds_one_already() -> integer {
+  fk = made(1);
+  gk = made(4);
+  s = gk();
+  gk = fn() -> integer { fk() };
+  s * 10 + gk()
+}
+
+// @EXPECT_ERROR: `fl` cannot be given another closure: the closure in `gl` captured the one it holds
+fn spelled_the_same_in_two_loops() -> integer {
+  s = 0;
+  for i in 0..2 { fl = made(i); gl = fn() -> integer { fl() }; s += gl(); }
+  for j in 0..2 { fl = made(j); s += fl(); }
+  s
+}
+
+// Without the refusal `v` is released with the first closure and read by the one that is returned.
+// @EXPECT_ERROR: `fm` cannot be given another closure: the closure in `gm` captured the one it holds
+// @EXPECT_ERROR: `gm` cannot be given another closure: the one it holds captured the closure in `fm`
+fn given_a_lambda_over_the_same_value(k: integer) -> fn() -> integer {
+  v = P { a: 3 };
+  fm = fn() -> integer { 0 };
+  if k < 5 { fm = fn() -> integer { k * 10 + v.a }; }
+  gm = fn() -> integer { fm() + 1 };
+  fm = fn() -> integer { 5 + v.a };
+  if k == 7 { gm = fn() -> integer { fm() + 1 }; }
+  gm
+}

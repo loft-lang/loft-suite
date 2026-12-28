@@ -1,0 +1,114 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3076, `@FR-R-InPlaceLiteral` — a returned local is built in the record its caller hands
+// in.  Bound again to another variant, by a literal or by a call, it holds that variant's own
+// fields: none of the bytes the first variant left there is read as a child, a text or a vector.
+//
+// Values by hand: `v1` is the first value, and 5, 6, 7 are the children of the second.
+//
+// Axes this file MOVES:  the first value (three variants, a call, a parameter); the second (a
+//                        variant with children, one with a vector and a text, the old value
+//                        inside the new one, a call); where it is bound (a statement, an `if`, a
+//                        `match`, a loop, before an early `return`, as a name of its own in a
+//                        later block).
+// Axes it HOLDS FIXED:   the enum is recursive and owns heap; the local is the function's answer.
+//
+// @falsified-at: b37561e8f0 — interpret exit 1 -> 0, native exit 1 -> 0
+//   CHANNEL: the returned value written out as text.
+//   ARMED: none.
+//   HOLDS: a bind in a `match`, a first value from a call or a parameter, the old value inside
+//          the new one, and the same variant again are right on the control.
+
+enum Nd {
+  B { b: boolean },
+  V { n: integer },
+  I { c: Nd, t: Nd, f: Nd },
+  W { v: vector<Nd>, s: text }
+}
+
+fn show(n: Nd) -> text {
+  match n {
+    B { b } => "{b}",
+    V { n: k } => "v{k}",
+    I { c, t, f } => "I[{show(c)} {show(t)} {show(f)}]",
+    W { v, s } => { r = "W<"; for e in v { r += show(e) + ","; } r + s + ">" }
+  }
+}
+
+fn leaf(n: integer) -> Nd { V { n: n } }
+fn inner() -> Nd { I { c: V { n: 5 }, t: V { n: 6 }, f: V { n: 7 } } }
+
+fn by_statement() -> Nd { x: Nd = V { n: 1 }; x = I { c: V { n: 5 }, t: V { n: 6 }, f: V { n: 7 } }; x }
+fn by_if(i: integer) -> Nd { x: Nd = B { b: true }; if i > 0 { x = I { c: V { n: 5 }, t: V { n: 6 }, f: V { n: 7 } }; } x }
+fn by_match(p: Nd) -> Nd {
+  x: Nd = W { v: [V { n: 4 }], s: "q" };
+  match p { V { n: _k } => { x = I { c: V { n: 5 }, t: V { n: 6 }, f: V { n: 7 } }; }, _ => {} }
+  x
+}
+fn to_a_vector(i: integer) -> Nd { x = leaf(i); if i > 0 { x = W { v: [V { n: 5 }], s: "z" }; } x }
+fn from_a_parameter(p: Nd) -> Nd { x = p; x = I { c: V { n: 5 }, t: V { n: 6 }, f: V { n: 7 } }; x }
+fn with_the_old_inside() -> Nd {
+  x: Nd = V { n: 1 };
+  for i in 0..2 { x = I { c: V { n: i }, t: x, f: B { b: false } }; }
+  x
+}
+fn by_a_call() -> Nd { x: Nd = V { n: 1 }; x = inner(); x }
+fn by_two_calls() -> Nd { x = leaf(1); x = inner(); x }
+fn by_a_call_and_return(i: integer) -> Nd { x: Nd = V { n: 1 }; if i > 0 { x = inner(); return x; } x }
+fn early(i: integer) -> Nd { x: Nd = V { n: 1 }; if i < 0 { return x; } x = I { c: V { n: 5 }, t: V { n: 6 }, f: V { n: 7 } }; x }
+fn named_again(i: integer) -> Nd {
+  if i > 0 { x: Nd = V { n: 1 }; assert(show(x) == "v1", "first name"); }
+  x: Nd = I { c: V { n: 5 }, t: V { n: 6 }, f: V { n: 7 } };
+  x
+}
+fn same_variant() -> Nd {
+  x: Nd = I { c: V { n: 1 }, t: V { n: 2 }, f: V { n: 3 } };
+  x = I { c: V { n: 5 }, t: V { n: 6 }, f: V { n: 7 } };
+  x
+}
+
+#test
+fn test_a_literal_after_a_literal() {
+  r = "{show(by_statement())} {show(by_if(1))} {show(by_if(0))}";
+  assert(r == "I[v5 v6 v7] I[v5 v6 v7] true", "literals: {r}");
+}
+#test
+fn test_a_literal_in_a_match_and_over_a_vector() {
+  r = "{show(by_match(V { n: 8 }))} {show(by_match(B { b: true }))}";
+  assert(r == "I[v5 v6 v7] W<v4,q>", "a match: {r}");
+}
+#test
+fn test_a_vector_and_a_text_after_a_call() {
+  r = "{show(to_a_vector(1))} {show(to_a_vector(0))}";
+  assert(r == "W<v5,z> v0", "a vector: {r}");
+}
+#test
+fn test_a_literal_after_a_parameter() {
+  p = leaf(8);
+  r = "{show(from_a_parameter(p))} {show(p)}";
+  assert(r == "I[v5 v6 v7] v8", "a parameter: {r}");
+}
+#test
+fn test_the_old_value_inside_the_new() {
+  r = show(with_the_old_inside());
+  assert(r == "I[v1 I[v0 v1 false] false]", "a tree: {r}");
+}
+#test
+fn test_a_call_after_a_value() {
+  r = "{show(by_a_call())} {show(by_two_calls())} {show(by_a_call_and_return(1))} {show(by_a_call_and_return(0))}";
+  assert(r == "I[v5 v6 v7] I[v5 v6 v7] I[v5 v6 v7] v1", "calls: {r}");
+}
+#test
+fn test_after_an_early_return_and_a_name_again() {
+  r = "{show(early(1))} {show(early(-1))} {show(named_again(1))}";
+  assert(r == "I[v5 v6 v7] v1 I[v5 v6 v7]", "exits: {r}");
+}
+#test
+fn test_every_call_of_a_loop() {
+  r = "";
+  for i in 0..3 { y = by_if(i % 2); r += show(y) + " "; }
+  assert(r == "true I[v5 v6 v7] true ", "a loop: {r}");
+}
+#test
+fn test_the_same_variant_again() { r = show(same_variant()); assert(r == "I[v5 v6 v7]", "the same: {r}"); }

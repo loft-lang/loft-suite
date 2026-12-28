@@ -1,0 +1,187 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// loft#3013, `@FR-H-Drop` with `@FR-B-Ref-Write` — a choice written through a `&` link runs each hook
+// once: the value the place held after the new one is computed, and the new value where the place
+// ends, not at the end of the arm that made it.  A link to a field or an element replaces its value
+// with no hook, and a record under a key is released by its writer alone (`@FR-H-Drop-Not`).
+//
+// Every expected sequence is worked out by hand: `D<id>` a release, `r` the writer's next statement.
+//
+// @falsified-at: f5688e67f3 — interpret exit 1 -> 0, interpret 13 of 14 tests fail -> 0, native exit 1 -> 0,
+//   native 13 of 14 tests fail -> 0
+// CHANNEL: a store freed twice ends the run, and the hook order each test asserts.
+// ARMED: no instrument — each release is written to this guard's own trace file.
+//   `LOFT_NO_LINK_CHOICE_INTO=1` brings the old answers back.
+// WITNESS: `a_field` traces `r,D3,D2,D8,D8`: the arm's owner releases what the box holds.
+// HOLDS: `under_a_key`, whose writer owns the release on both trees.
+// @catches: LOFT_NO_LINK_CHOICE_INTO
+
+fn trace_path() -> text { return "loft_link_choice_trace.tmp"; }
+
+fn note(s: text) {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  if cur != "" { cur += ","; }
+  cur += s;
+  bytes: vector<u8> = [];
+  for c in cur { bytes += [c as u8 ?? 0]; }
+  if !write_bytes(trace_path(), bytes) { println("trace write failed"); }
+}
+
+fn drain() -> text {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  empty: vector<u8> = [];
+  if !write_bytes(trace_path(), empty) { println("trace clear failed"); }
+  return cur;
+}
+
+struct Res { id: integer }
+operator drop(self: Res) { note("D{self.id}"); }
+struct It { k: integer, r: Res }
+struct Box { r: Res, o: Res?, v: vector<Res>, h: hash<It[k]> }
+fn mk(n: integer) -> Res { Res { id: n } }
+fn mkn(c: boolean, n: integer) -> Res? { if c { return mk(n); } null }
+fn box() -> Box { Box { r: mk(1), o: mk(2), v: [mk(3)], h: [It { k: 1, r: mk(4) }] } }
+
+fn link_if(c: boolean) { v = mk(1); q = &v; q = if c { mk(8) } else { Res { id: 9 } }; note("r"); }
+#test
+fn test_link_if() {
+  _ = drain();
+  link_if(true);
+  assert_eq(drain(), "D1,r,D8", "link_if true");
+  link_if(false);
+  assert_eq(drain(), "D1,r,D9", "link_if false");
+}
+
+fn link_literals(c: boolean) { v = mk(1); q = &v; q = if c { Res { id: 8 } } else { Res { id: 9 } }; note("r"); }
+#test
+fn test_link_literals() {
+  _ = drain();
+  link_literals(true);
+  assert_eq(drain(), "D1,r,D8", "link_literals true");
+  link_literals(false);
+  assert_eq(drain(), "D1,r,D9", "link_literals false");
+}
+
+fn link_match(c: boolean) { v = mk(1); q = &v; q = match c { true => Res { id: 8 }, false => mk(9) }; note("r"); }
+#test
+fn test_link_match() {
+  _ = drain();
+  link_match(true);
+  assert_eq(drain(), "D1,r,D8", "link_match true");
+  link_match(false);
+  assert_eq(drain(), "D1,r,D9", "link_match false");
+}
+
+fn link_coalesce(c: boolean) { v = mk(1); q = &v; q = mkn(c, 8) ?? Res { id: 9 }; note("r"); }
+#test
+fn test_link_coalesce() {
+  _ = drain();
+  link_coalesce(true);
+  assert_eq(drain(), "D1,r,D8", "link_coalesce true");
+  link_coalesce(false);
+  assert_eq(drain(), "D1,r,D9", "link_coalesce false");
+}
+
+fn link_twice(c: boolean) { v = mk(1); q = &v; q = if c { Res { id: 6 } } else { mk(7) }; q = if c { mk(8) } else { Res { id: 9 } }; note("r"); }
+#test
+fn test_link_twice() {
+  _ = drain();
+  link_twice(true);
+  assert_eq(drain(), "D1,D6,r,D8", "link_twice true");
+  link_twice(false);
+  assert_eq(drain(), "D1,D7,r,D9", "link_twice false");
+}
+
+fn nullable(c: boolean) { v: Res? = mk(1); q = &v; q = if c { mk(8) } else { null }; note("r"); }
+#test
+fn test_nullable() {
+  _ = drain();
+  nullable(true);
+  assert_eq(drain(), "D1,r,D8", "nullable true");
+  nullable(false);
+  assert_eq(drain(), "D1,r", "nullable false");
+}
+
+fn was_null(c: boolean) { v: Res? = null; q = &v; q = if c { mk(8) } else { Res { id: 9 } }; note("r"); }
+#test
+fn test_was_null() {
+  _ = drain();
+  was_null(true);
+  assert_eq(drain(), "r,D8", "was_null true");
+  was_null(false);
+  assert_eq(drain(), "r,D9", "was_null false");
+}
+
+fn nullable_call(c: boolean) { v: Res? = mk(1); q = &v; q = if c { mkn(true, 8) } else { mkn(false, 9) }; note("r"); }
+#test
+fn test_nullable_call() {
+  _ = drain();
+  nullable_call(true);
+  assert_eq(drain(), "D1,r,D8", "nullable_call true");
+  nullable_call(false);
+  assert_eq(drain(), "D1,r", "nullable_call false");
+}
+
+fn reads_itself(c: boolean) { v = mk(1); q = &v; q = if c { if q.id == 1 { mk(8) } else { mk(5) } } else { Res { id: q.id + 8 } }; note("r"); }
+#test
+fn test_reads_itself() {
+  _ = drain();
+  reads_itself(true);
+  assert_eq(drain(), "D1,r,D8", "reads_itself true");
+  reads_itself(false);
+  assert_eq(drain(), "D1,r,D9", "reads_itself false");
+}
+
+fn a_field(c: boolean) { b = box(); q = &b.r; q = if c { mk(8) } else { Res { id: 9 } }; note("r"); }
+#test
+fn test_a_field() {
+  _ = drain();
+  a_field(true);
+  assert_eq(drain(), "r,D3,D2,D8", "a_field true");
+  a_field(false);
+  assert_eq(drain(), "r,D3,D2,D9", "a_field false");
+}
+
+fn an_element(c: boolean) { b = box(); q = &b.v[0]!; q = if c { mk(8) } else { Res { id: 9 } }; note("r"); }
+#test
+fn test_an_element() {
+  _ = drain();
+  an_element(true);
+  assert_eq(drain(), "r,D8,D2,D1", "an_element true");
+  an_element(false);
+  assert_eq(drain(), "r,D9,D2,D1", "an_element false");
+}
+
+fn under_a_key(c: boolean) { b = box(); q = &b.h[1].r; q = if c { mk(8) } else { Res { id: 9 } }; note("r"); }
+#test
+fn test_under_a_key() {
+  _ = drain();
+  under_a_key(true);
+  assert_eq(drain(), "r,D3,D2,D1,D8", "under_a_key true");
+  under_a_key(false);
+  assert_eq(drain(), "r,D3,D2,D1,D9", "under_a_key false");
+}
+
+fn param_nullable(q: &Res?, c: boolean) { q = if c { mk(8) } else { mkn(false, 6) ?? Res { id: 9 } }; note("r"); }
+fn param_nullable_of(c: boolean) { v: Res? = null; param_nullable(v, c); }
+#test
+fn test_param_nullable() {
+  _ = drain();
+  param_nullable_of(true);
+  assert_eq(drain(), "r,D8", "param_nullable true");
+  param_nullable_of(false);
+  assert_eq(drain(), "r,D9", "param_nullable false");
+}
+
+fn param_reads(q: &Res, c: boolean) { q = if c { if q.id == 1 { mk(8) } else { mk(5) } } else { Res { id: 9 } }; note("r"); }
+fn param_reads_of(c: boolean) { v = mk(1); param_reads(v, c); }
+#test
+fn test_param_reads() {
+  _ = drain();
+  param_reads_of(true);
+  assert_eq(drain(), "D1,r,D8", "param_reads true");
+  param_reads_of(false);
+  assert_eq(drain(), "D1,r,D9", "param_reads false");
+}

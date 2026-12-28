@@ -1,0 +1,76 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3105, `@FR-B-Copy`, `@FR-O-Complete` — `x = at(v, 0).list[0]` beside another bind of `x`
+// that has to be a copy is a copy as well: `x` keeps the value of the bind that ran, and each
+// record is released once.
+//
+// Values by hand: `mk(11)` holds a child 12, `bx(20)` a node 21, `mk(50)` a child 51.
+//
+// Axes this file MOVES:  the other bind (a place in a record that ends with its block, a place that
+//                        gets a new value, a call that may answer its argument, a literal); the
+//                        part (a field, an element, an element through `!`); which bind runs last;
+//                        a write through the name; a loop.
+// Axes it HOLDS FIXED:   the call answers a `&` of an element of its argument.
+//
+// @falsified-at: d440921517a35d5cdace07c4c00f00057a9224bd — interpret exit 1 -> 0, native exit 1 -> 0
+//   CHANNEL: the double-free report; the name read after the new value.
+//   ARMED: none.
+//   HOLDS: the part as the name's only bind; the other bind a literal.
+
+struct Node { n: integer, sub: vector<Node> }
+struct Bx { n: integer, o: Node, l: vector<Node> }
+
+fn mk(n: integer) -> Node { Node { n: n, sub: [Node { n: n + 1, sub: [] }] } }
+fn bx(n: integer) -> Bx { Bx { n: n, o: mk(n + 1), l: [mk(n + 1)] } }
+fn at(v: vector<Bx>, i: integer) -> &Bx { v[i]! }
+fn big(t: Node) -> Node { if t.n > 100 { mk(t.n + 1) } else { t } }
+
+fn inner(v: vector<Bx>, c: boolean) -> vector<Node> {
+  x = at(v, 0).l[0];
+  if c { r = bx(20); x = r.o; }
+  y = at(v, 0).l[0]!;
+  if c { r = bx(30); y = r.o; }
+  z = at(v, 0).o;
+  if c { z = big(z); }
+  if c { r = bx(40); z = r.o; }
+  [x, y, z]
+}
+fn test_beside_a_record_that_ends() {
+  v = [bx(10)];
+  a = inner(v, false); b = inner(v, true);
+  j = mk(1000);
+  assert(a[0]!.n == 11 && a[1]!.n == 11 && a[2]!.n == 11, "the part: {a}");
+  assert(b[0]!.n == 21 && b[1]!.n == 31 && b[2]!.n == 41, "the other: {b}");
+  assert(v[0]!.l[0]!.n == 11 && v[0]!.o.n == 11 && j.n == 1000, "the source: {v}");
+}
+fn replaced(v: vector<Bx>, c: boolean) -> integer {
+  x = at(v, 0).l[0]!;
+  if c { v[0]!.l[0] = mk(50); x = v[0]!.l[0]!; v[0]!.l[0] = mk(60); }
+  j = mk(1000);
+  x.n += 1;
+  x.n * 100 + v[0]!.l[0]!.n + j.n - 1000
+}
+fn test_beside_a_place_with_a_new_value() {
+  v = [bx(10)];
+  a = replaced(v, false);
+  b = replaced(v, true);
+  assert(a == 1211 && b == 5160, "{a} {b}");
+}
+fn test_in_a_loop() {
+  v = [bx(10)]; s = "";
+  x = mk(5);
+  for i in 0..4 {
+    if i % 2 == 0 { x = at(v, 0).l[0]!; } else { r = bx(20 + i); x = r.o; }
+    x.n += i;
+    s += "{x.n} ";
+  }
+  assert(s == "11 23 13 27 " && v[0]!.l[0]!.n == 11 && x.n == 27, "{s} {v[0]!.l[0]!.n}");
+}
+fn only(v: vector<Bx>) -> integer { x = at(v, 0).l[0]!; x.n + x.sub[0]!.n }
+fn literal(v: vector<Bx>, c: boolean) -> integer { x = at(v, 0).l[0]!; if c { x = mk(4); } x.n += 1; x.n }
+fn test_what_was_right() {
+  v = [bx(10)];
+  assert(only(v) == 23 && literal(v, false) == 12 && literal(v, true) == 5 && v[0]!.l[0]!.n == 11, "{v}");
+}
+fn main() {}

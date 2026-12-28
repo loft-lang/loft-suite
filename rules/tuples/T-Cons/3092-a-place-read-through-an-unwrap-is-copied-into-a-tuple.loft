@@ -1,0 +1,61 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3092, `@FR-T-Cons`, `@FR-B-Copy` — a record read through `!`, `?` or `??`, or answered by an
+// arm of an `if`, is copied when it goes into a tuple, in a literal and in a member write: the
+// tuple and the source hold a record each.
+//
+// Values by hand: `mk(50)` holds a child 51.  The tuple's record is given 9, the source's keeps 51.
+//
+// Axes this file MOVES:  the read (`!`, `?`, `??` with a fresh default, a nullable field, an arm of
+//                        an `if`, an element of a list of lists); where it goes (a literal, a
+//                        member write).
+// Axes it HOLDS FIXED:   the member is a record or a list; the source lives on.
+//
+// @falsified-at: d440921517a35d5cdace07c4c00f00057a9224bd — interpret exit 1 -> 0, native exit 1 -> 0
+//   CHANNEL: the source read after a write through the tuple; the leak and double-free reports.
+//   ARMED: none.
+//   HOLDS: a plain field and a whole local, which were copied already.
+
+struct K { n: integer, sub: vector<K> }
+struct Y { b: K?, k: K, vv: vector<vector<integer>> }
+
+fn mk(a: integer) -> K { K { n: a, sub: [K { n: a + 1, sub: [] }] } }
+fn my() -> Y { Y { b: mk(51), k: mk(51), vv: [[51]] } }
+
+fn test_a_literal() {
+  y = mk(50); z = my();
+  t = (y.sub[0]!, 2); t.0.n = 9;
+  u = (y.sub[0]?, 2); u.0.n = 9;
+  v = (y.sub[0] ?? mk(3), 2); v.0.n = 9;
+  w = (z.b!, 2); w.0.n = 9;
+  x = (if y.n > 3 { y.sub[0]! } else { mk(3) }, 2); x.0.n = 9;
+  assert(t.0.n + u.0.n + v.0.n + w.0.n + x.0.n == 45, "the tuples: {t.0.n} {u.0.n} {v.0.n} {w.0.n} {x.0.n}");
+  assert(y.sub[0]!.n == 51 && z.b!.n == 51, "the sources: {y.sub[0]!.n} {z.b!.n}");
+}
+fn test_a_member_write() {
+  y = mk(50); z = my();
+  t = (mk(5), 2);
+  t.0 = y.sub[0]!; t.0.n += 1;
+  assert(t.0.n == 52 && y.sub[0]!.n == 51, "an unwrap: {t.0.n} {y.sub[0]!.n}");
+  t.0 = y.sub[0] ?? mk(3); t.0.n += 2;
+  assert(t.0.n == 53 && y.sub[0]!.n == 51, "a default: {t.0.n} {y.sub[0]!.n}");
+  t.0 = z.b!; t.0.n += 3;
+  assert(t.0.n == 54 && z.b!.n == 51, "a nullable field: {t.0.n} {z.b!.n}");
+  t.0 = if y.n > 3 { y.sub[0]! } else { z.k }; t.0.n += 4;
+  assert(t.0.n == 55 && y.sub[0]!.n == 51 && z.k.n == 51, "an arm: {t.0.n} {y.sub[0]!.n}");
+}
+fn test_a_list() {
+  z = my();
+  t = (z.vv[0]!, 2); t.0 += [9];
+  assert(len(t.0) == 2 && len(z.vv[0]!) == 1, "a literal: {t.0} {z.vv}");
+  t.0 = z.vv[0]!; t.0 += [8];
+  assert(len(t.0) == 2 && len(z.vv[0]!) == 1, "a member write: {t.0} {z.vv}");
+}
+fn test_what_was_copied_already() {
+  y = mk(50); z = my();
+  t = (y, 2); t.0.n = 9;
+  u = (z.k, 2); u.0.n = 9;
+  assert(y.n == 50 && z.k.n == 51, "{y.n} {z.k.n}");
+}
+fn main() {}

@@ -1,0 +1,171 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-L-CapOne` with `@FR-L-CapKeep` — a function hands out a name that holds one of several closures on
+// a run (`s2 = if p { s1 } else { outer }; s2`), where two of them captured the same value or one was
+// answered by a call: the closure that leaves keeps the value, and the function releases the others.
+//
+// Axes it MOVES: which closure the name holds (each run); how it was chosen (an `if`, a `match`, a write
+//   under a condition, three candidates); the exits (one, an early `return`, a choice in the last
+//   expression); what the closures share (a record, a list, a record with a drop hook, nothing); where
+//   the candidate comes from (built here, a call, a function without captures); twenty calls in a row.
+// Axes it HOLDS: no closure captures another closure, none is built in a loop, and the shared value is
+//   not written afterwards.
+//
+// @falsified-at: ba163d5d27 — "the closure that stayed was asked: 100 for 103"
+//   CHANNEL: assert, on the value read from poisoned memory, on the count of the drops, on the leaks.
+//   ARMED: LOFT_LEAK_CHECK=1, LOFT_POISON=1.
+//   WITNESS: a build that picks one owner from the text frees the value on the run where another leaves.
+//   HOLDS: a build that never frees a captured value answers right and leaks.
+// @catches: LOFT_NO_CAPTOR_LEAVER — the frame releases the value that the closure it returned reads.
+// @catches: LOFT_NO_MIXED_NAME_RELEASE — a closure that a call answered is released by nobody.
+
+struct Tag { label: text }
+struct Bag { rows: vector<integer> }
+struct Res { id: integer }
+
+// The hook writes a file: it can reach nothing else of the test's.
+fn trace_path() -> text { "loft_3254_hooks.tmp" }
+fn hooks() -> integer { len(file(trace_path()).content() ?? "") }
+fn trace(s: text) {
+  bytes: vector<u8> = [];
+  for c in s { bytes += [c as u8 ?? 0]; }
+  assert(write_bytes(trace_path(), bytes), "the trace is written");
+}
+
+operator drop(self: Res) { trace("{file(trace_path()).content() ?? ""}d"); }
+
+fn made(k: integer) -> fn(integer) -> integer {
+  t = Tag { label: "m{k}ab" };
+  fn(x: integer) -> integer { len(t.label) + x }
+}
+
+fn chosen(p: boolean) -> fn(integer) -> integer {
+  a = Tag { label: "abc" };
+  s1 = fn(x: integer) -> integer { len(a.label) + x };
+  outer = fn(x: integer) -> integer { len(a.label) + 100 + x };
+  s2 = if p { s1 } else { outer };
+  s2
+}
+
+fn early(p: boolean, e: boolean) -> fn(integer) -> integer {
+  a = Tag { label: "abc" };
+  s1 = fn(x: integer) -> integer { len(a.label) + x };
+  outer = fn(x: integer) -> integer { len(a.label) + 100 + x };
+  s2 = if p { fn(x: integer) -> integer { x + 9 } } else { s1 };
+  if e { return s2; }
+  outer
+}
+
+fn last(p: boolean, e: boolean) -> fn(integer) -> integer {
+  a = Tag { label: "abc" };
+  c = Tag { label: "cccc" };
+  s1 = fn(x: integer) -> integer { len(a.label) + x };
+  outer = fn(x: integer) -> integer { len(a.label) + 100 + x };
+  s2 = fn(x: integer) -> integer { len(c.label) + x };
+  if !p { s2 = s1; }
+  if e { s2 } else { outer }
+}
+
+fn of_a_call(p: boolean, e: boolean) -> fn(integer) -> integer {
+  b = Tag { label: "bbbbb" };
+  s1 = made(5);
+  outer = fn(x: integer) -> integer { len(b.label) + 100 + x };
+  s2 = if p { fn(x: integer) -> integer { len(b.label) + x } } else { s1 };
+  if e { s2 } else { outer }
+}
+
+fn of_three(k: integer) -> fn(integer) -> integer {
+  v = Bag { rows: [1, 2, 3] };
+  f = fn(x: integer) -> integer { len(v.rows) + x };
+  g = fn(x: integer) -> integer { len(v.rows) + 10 + x };
+  h = fn(x: integer) -> integer { len(v.rows) + 20 + x };
+  s = match k { 0 => f, 1 => g, _ => h };
+  s
+}
+
+fn over_a_list(p: boolean, e: boolean) -> fn(integer) -> integer {
+  v = [4, 5, 6];
+  f = fn(x: integer) -> integer { v[0] + x };
+  g = fn(x: integer) -> integer { v[1] + 10 + x };
+  s = if p { f } else { g };
+  if e { return s; }
+  g
+}
+
+fn over_a_hook(p: boolean, e: boolean) -> fn(integer) -> integer {
+  r = Res { id: 1 };
+  f = fn(x: integer) -> integer { r.id + x };
+  g = fn(x: integer) -> integer { r.id + 10 + x };
+  s = if p { f } else { g };
+  if e { return s; }
+  f
+}
+
+fn test_a_name_for_either() {
+  f = chosen(true);
+  g = chosen(false);
+  assert(f(0) == 3 && g(0) == 103, "one name for both: {f(0)} {g(0)}");
+}
+
+fn test_an_early_return() {
+  f = early(true, true);
+  g = early(false, true);
+  h = early(true, false);
+  i = early(false, false);
+  assert(f(0) == 9 && g(0) == 3, "the name, returned early: {f(0)} {g(0)}");
+  assert(h(0) == 103 && i(0) == 103, "the closure that stayed was asked: {h(0)} for 103");
+}
+
+fn test_a_choice_at_the_end() {
+  f = last(true, true);
+  g = last(false, true);
+  h = last(true, false);
+  i = last(false, false);
+  assert(f(0) == 4 && g(0) == 3, "the name out of the last choice: {f(0)} {g(0)}");
+  assert(h(0) == 103 && i(0) == 103, "the other one: {h(0)} {i(0)}");
+}
+
+fn test_a_call_among_them() {
+  f = of_a_call(true, true);
+  g = of_a_call(false, true);
+  h = of_a_call(true, false);
+  i = of_a_call(false, false);
+  assert(f(0) == 5 && g(0) == 4, "a call's closure: {f(0)} {g(0)}");
+  assert(h(0) == 105 && i(0) == 105, "beside a call's closure: {h(0)} {i(0)}");
+}
+
+fn test_three_of_them() {
+  f = of_three(0);
+  g = of_three(1);
+  h = of_three(2);
+  assert(f(0) == 3 && g(0) == 13 && h(0) == 23, "three: {f(0)} {g(0)} {h(0)}");
+}
+
+fn test_a_list() {
+  f = over_a_list(true, true);
+  g = over_a_list(false, true);
+  h = over_a_list(true, false);
+  assert(f(0) == 4 && g(0) == 15 && h(0) == 15, "a list: {f(0)} {g(0)} {h(0)}");
+}
+
+fn test_a_hook_runs_once() {
+  trace("");
+  for p in 0..4 {
+    f = over_a_hook(p % 2 == 0, p < 2);
+    want = if p == 1 { 11 } else { 1 };
+    assert(f(0) == want, "a value with a hook: {f(0)} for {want}");
+    assert(hooks() == p, "the hook waits for the closure: {hooks()} for {p}");
+  }
+  assert(hooks() == 4, "the hook runs once for each: {hooks()}");
+  assert(delete(trace_path()) == FileResult.Ok, "the trace is gone");
+}
+
+fn test_made_many_times() {
+  sum = 0;
+  for i in 0..20 {
+    f = last(i % 2 == 0, i % 3 == 0);
+    sum += f(0);
+  }
+  assert(sum == 1364, "twenty of them: {sum}");
+}

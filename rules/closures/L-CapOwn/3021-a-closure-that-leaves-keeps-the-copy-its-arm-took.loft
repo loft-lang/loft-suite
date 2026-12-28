@@ -1,0 +1,50 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A CLOSURE THAT OUTLIVES ITS FRAME OWNS THE COPY AN ARM OF ITS CAPTURE TOOK (loft#3021).
+//
+// `x = if p { mkd(5) } else { o.a }` holds a value of its own on the arm that names a place, where
+// that place is written while the bind is in use (@FR-B-Copy, @FR-B-View).  The copy is a store of
+// the frame, so a closure over `x` that leaves the frame takes it along (@FR-L-CapOwn), whichever
+// arm ran; released with the frame, the closure read the record that was made next.
+//
+// Axes it MOVES: the arms (a call and a place, two places, no branch), who writes (the frame before
+// the build, the closure through its capture), the value's owner (a parameter, a local of the
+// frame), the arm that runs.  `after` makes two records of the same shape before the closure runs,
+// which land in a store released too early.  Every expected value is worked by hand: `x.v` at the
+// bind plus the length of `x.items`.
+//
+// CHANNEL: the asserts on both backends.  ARMED: no instrument.
+// @falsified-at: f5688e67f3 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 1 assertion failures -> 0
+//   WITNESS: `a_call_or_a_place(): 7,7 101,101`: the closure reads the record made next.
+//   HOLDS: both trees compile the file, and neither reports a store not freed.
+
+struct D { items: vector<integer>, v: integer }
+struct Two { a: D, b: D }
+fn two() -> Two { Two { a: D { items: [1, 2, 3], v: 40 }, b: D { items: [4], v: 50 } } }
+fn mkd(v: integer) -> D { D { items: [v, v], v: v } }
+
+fn call_or_place(o: Two, p: boolean) -> fn() -> integer { x = if p { mkd(5) } else { o.a }; o.a.v = 90; fn() -> integer { x.v + len(x.items) } }
+fn places(o: Two, p: boolean) -> fn() -> integer { x = if p { o.b } else { o.a }; o.a.v = 90; o.b.v = 91; fn() -> integer { x.v + len(x.items) } }
+fn plain(o: Two) -> fn() -> integer { x = o.a; o.a.v = 90; fn() -> integer { x.v + len(x.items) } }
+fn counts(o: Two, p: boolean) -> fn() -> integer { x = if p { mkd(5) } else { o.a }; fn() -> integer { x.v += 1; x.v + len(x.items) } }
+fn counts_places(o: Two, p: boolean) -> fn() -> integer { x = if p { o.b } else { o.a }; fn() -> integer { x.v += 1; x.v + len(x.items) } }
+fn of_the_frame(p: boolean) -> fn() -> integer { o = two(); x = if p { o.b } else { o.a }; o.a.v = 90; o.b.v = 91; fn() -> integer { x.v + len(x.items) } }
+
+fn after(f: fn() -> integer) -> text { j = mkd(99); h = mkd(98); r = "{f()},{f()} "; if j.v + h.v != 197 || len(j.items) + len(h.items) != 4 { r += "overwritten "; } r }
+
+fn a_call_or_a_place() -> text { r = ""; for p in [true, false] { r += after(call_or_place(two(), p)); } r }
+fn two_places() -> text { r = ""; for p in [true, false] { o = two(); r += after(places(o, p)); r += "{o.a.v} "; } r }
+fn no_branch() -> text { o = two(); "{after(plain(o))}{o.a.v}" }
+fn a_counter() -> text { r = ""; for p in [true, false] { o = two(); r += after(counts(o, p)); r += "{o.a.v} "; } r }
+fn a_counter_of_places() -> text { r = ""; for p in [true, false] { o = two(); r += after(counts_places(o, p)); r += "{o.a.v} {o.b.v} "; } r }
+fn a_local() -> text { r = ""; for p in [true, false] { r += after(of_the_frame(p)); } r }
+
+fn main() {
+  assert(a_call_or_a_place() == "7,7 43,43 ", "a_call_or_a_place(): {a_call_or_a_place()}");
+  assert(two_places() == "51,51 90 43,43 90 ", "two_places(): {two_places()}");
+  assert(no_branch() == "43,43 90", "no_branch(): {no_branch()}");
+  assert(a_counter() == "8,9 40 44,45 40 ", "a_counter(): {a_counter()}");
+  assert(a_counter_of_places() == "52,53 40 50 44,45 40 50 ", "a_counter_of_places(): {a_counter_of_places()}");
+  assert(a_local() == "51,51 43,43 ", "a_local(): {a_local()}");
+}

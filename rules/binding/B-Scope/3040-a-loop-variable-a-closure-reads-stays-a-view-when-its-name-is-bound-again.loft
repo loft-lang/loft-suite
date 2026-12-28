@@ -1,0 +1,59 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// loft#3040, `@FR-B-Scope` with `@FR-O-Complete` — a loop variable a closure reads is taken from a
+// hidden cursor, and stays a view of the element where its name is bound again after the loop: the
+// closure borrows it, so nothing is copied and nothing is released twice.
+//
+// Every expected sequence is worked out by hand: `D<id>` a release, any other letter a read.
+//
+// @falsified-at: 47c7f67182 — interpret exit 1 -> 0, native exit 1 -> 0
+// CHANNEL: the program is refused as a copy of a droppable, so no test runs.
+// ARMED: no instrument.  `LOFT_NO_BLOCK_HOOK_VIEWS=1` brings the refusal back.
+// WITNESS: `a_captured_loop_variable`, whose closure is told it copies a member of `w`.
+// HOLDS: `another_name`, whose link has a name of its own.
+
+fn trace_path() -> text { return "loft_cursor_bound_again_trace.tmp"; }
+
+fn note(s: text) {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  if cur != "" { cur += ","; }
+  cur += s;
+  bytes: vector<u8> = [];
+  for c in cur { bytes += [c as u8 ?? 0]; }
+  if !write_bytes(trace_path(), bytes) { println("trace write failed"); }
+}
+
+fn drain() -> text {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  empty: vector<u8> = [];
+  if !write_bytes(trace_path(), empty) { println("trace clear failed"); }
+  return cur;
+}
+
+struct Res { id: integer }
+operator drop(self: Res) { note("D{self.id}"); }
+struct Kit { into: integer, r: Res }
+struct Win { kits: vector<Kit>, one: Kit }
+fn kit(into: integer, id: integer) -> Kit { Kit { into: into, r: Res { id: id } } }
+fn win(b: integer) -> Win { Win { kits: [kit(1, b + 1), kit(2, b + 2)], one: kit(3, b + 3) } }
+
+fn another_name(w: Win, x: Win) {
+  for k in w.kits { f = fn() -> integer { k.r.id }; note("c{f()}"); }
+  j = &x.one;
+  note("e{j.r.id}");
+}
+fn a_captured_loop_variable(w: Win, x: Win) {
+  for k in w.kits { f = fn() -> integer { k.r.id }; note("c{f()}"); }
+  k = &x.one;
+  note("e{k.r.id}");
+}
+#test
+fn test_a_captured_loop_variable() {
+  _ = drain();
+  { w = win(0); x = win(10); another_name(w, x); }
+  assert_eq(drain(), "c1,c2,e13,D11,D12,D13,D1,D2,D3", "a link with a name of its own");
+  { w = win(0); x = win(10); a_captured_loop_variable(w, x); }
+  assert_eq(drain(), "c1,c2,e13,D11,D12,D13,D1,D2,D3", "a closure that reads it");
+}

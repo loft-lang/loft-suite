@@ -1,0 +1,81 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-H-FreeTwice`, `@FR-B-Copy` — a record read out of a choice between a list and a literal
+// (`first = e?[0]`, `(e ?? [R {}])[0]`, `(if c { e } else { [R {}] })[0]`) is a value of its own when
+// the list is written afterwards: it keeps its fields, and each store is released once.
+//
+// Axes it MOVES: how the choice is written, whether the list is there, what is written afterwards
+// (null, a new list, an append that moves the elements).
+//
+// Cross-backend; `main` runs every cell so the leak gate reads the file.
+//
+// @catches: LOFT_NO_SPLICED_CHOICE — the choice stands behind a spliced null and is read as none.
+// @falsified-at: f5688e67f3 — interpret and native exit 1 -> 0, one assertion failure -> 0
+//   CHANNEL: the assertions on the record's field.
+//   WITNESS: `test_optional_then_append`: `first` reads the 1 written into the moved list, not its 50.
+//   ARMED: `LOFT_POISON=1`, and the double free the runtime reports with the switch set.
+//   HOLDS: the other three tests stand in front of it in `main` and pass on both builds.
+//
+struct Rb { k: integer, v: integer }
+
+fn optional_then_null(there: boolean) -> integer {
+  e: vector<Rb>? = if there { [Rb { k: 5, v: 50 }] } else { null };
+  first = e?[0];
+  e = null;
+  first?.v
+}
+
+fn default_then_null(there: boolean) -> integer {
+  e: vector<Rb>? = if there { [Rb { k: 5, v: 50 }] } else { null };
+  first = (e ?? [Rb { k: 1, v: 7 }])[0];
+  e = null;
+  first?.v
+}
+
+fn branch_then_new_list(there: boolean) -> integer {
+  e = if there { [Rb { k: 5, v: 50 }] } else { [] };
+  first = (if len(e) > 0 { e } else { [Rb { k: 1, v: 7 }] })[0];
+  e = [Rb { k: 9, v: 9 }];
+  first?.v + e[0]!.v
+}
+
+fn optional_then_append() -> integer {
+  e: vector<Rb>? = [Rb { k: 5, v: 50 }];
+  first = e?[0];
+  e += [Rb { k: 6, v: 60 }, Rb { k: 7, v: 70 }, Rb { k: 8, v: 80 }, Rb { k: 9, v: 90 }];
+  e[0]!.v = 1;
+  first?.v
+}
+
+fn test_optional_then_null() {
+  for _ in 0..3 {
+    assert(optional_then_null(true) == 50, "the record keeps its field: {optional_then_null(true)}");
+    assert(optional_then_null(false) == 0, "an absent list has no record: {optional_then_null(false)}");
+  }
+}
+
+fn test_default_then_null() {
+  for _ in 0..3 {
+    assert(default_then_null(true) == 50, "the list's record: {default_then_null(true)}");
+    assert(default_then_null(false) == 7, "the literal's record: {default_then_null(false)}");
+  }
+}
+
+fn test_branch_then_new_list() {
+  for _ in 0..3 {
+    assert(branch_then_new_list(true) == 59, "the old list's record: {branch_then_new_list(true)}");
+    assert(branch_then_new_list(false) == 16, "the literal's record: {branch_then_new_list(false)}");
+  }
+}
+
+fn test_optional_then_append() {
+  for _ in 0..3 { assert(optional_then_append() == 50, "a write in the list is not seen: {optional_then_append()}"); }
+}
+
+fn main() {
+  test_optional_then_null();
+  test_default_then_null();
+  test_branch_then_new_list();
+  test_optional_then_append();
+}

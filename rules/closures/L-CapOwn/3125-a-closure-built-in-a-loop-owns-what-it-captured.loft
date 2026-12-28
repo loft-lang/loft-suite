@@ -1,0 +1,233 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A CLOSURE BUILT IN A LOOP OWNS WHAT IT CAPTURED, THE WALKED VECTOR INCLUDED (`@FR-L-CapOwn`, loft#3125).
+//
+// `return fn() { x.n }` inside `for x in v` hands out a place in `v`, so the closure takes the vector
+// along.  A copy bound from an element (`y = v[0]!`), a choice of two vectors, and a loop variable
+// whose vector the body reshapes (`@FR-B-Copy`) each have a store of their own, which the closure
+// takes once, whichever pass built it.
+// Axes it MOVES: what is walked; how the closure ends (returned inside the loop, kept and returned,
+// called in the frame); what is captured (a place, a copy, a choice, two of them); where it was bound
+// (the pass, ahead of the loop); whether every pass builds; the exit that builds none.
+// Axes it HOLDS FIXED: the elements are records of one integer, with no hook.
+// Every answer is 4, or stands beside its assert, worked out by hand.
+//
+// @catches: LOFT_NO_VIEWED_VALUE_CAPTURE — the frame frees the vector a returned closure reads.
+// @falsified-at: 7a55ad76c6 — by hand: exit 1 on both backends, freed stores read from `call_answer` on;
+//   with the cure exit 0 on both, no store left.
+// CHANNEL: the store check (a freed store read, freed twice, or left at exit), then the asserts.
+// WITNESS: the first assert prints 77, the vector built after the closure.
+// HOLDS: `no_hit`, where no closure over an element is made.
+
+struct R { n: integer }
+struct O { items: vector<R>, k: integer }
+fn mk(n: integer) -> vector<R> { [R { n: n }, R { n: n + 1 }] }
+fn made(n: integer) -> O { O { items: mk(n), k: 5 } }
+fn four() -> vector<R> { [R { n: 1 }, R { n: 2 }, R { n: 3 }, R { n: 4 }] }
+fn digits(v: vector<R>) -> integer { t = 0; for x in v { t = t * 10 + x.n; } t }
+
+// A vector takes the place of a store that was freed too early.
+fn run(f: fn() -> integer) -> integer {
+  z = [R { n: 77 }, R { n: 78 }];
+  f() + z[0]!.n - 77
+}
+
+fn call_answer(n: integer) -> fn() -> integer {
+  for x in mk(n) { if x.n == n { return fn() -> integer { x.n }; } }
+  fn() -> integer { 0 }
+}
+fn a_local(n: integer) -> fn() -> integer {
+  v = mk(n);
+  for x in v { if x.n == n { return fn() -> integer { x.n }; } }
+  fn() -> integer { 0 }
+}
+fn call_field(n: integer) -> fn() -> integer {
+  for x in made(n).items { if x.n == n { return fn() -> integer { x.n }; } }
+  fn() -> integer { 0 }
+}
+fn local_field(n: integer) -> fn() -> integer {
+  o = made(n);
+  for x in o.items { if x.n == n { return fn() -> integer { x.n }; } }
+  fn() -> integer { 0 }
+}
+fn a_literal(n: integer) -> fn() -> integer {
+  for x in [R { n: n }, R { n: n + 1 }] { if x.n == n { return fn() -> integer { x.n }; } }
+  fn() -> integer { 0 }
+}
+fn a_choice(n: integer) -> fn() -> integer {
+  for x in if n > 3 { mk(n) } else { mk(1) } { if x.n == n { return fn() -> integer { x.n }; } }
+  fn() -> integer { 0 }
+}
+fn two_loops(n: integer) -> fn() -> integer {
+  for x in mk(n + 5) { if x.n == n { return fn() -> integer { x.n }; } }
+  for x in mk(n) { if x.n == n { return fn() -> integer { x.n }; } }
+  fn() -> integer { 0 }
+}
+fn bound_again(n: integer) -> fn() -> integer {
+  v = mk(n + 5);
+  for x in v { if x.n == n { return fn() -> integer { x.n }; } }
+  v = mk(n);
+  for x in v { if x.n == n { return fn() -> integer { x.n }; } }
+  fn() -> integer { 0 }
+}
+fn loop_in_loop(n: integer) -> fn() -> integer {
+  f = fn() -> integer { 0 };
+  for a in 0..3 { for x in mk(n + a) { if x.n == n { f = fn() -> integer { x.n }; } } }
+  f
+}
+fn no_hit(n: integer) -> fn() -> integer {
+  for x in mk(n + 5) { if x.n == n { return fn() -> integer { x.n }; } }
+  s = n;
+  fn() -> integer { s }
+}
+fn a_link(n: integer) -> fn() -> integer {
+  for a in 0..3 { v = mk(n + a - 1); x = &v[0]!; if a == 1 { return fn() -> integer { x.n }; } }
+  fn() -> integer { 0 }
+}
+fn choice_each_pass(n: integer) -> fn() -> integer {
+  for a in 0..3 { v = if a == 1 { mk(n) } else { mk(1) }; if a == 1 { return fn() -> integer { v[0]!.n }; } }
+  fn() -> integer { 0 }
+}
+fn choice_before(n: integer) -> fn() -> integer {
+  f = fn() -> integer { 0 };
+  v = if n > 3 { mk(n) } else { mk(1) };
+  for a in 0..2 { if a == 1 { f = fn() -> integer { v[0]!.n }; } }
+  f
+}
+fn choice_every_pass(n: integer) -> fn() -> integer {
+  f = fn() -> integer { 0 };
+  v = if n > 3 { mk(n) } else { mk(1) };
+  for _ in 0..2 { f = fn() -> integer { v[0]!.n }; }
+  f
+}
+fn copy_in_pass(n: integer) -> fn() -> integer {
+  f = fn() -> integer { 0 };
+  for a in 0..3 { v = mk(n + a - 1); x = v[0]!; if a == 1 { f = fn() -> integer { x.n }; } }
+  f
+}
+fn copy_in_every_pass(n: integer) -> fn() -> integer {
+  f = fn() -> integer { 0 };
+  for a in 0..3 { v = mk(n + a - 2); x = v[0]!; f = fn() -> integer { x.n }; }
+  f
+}
+fn copy_or_default(n: integer) -> fn() -> integer {
+  f = fn() -> integer { 0 };
+  for a in 0..3 { v = mk(n + a - 1); x = v[0] ?? R { n: 9 }; if a == 1 { f = fn() -> integer { x.n }; } }
+  f
+}
+fn copy_before(n: integer) -> fn() -> integer {
+  v = mk(n); x = v[0]!;
+  f = fn() -> integer { 0 };
+  for a in 0..3 { if a == 1 { f = fn() -> integer { x.n }; } }
+  f
+}
+fn copy_before_every(n: integer) -> fn() -> integer {
+  v = mk(n); x = v[0]!;
+  f = fn() -> integer { 0 };
+  for _ in 0..3 { f = fn() -> integer { x.n }; }
+  f
+}
+fn copy_beside_outer(n: integer) -> fn() -> integer {
+  f = fn() -> integer { 0 };
+  w = mk(1);
+  for a in 0..3 { v = mk(n + a - 1); x = v[0]!; if a == 1 { f = fn() -> integer { x.n + w[0]!.n - 1 }; } }
+  f
+}
+fn made_beside_outer(n: integer) -> fn() -> integer {
+  f = fn() -> integer { 0 };
+  w = mk(1);
+  for a in 0..3 { x = R { n: n + a - 2 }; f = fn() -> integer { x.n + w[0]!.n - 1 }; }
+  f
+}
+fn two_arms(n: integer) -> fn() -> integer {
+  f = fn() -> integer { 0 };
+  w = R { n: 1 };
+  for a in 0..4 { x = R { n: n + a - 2 }; if a == 1 || a == 2 { f = fn() -> integer { x.n + w.n - 1 }; } }
+  f
+}
+fn copy_beside_outer_returned(n: integer) -> fn() -> integer {
+  w = mk(1);
+  for a in 0..3 { v = mk(n + a - 1); x = v[0]!; if a == 1 { return fn() -> integer { x.n + w[0]!.n - 1 }; } }
+  fn() -> integer { 0 }
+}
+
+// The exit that built no closure over the element releases what it lies in.
+fn literal_missed(n: integer) -> fn() -> integer {
+  for x in [R { n: n }, R { n: n + 1 }] { if x.n == n + 9 { return fn() -> integer { x.n }; } }
+  fn() -> integer { n }
+}
+fn field_missed(n: integer) -> fn() -> integer {
+  for x in made(n).items { if x.n == n + 9 { return fn() -> integer { x.n }; } }
+  fn() -> integer { n }
+}
+fn bound_field_missed(n: integer) -> fn() -> integer {
+  a = made(n).items;
+  if a[0]!.n == n + 9 { return fn() -> integer { a[0]!.n }; }
+  fn() -> integer { n }
+}
+
+// The vector of a loop that reshapes it, or whose element is copied, stays with the frame.
+fn shifted() {
+  v = four();
+  f = fn() -> integer { 0 };
+  for e in v { if e.n == 2 { v.remove(0); f = fn() -> integer { e.n }; } }
+  r = f(); assert(r == 2, "{r} for 2");
+  l = digits(v); assert(l == 234, "{l} for 234");
+}
+fn shifted_every() {
+  v = four();
+  f = fn() -> integer { 0 };
+  for e in v { if e.n == 2 { v.remove(0); } f = fn() -> integer { e.n }; }
+  r = f(); assert(r == 4, "{r} for 4");
+  l = digits(v); assert(l == 234, "{l} for 234");
+}
+fn copy_of_the_variable() {
+  v = four();
+  f = fn() -> integer { 0 };
+  for e in v { c = e; if e.n == 2 { f = fn() -> integer { c.n * 10 + e.n }; } }
+  r = f(); assert(r == 22, "{r} for 22");
+  l = digits(v); assert(l == 1234, "{l} for 1234");
+}
+fn in_a_closure() {
+  v = four();
+  f = fn() -> integer { 0 };
+  for e in v { if e.n == 2 { v.remove(0); f = fn() -> integer { g = fn() -> integer { e.n }; g() }; } }
+  r = f(); assert(r == 2, "{r} for 2");
+  l = digits(v); assert(l == 234, "{l} for 234");
+}
+
+fn main() {
+  for _ in 0..2 {
+    assert_eq(run(call_answer(4)), 4, "call_answer");
+    assert_eq(run(a_local(4)), 4, "a_local");
+    assert_eq(run(call_field(4)), 4, "call_field");
+    assert_eq(run(local_field(4)), 4, "local_field");
+    assert_eq(run(a_literal(4)), 4, "a_literal");
+    assert_eq(run(a_choice(4)), 4, "a_choice");
+    assert_eq(run(two_loops(4)), 4, "two_loops");
+    assert_eq(run(bound_again(4)), 4, "bound_again");
+    assert_eq(run(loop_in_loop(4)), 4, "loop_in_loop");
+    assert_eq(run(no_hit(4)), 4, "no_hit");
+    assert_eq(run(a_link(4)), 4, "a_link");
+    assert_eq(run(choice_each_pass(4)), 4, "choice_each_pass");
+    assert_eq(run(choice_before(4)), 4, "choice_before");
+    assert_eq(run(choice_every_pass(4)), 4, "choice_every_pass");
+    assert_eq(run(copy_in_pass(4)), 4, "copy_in_pass");
+    assert_eq(run(copy_in_every_pass(4)), 4, "copy_in_every_pass");
+    assert_eq(run(copy_or_default(4)), 4, "copy_or_default");
+    assert_eq(run(copy_before(4)), 4, "copy_before");
+    assert_eq(run(copy_before_every(4)), 4, "copy_before_every");
+    assert_eq(run(copy_beside_outer(4)), 4, "copy_beside_outer");
+    assert_eq(run(made_beside_outer(4)), 4, "made_beside_outer");
+    assert_eq(run(two_arms(4)), 4, "two_arms");
+    assert_eq(run(copy_beside_outer_returned(4)), 4, "copy_beside_outer_returned");
+    assert_eq(run(literal_missed(4)), 4, "literal_missed");
+    assert_eq(run(field_missed(4)), 4, "field_missed");
+    assert_eq(run(bound_field_missed(4)), 4, "bound_field_missed");
+    shifted();
+    shifted_every();
+    copy_of_the_variable();
+    in_a_closure();
+  }
+}

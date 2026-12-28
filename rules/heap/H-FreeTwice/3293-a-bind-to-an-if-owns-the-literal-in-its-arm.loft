@@ -1,0 +1,293 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3293, `@FR-H-Move`, `@FR-H-FreeTwice` — in a loop, a nullable local bound to an `if` with a record
+// literal in an arm (`x: R? = if c { R { id: 13 } } else { made(11) }`) owns the record the literal built,
+// as it does when the literal is bound directly.  The hidden buffer the literal is built in kept it beside
+// the local: a second bind of the same `if` released it twice, and with a hook on the record any new value
+// for `x` left the old record in memory.
+//
+// Axes it MOVES: which arm is the literal (the first, the other, both, one beside a null), what follows the
+// bind (a new value, one in an `if`, null, the same `if` again, a value made
+// of the old one), a hook on the record or none, and which arm runs.
+// Axes it HOLDS FIXED: a nullable local declared in the body of a loop of two passes.
+//
+// A trace: `dN` where record N runs its hook, `vN` the value read, `n` a null read.
+//
+// Cross-backend; `main` runs every cell so the leak gate reads the file.
+//
+// @falsified-at: f5688e67f3 — interpret exit 1 -> 0, native exit 1 -> 0
+//   CHANNEL: the exit status.
+//   ARMED: LOFT_LEAK_CHECK=1.
+//   WITNESS: "a store was freed twice".
+//   HOLDS: nothing is claimed; one `main` runs every form, and the first wrong one ends it.
+fn trace_path() -> text { return "loft_arm_literal_trace.tmp"; }
+
+fn note(s: text) {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  if cur != "" { cur += ","; }
+  cur += s;
+  bytes: vector<u8> = [];
+  for c in cur { bytes += [c as u8 ?? 0]; }
+  if !write_bytes(trace_path(), bytes) { println("trace write failed"); }
+}
+
+fn drain() -> text {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  empty: vector<u8> = [];
+  if !write_bytes(trace_path(), empty) { println("trace clear failed"); }
+  return cur;
+}
+
+struct Hooked { id: integer }
+operator drop(self: Hooked) { note("d{self.id}"); }
+fn made(n: integer) -> Hooked? { Hooked { id: n } }
+fn see(x: Hooked?) { if x != null { note("v{x!.id}"); } else { note("n"); } }
+
+struct Plain { id: integer }
+fn plain(n: integer) -> Plain? { Plain { id: n } }
+fn look(x: Plain?) { if x != null { note("v{x!.id}"); } else { note("n"); } }
+
+fn check(name: text, want: text) {
+  got = drain();
+  assert(got == want, "{name}: {got} for {want}");
+}
+
+fn first(c: boolean) {
+  for _ in 0..2 {
+    renewed: Hooked? = if c { Hooked { id: 13 } } else { made(11) };
+    see(renewed);
+    renewed = made(44);
+    see(renewed);
+    renewed_in_an_if: Hooked? = if c { Hooked { id: 13 } } else { made(11) };
+    see(renewed_in_an_if);
+    if c { renewed_in_an_if = made(44); }
+    see(renewed_in_an_if);
+    emptied: Hooked? = if c { Hooked { id: 13 } } else { made(11) };
+    see(emptied);
+    emptied = null;
+    see(emptied);
+    bound_again: Hooked? = if c { Hooked { id: 13 } } else { made(11) };
+    see(bound_again);
+    bound_again = if c { Hooked { id: 13 } } else { made(11) };
+    see(bound_again);
+    from_itself: Hooked? = if c { Hooked { id: 13 } } else { made(11) };
+    see(from_itself);
+    from_itself = if from_itself != null { made(from_itself!.id + 100) } else { null };
+    see(from_itself);
+  }
+}
+
+fn other(c: boolean) {
+  for _ in 0..2 {
+    renewed: Hooked? = if c { made(11) } else { Hooked { id: 13 } };
+    see(renewed);
+    renewed = made(44);
+    see(renewed);
+    renewed_in_an_if: Hooked? = if c { made(11) } else { Hooked { id: 13 } };
+    see(renewed_in_an_if);
+    if c { renewed_in_an_if = made(44); }
+    see(renewed_in_an_if);
+    emptied: Hooked? = if c { made(11) } else { Hooked { id: 13 } };
+    see(emptied);
+    emptied = null;
+    see(emptied);
+    bound_again: Hooked? = if c { made(11) } else { Hooked { id: 13 } };
+    see(bound_again);
+    bound_again = if c { made(11) } else { Hooked { id: 13 } };
+    see(bound_again);
+    from_itself: Hooked? = if c { made(11) } else { Hooked { id: 13 } };
+    see(from_itself);
+    from_itself = if from_itself != null { made(from_itself!.id + 100) } else { null };
+    see(from_itself);
+  }
+}
+
+fn both(c: boolean) {
+  for _ in 0..2 {
+    renewed: Hooked? = if c { Hooked { id: 13 } } else { Hooked { id: 15 } };
+    see(renewed);
+    renewed = made(44);
+    see(renewed);
+    renewed_in_an_if: Hooked? = if c { Hooked { id: 13 } } else { Hooked { id: 15 } };
+    see(renewed_in_an_if);
+    if c { renewed_in_an_if = made(44); }
+    see(renewed_in_an_if);
+    emptied: Hooked? = if c { Hooked { id: 13 } } else { Hooked { id: 15 } };
+    see(emptied);
+    emptied = null;
+    see(emptied);
+    bound_again: Hooked? = if c { Hooked { id: 13 } } else { Hooked { id: 15 } };
+    see(bound_again);
+    bound_again = if c { Hooked { id: 13 } } else { Hooked { id: 15 } };
+    see(bound_again);
+    from_itself: Hooked? = if c { Hooked { id: 13 } } else { Hooked { id: 15 } };
+    see(from_itself);
+    from_itself = if from_itself != null { made(from_itself!.id + 100) } else { null };
+    see(from_itself);
+  }
+}
+
+fn or_null(c: boolean) {
+  for _ in 0..2 {
+    renewed: Hooked? = if c { Hooked { id: 13 } } else { null };
+    see(renewed);
+    renewed = made(44);
+    see(renewed);
+    renewed_in_an_if: Hooked? = if c { Hooked { id: 13 } } else { null };
+    see(renewed_in_an_if);
+    if c { renewed_in_an_if = made(44); }
+    see(renewed_in_an_if);
+    emptied: Hooked? = if c { Hooked { id: 13 } } else { null };
+    see(emptied);
+    emptied = null;
+    see(emptied);
+    bound_again: Hooked? = if c { Hooked { id: 13 } } else { null };
+    see(bound_again);
+    bound_again = if c { Hooked { id: 13 } } else { null };
+    see(bound_again);
+    from_itself: Hooked? = if c { Hooked { id: 13 } } else { null };
+    see(from_itself);
+    from_itself = if from_itself != null { made(from_itself!.id + 100) } else { null };
+    see(from_itself);
+  }
+}
+
+fn first_plain(c: boolean) {
+  for _ in 0..2 {
+    renewed: Plain? = if c { Plain { id: 13 } } else { plain(11) };
+    look(renewed);
+    renewed = plain(44);
+    look(renewed);
+    renewed_in_an_if: Plain? = if c { Plain { id: 13 } } else { plain(11) };
+    look(renewed_in_an_if);
+    if c { renewed_in_an_if = plain(44); }
+    look(renewed_in_an_if);
+    emptied: Plain? = if c { Plain { id: 13 } } else { plain(11) };
+    look(emptied);
+    emptied = null;
+    look(emptied);
+    bound_again: Plain? = if c { Plain { id: 13 } } else { plain(11) };
+    look(bound_again);
+    bound_again = if c { Plain { id: 13 } } else { plain(11) };
+    look(bound_again);
+    from_itself: Plain? = if c { Plain { id: 13 } } else { plain(11) };
+    look(from_itself);
+    from_itself = if from_itself != null { plain(from_itself!.id + 100) } else { null };
+    look(from_itself);
+  }
+}
+
+fn other_plain(c: boolean) {
+  for _ in 0..2 {
+    renewed: Plain? = if c { plain(11) } else { Plain { id: 13 } };
+    look(renewed);
+    renewed = plain(44);
+    look(renewed);
+    renewed_in_an_if: Plain? = if c { plain(11) } else { Plain { id: 13 } };
+    look(renewed_in_an_if);
+    if c { renewed_in_an_if = plain(44); }
+    look(renewed_in_an_if);
+    emptied: Plain? = if c { plain(11) } else { Plain { id: 13 } };
+    look(emptied);
+    emptied = null;
+    look(emptied);
+    bound_again: Plain? = if c { plain(11) } else { Plain { id: 13 } };
+    look(bound_again);
+    bound_again = if c { plain(11) } else { Plain { id: 13 } };
+    look(bound_again);
+    from_itself: Plain? = if c { plain(11) } else { Plain { id: 13 } };
+    look(from_itself);
+    from_itself = if from_itself != null { plain(from_itself!.id + 100) } else { null };
+    look(from_itself);
+  }
+}
+
+fn both_plain(c: boolean) {
+  for _ in 0..2 {
+    renewed: Plain? = if c { Plain { id: 13 } } else { Plain { id: 15 } };
+    look(renewed);
+    renewed = plain(44);
+    look(renewed);
+    renewed_in_an_if: Plain? = if c { Plain { id: 13 } } else { Plain { id: 15 } };
+    look(renewed_in_an_if);
+    if c { renewed_in_an_if = plain(44); }
+    look(renewed_in_an_if);
+    emptied: Plain? = if c { Plain { id: 13 } } else { Plain { id: 15 } };
+    look(emptied);
+    emptied = null;
+    look(emptied);
+    bound_again: Plain? = if c { Plain { id: 13 } } else { Plain { id: 15 } };
+    look(bound_again);
+    bound_again = if c { Plain { id: 13 } } else { Plain { id: 15 } };
+    look(bound_again);
+    from_itself: Plain? = if c { Plain { id: 13 } } else { Plain { id: 15 } };
+    look(from_itself);
+    from_itself = if from_itself != null { plain(from_itself!.id + 100) } else { null };
+    look(from_itself);
+  }
+}
+
+fn or_null_plain(c: boolean) {
+  for _ in 0..2 {
+    renewed: Plain? = if c { Plain { id: 13 } } else { null };
+    look(renewed);
+    renewed = plain(44);
+    look(renewed);
+    renewed_in_an_if: Plain? = if c { Plain { id: 13 } } else { null };
+    look(renewed_in_an_if);
+    if c { renewed_in_an_if = plain(44); }
+    look(renewed_in_an_if);
+    emptied: Plain? = if c { Plain { id: 13 } } else { null };
+    look(emptied);
+    emptied = null;
+    look(emptied);
+    bound_again: Plain? = if c { Plain { id: 13 } } else { null };
+    look(bound_again);
+    bound_again = if c { Plain { id: 13 } } else { null };
+    look(bound_again);
+    from_itself: Plain? = if c { Plain { id: 13 } } else { null };
+    look(from_itself);
+    from_itself = if from_itself != null { plain(from_itself!.id + 100) } else { null };
+    look(from_itself);
+  }
+}
+
+fn main() {
+  _ = drain();
+  first(true);
+  check("first true", "v13,d13,v44,v13,d13,v44,v13,d13,n,v13,d13,v13,v13,d13,v113,d113,d13,d44,d44,v13,d13,v44,v13,d13,v44,v13,d13,n,v13,d13,v13,v13,d13,v113,d113,d13,d44,d44");
+  first(false);
+  check("first false", "v11,d11,v44,v11,v11,v11,d11,n,v11,d11,v11,v11,d11,v111,d111,d11,d11,d44,v11,d11,v44,v11,v11,v11,d11,n,v11,d11,v11,v11,d11,v111,d111,d11,d11,d44");
+  other(true);
+  check("other true", "v11,d11,v44,v11,d11,v44,v11,d11,n,v11,d11,v11,v11,d11,v111,d111,d11,d44,d44,v11,d11,v44,v11,d11,v44,v11,d11,n,v11,d11,v11,v11,d11,v111,d111,d11,d44,d44");
+  other(false);
+  check("other false", "v13,d13,v44,v13,v13,v13,d13,n,v13,d13,v13,v13,d13,v113,d113,d13,d13,d44,v13,d13,v44,v13,v13,v13,d13,n,v13,d13,v13,v13,d13,v113,d113,d13,d13,d44");
+  both(true);
+  check("both true", "v13,d13,v44,v13,d13,v44,v13,d13,n,v13,d13,v13,v13,d13,v113,d113,d13,d44,d44,v13,d13,v44,v13,d13,v44,v13,d13,n,v13,d13,v13,v13,d13,v113,d113,d13,d44,d44");
+  both(false);
+  check("both false", "v15,d15,v44,v15,v15,v15,d15,n,v15,d15,v15,v15,d15,v115,d115,d15,d15,d44,v15,d15,v44,v15,v15,v15,d15,n,v15,d15,v15,v15,d15,v115,d115,d15,d15,d44");
+  or_null(true);
+  check("or_null true", "v13,d13,v44,v13,d13,v44,v13,d13,n,v13,d13,v13,v13,d13,v113,d113,d13,d44,d44,v13,d13,v44,v13,d13,v44,v13,d13,n,v13,d13,v13,v13,d13,v113,d113,d13,d44,d44");
+  or_null(false);
+  check("or_null false", "n,v44,n,n,n,n,n,n,n,n,d44,n,v44,n,n,n,n,n,n,n,n,d44");
+  first_plain(true);
+  check("first_plain true", "v13,v44,v13,v44,v13,n,v13,v13,v13,v113,v13,v44,v13,v44,v13,n,v13,v13,v13,v113");
+  first_plain(false);
+  check("first_plain false", "v11,v44,v11,v11,v11,n,v11,v11,v11,v111,v11,v44,v11,v11,v11,n,v11,v11,v11,v111");
+  other_plain(true);
+  check("other_plain true", "v11,v44,v11,v44,v11,n,v11,v11,v11,v111,v11,v44,v11,v44,v11,n,v11,v11,v11,v111");
+  other_plain(false);
+  check("other_plain false", "v13,v44,v13,v13,v13,n,v13,v13,v13,v113,v13,v44,v13,v13,v13,n,v13,v13,v13,v113");
+  both_plain(true);
+  check("both_plain true", "v13,v44,v13,v44,v13,n,v13,v13,v13,v113,v13,v44,v13,v44,v13,n,v13,v13,v13,v113");
+  both_plain(false);
+  check("both_plain false", "v15,v44,v15,v15,v15,n,v15,v15,v15,v115,v15,v44,v15,v15,v15,n,v15,v15,v15,v115");
+  or_null_plain(true);
+  check("or_null_plain true", "v13,v44,v13,v44,v13,n,v13,v13,v13,v113,v13,v44,v13,v44,v13,n,v13,v13,v13,v113");
+  or_null_plain(false);
+  check("or_null_plain false", "n,v44,n,n,n,n,n,n,n,n,n,v44,n,n,n,n,n,n,n,n");
+  if !delete(trace_path()) { println("trace delete failed"); }
+}
