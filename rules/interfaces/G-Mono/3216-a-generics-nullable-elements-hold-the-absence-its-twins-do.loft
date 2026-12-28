@@ -1,0 +1,137 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3216 — `@FR-G-Mono`, `@FR-L-Null`, `@FR-N-Shape`: the `T?` of a generic's `vector<T?>` is the element its instance's
+// hand-written twin has: a `null` in it reads as absent, whatever `T` is bound to.
+//
+// Axes this file MOVES:  the element (a number, a narrow number, a truth value, a text, a record, an enum with and
+//                        without fields, a list), where the list comes from (built inside, handed in), how the null
+//                        gets in (a literal, an append, an element write), how the element is read (a loop, an
+//                        index, `match`, `reduce`, `any`, `filter`).
+// Axes it HOLDS FIXED:   one type variable; no tuple (3216c); no literal at the call (3216b).
+//
+// @falsified-at: 4f46e552e7 — by hand, on both backends.
+//   CHANNEL: the assertions, both backends.
+//   ARMED: every run, for the store each instance leaves behind.
+//   WITNESS: a null record, list or enum with fields counted as present; a truth value's `null` read as `false`.
+// HOLDS: the twins over a named type, and the numbers and texts read inside a generic, are right there.
+
+struct R { a: integer, n: text }
+enum Shape { Ci { r: float }, Bo { w: integer, t: text }, Dot }
+enum Plain { Up, Down }
+
+fn marks<T>(v: vector<T?>) -> text {
+  o = "";
+  for e in v {
+    o += if e == null { "-" } else { "+" };
+  }
+  o
+}
+
+fn built<T>(x: T) -> text {
+  v: vector<T?> = [x, null];
+  v += [x];
+  v += [null];
+  "{marks(v)} {len(v)} {v[0] == null} {v[1] == null}"
+}
+
+fn blanked<T>(v: vector<T?>) { v[0] = null; v += [null]; }
+
+fn filled<T>(v: vector<T?>, x: T) { v[1] = x; }
+
+fn matched<T>(v: vector<T?>) -> text {
+  o = "";
+  for e in v {
+    o += match e { null => "-", _ => "+" };
+  }
+  o
+}
+
+fn first_present<T>(v: vector<T?>, d: T) -> T {
+  for e in v {
+    if e != null {
+      return e!;
+    }
+  }
+  d
+}
+
+fn counted<T>(v: vector<T?>) -> integer { v.reduce(0, |n, e| { if e == null { n } else { n + 1 } }) }
+
+fn kept<T>(v: vector<T?>) -> integer { len(v.filter(|e| { e != null })) }
+
+#test
+fn test_built_inside() {
+  want = "+-+- 4 false true";
+  assert(built(1) == want, "integer {built(1)}");
+  assert(built(1.5) == want, "float {built(1.5)}");
+  assert(built(true) == want, "boolean {built(true)}");
+  assert(built("a") == want, "text {built("a")}");
+  assert(built(R { a: 1, n: "x" }) == want, "record");
+  s: Shape = Bo { w: 2, t: "q" };
+  assert(built(s) == want, "enum with fields {built(s)}");
+  assert(built(Down) == want, "plain enum");
+  assert(built([1, 2]) == want, "list {built([1, 2])}");
+}
+
+#test
+fn test_an_element_write_of_null() {
+  i: vector<integer?> = [1, 2];
+  blanked(i);
+  // null + 2 + null, each null counted as 100
+  s = 0;
+  for x in i {
+    s += x ?? 100;
+  }
+  assert(s == 202 && i[0] == null && marks(i) == "-+-", "integer {i}");
+  b: vector<u8?> = [1, 2];
+  blanked(b);
+  assert(b[0] == null && marks(b) == "-+-", "narrow {b}");
+  t: vector<text?> = ["p", "q"];
+  blanked(t);
+  assert(t[0] == null && t[1] == "q" && marks(t) == "-+-", "text {t}");
+  y: vector<boolean?> = [true, false];
+  blanked(y);
+  assert(y[0] == null && y[1] == false && marks(y) == "-+-", "boolean {y}");
+  r: vector<R?> = [R { a: 1, n: "x" }, R { a: 2, n: "y" }];
+  blanked(r);
+  assert(r[0] == null && r[1]!.n == "y" && marks(r) == "-+-", "record {r}");
+  l: vector<vector<integer>?> = [[1], [2]];
+  blanked(l);
+  assert(l[0] == null && "{l[1]}" == "[2]" && marks(l) == "-+-", "list {l}");
+}
+
+#test
+fn test_an_element_write_of_a_value() {
+  i: vector<integer?> = [1, null];
+  filled(i, 7);
+  assert("{i}" == "[1,7]", "integer {i}");
+  r: vector<R?> = [null, null];
+  x = R { a: 3, n: "z" };
+  filled(r, x);
+  x.a = 9;
+  assert(r[0] == null && r[1]!.a == 3 && r[1]!.n == "z", "record {r}");
+  l: vector<vector<integer>?> = [[1], null];
+  m = [4, 5];
+  filled(l, m);
+  m += [6];
+  assert("{l[1]}" == "[4,5]", "list {l}");
+}
+
+#test
+fn test_the_readers() {
+  r: vector<R?> = [null, R { a: 4, n: "k" }, null];
+  assert(marks(r) == "-+-" && matched(r) == "-+-", "record {marks(r)} {matched(r)}");
+  assert(counted(r) == 1 && kept(r) == 1, "record {counted(r)} {kept(r)}");
+  p = first_present(r, R { a: 0, n: "d" });
+  p.a = 50;
+  assert(p.n == "k" && r[1]!.a == 4, "a copy {p} {r}");
+  l: vector<vector<integer>?> = [null, [1, 2]];
+  assert(marks(l) == "-+" && matched(l) == "-+" && counted(l) == 1 && kept(l) == 1, "list");
+  s: vector<Shape?> = [Ci { r: 1.5 }, null, Dot];
+  assert(marks(s) == "+-+" && matched(s) == "+-+" && counted(s) == 2 && kept(s) == 2, "enum with fields {marks(s)}");
+  q: vector<Plain?> = [Up, null];
+  assert(marks(q) == "+-" && matched(q) == "+-" && counted(q) == 1 && kept(q) == 1, "plain enum");
+  i: vector<integer?> = [null, 0];
+  assert(marks(i) == "-+" && matched(i) == "-+" && counted(i) == 1 && kept(i) == 1, "integer");
+}
