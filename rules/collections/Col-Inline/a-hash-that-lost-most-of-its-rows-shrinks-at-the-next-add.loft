@@ -1,0 +1,116 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-Col-Inline`, loft#3116 — a hash that lost most of its rows is made again at the size of
+// what it holds, at the next row added: the memory of the lost rows is free, and a reclaim gives
+// it back.  Rows that come and go leave the table the size it had.  What the hash holds, its
+// order and a walk that adds to it as it goes are what they were.
+//
+// @falsified-at: a0f4d97ce1 — "the room of the lost rows comes back: 0", on both backends.
+// WITNESS: `store_reclaim` right after the add answers more than 500,000 bytes.
+// CHANNEL: the asserts and the leak gate.
+// ARMED: the suite's own LOFT_LEAK_CHECK=1.
+// HOLDS: the other tests, which pass on that build too: what the hash answers does not change.
+
+struct Hex { q: integer, r: integer }
+struct Word { w: text, n: integer }
+
+fn many(count: integer) -> hash<Hex[q, r]> {
+  w: hash<Hex[q, r]> = [];
+  for i in 0..count { w += [Hex { q: i, r: i * 2 }]; }
+  w
+}
+
+fn q_total(w: hash<Hex[q, r]>) -> integer {
+  t = 0;
+  for x in w { t += x.q; }
+  t
+}
+
+fn test_a_hash_that_lost_its_rows_shrinks_at_the_next_add() {
+  w = many(20000);
+  for i in 100..20000 { w[i, i * 2] = null; }
+  w += [Hex { q: 50000, r: 1 }];
+  back = store_reclaim(w);
+  assert(back > 500000, "the room of the lost rows comes back: {back}");
+  assert(len(w) == 101 && q_total(w) == 4950 + 50000, "what is left {len(w)} {q_total(w)}");
+  assert(w[7, 14].r == 14 && w[50000, 1].q == 50000 && w[200, 400] == null, "found and not found");
+  first = -1;
+  last = -1;
+  for x in w {
+    if first < 0 { first = x.q; }
+    last = x.q;
+  }
+  assert(first == 0 && last == 50000, "the order rows came in: {first} {last}");
+  for i in 0..3000 { w += [Hex { q: 60000 + i, r: 3 }]; }
+  assert(len(w) == 3101 && w[62999, 3].q == 62999 && w[99, 198].q == 99, "and it grows again");
+}
+
+fn test_a_hash_emptied_and_filled_again() {
+  w = many(5000);
+  for i in 0..5000 { w[i, i * 2] = null; }
+  assert(len(w) == 0, "empty");
+  w += [Hex { q: 1, r: 1 }];
+  assert(len(w) == 1 && w[1, 1].q == 1 && w[1, 2] == null, "one row");
+}
+
+fn test_rows_that_come_and_go() {
+  w = many(100);
+  for i in 0..20000 {
+    q = 100000 + i;
+    w += [Hex { q: q, r: 2 }];
+    if i % 100 != 7 { w[q, 2] = null; }
+  }
+  assert(len(w) == 300, "rows {len(w)}");
+  assert(w[100007, 2].q == 100007 && w[100008, 2] == null && w[42, 84].q == 42, "the ones that stayed");
+}
+
+fn test_text_keys() {
+  t: hash<Word[w]> = [];
+  for i in 0..5000 { t += [Word { w: "k{i}", n: i }]; }
+  for i in 10..5000 { t["k{i}"] = null; }
+  t += [Word { w: "new", n: 1 }];
+  assert(len(t) == 11 && t["k9"].n == 9 && t["new"].n == 1 && t["k10"] == null, "text rows {len(t)}");
+}
+
+// A walk goes over the rows that were there when it began, whatever the table does under it.
+fn test_a_table_that_shrinks_inside_a_walk_over_it() {
+  w = many(20000);
+  for i in 100..20000 { w[i, i * 2] = null; }
+  seen = 0;
+  steps = 0;
+  for x in w {
+    seen += x.q;
+    steps += 1;
+    w += [Hex { q: 70000 + x.q, r: 5 }];
+  }
+  assert(steps == 100 && seen == 4950, "the walk {steps} {seen}");
+  assert(len(w) == 200 && w[70099, 5].q == 70099, "the rows added {len(w)}");
+}
+
+fn test_a_table_that_grows_inside_a_walk_over_it() {
+  w = many(100);
+  seen = 0;
+  steps = 0;
+  for x in w {
+    seen += x.q;
+    steps += 1;
+    for k in 0..20 { w += [Hex { q: 1000 * (k + 1) + x.q, r: 5 }]; }
+  }
+  assert(steps == 100 && seen == 4950, "the walk {steps} {seen}");
+  assert(len(w) == 2100 && w[20099, 5].q == 20099, "the rows added {len(w)}");
+}
+
+// Rows removed and added in one walk: the table is made again under it more than once.
+fn test_a_walk_that_replaces_every_row() {
+  w = many(3000);
+  steps = 0;
+  for x in w {
+    q = x.q;
+    steps += 1;
+    w[q, q * 2] = null;
+    if q % 50 == 0 { w += [Hex { q: 90000 + q, r: 6 }]; }
+  }
+  assert(steps == 3000 && len(w) == 60, "replaced {steps} {len(w)}");
+  assert(w[92950, 6].q == 92950 && w[2950, 5900] == null, "the new rows");
+}
