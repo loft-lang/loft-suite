@@ -1,0 +1,69 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3131, `@FR-C-ParInput` — a closure the body of a `par` loop runs may write whatever no worker
+// reads: another record, the record once the workers have a copy of it, or nothing at all.  Another
+// closure that does write what they read is no reason to refuse, where the body does not run it.
+//
+// Axes this file MOVES:  what the closure writes, how the body reaches it (its name, a field beside
+//                        one that writes, a closure over it).
+// Axes it HOLDS FIXED:   two workers, two elements.
+//
+// @falsified-at: none — these ran right before the refusal of #3131 came; the cell holds that they stay.
+//   CHANNEL: value.
+//   HOLDS: `3131-a-par-body-writes-nothing-its-workers-read-through-a-closure`, the refused ones.
+//   ARMED: run under `LOFT_STRICT_STORES=1`, each round leaves no store behind.
+
+struct Bag { n: integer }
+struct Pair { show: fn(integer) -> integer, bump: fn(integer) }
+
+fn work(i: integer, b: Bag) -> integer { i + b.n }
+
+fn another_record() -> text {
+  bag = Bag { n: 1 }; other = Bag { n: 5 }; s = "";
+  bump = fn(k: integer) { other.n += k; };
+  for i in [1, 2] par(r = work(i, bag), 2) { bump(1); s += "{i} {r} {other.n},"; }
+  s
+}
+
+fn after_a_copy() -> text {
+  bag = Bag { n: 1 }; before = bag; s = "";
+  bump = fn(k: integer) { bag.n += k; };
+  for i in [1, 2] par(r = work(i, before), 2) { bump(1); s += "{i} {r} {bag.n},"; }
+  s
+}
+
+fn only_a_read() -> text {
+  bag = Bag { n: 1 }; s = "";
+  bump = fn(k: integer) { bag.n += k; };
+  show = fn(k: integer) -> integer { bag.n + k };
+  bump(2);
+  for i in [1, 2] par(r = work(i, bag), 2) { s += "{i} {r} {show(1)},"; }
+  s
+}
+
+fn the_other_field() -> text {
+  bag = Bag { n: 1 }; other = Bag { n: 3 }; s = "";
+  p = Pair { show: fn(k: integer) -> integer { other.n + k }, bump: fn(k: integer) { bag.n += k; } };
+  p.bump(2);
+  for i in [1, 2] par(r = work(i, bag), 2) { s += "{i} {r} {p.show(1)},"; }
+  s
+}
+
+fn a_closure_over_a_reader() -> text {
+  bag = Bag { n: 1 }; s = "";
+  show = fn(k: integer) -> integer { bag.n + k };
+  outer = fn(k: integer) -> integer { show(k) * 10 };
+  for i in [1, 2] par(r = work(i, bag), 2) { s += "{i} {r} {outer(1)},"; }
+  s
+}
+
+fn main() {
+  for _ in 0..2 {
+    assert_eq(another_record(), "1 2 6,2 3 7,", "another record");
+    assert_eq(after_a_copy(), "1 2 2,2 3 3,", "after a copy");
+    assert_eq(only_a_read(), "1 4 4,2 5 4,", "a closure that reads");
+    assert_eq(the_other_field(), "1 4 4,2 5 4,", "the field beside the one that writes");
+    assert_eq(a_closure_over_a_reader(), "1 2 20,2 3 20,", "a closure over a reader");
+  }
+}
