@@ -1,0 +1,88 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-L-CapOwn`, `(B-Copy)`: a plain bind of a place in a parameter's value is a copy, also where a
+// closure that outlives the call captured it: what the caller writes afterwards does not reach the
+// closure (loft#3016).  Where the bind is a choice, the copy is the closure's on the path that made it.
+//
+// Axes this file MOVES:  the place (a field, an element, a nullable field with and without `!`, a list, a
+//                        hash entry, an element of a list parameter), a choice or a `??` beside it, and
+//                        where the closure goes (returned, in a struct's field, kept in the function, one
+//                        for each pass of a loop).
+// Axes it HOLDS FIXED:   the caller writes the place after the closure is made; no `operator drop`.
+//
+// @falsified-at: ba163d5d27 — interpret 11 assertion failures -> 0, native 11 assertion failures -> 0
+//   CHANNEL: assertions, on both backends.
+//   WITNESS: `test_field` answers `80changed`, what the caller wrote, for `4p4`.
+//   HOLDS: `test_list` and `test_stays` pass on both trees.
+
+struct P { a: integer, t: text }
+enum Shape { No, Dot { at: P } }
+struct Holds { i: P, v: vector<P>, w: P?, xs: vector<integer>, s: Shape, h: hash<Row[k]> }
+struct Row { k: integer, a: integer }
+struct Kept { f: fn() -> integer }
+
+fn made(n: integer) -> P { P { a: n, t: "p{n}" } }
+fn mk() -> Holds {
+  Holds { i: made(4), v: [made(5)], w: made(6), xs: [1, 2], s: Dot { at: made(3) }, h: [Row { k: 1, a: 11 }] }
+}
+fn change(o: Holds) {
+  o.i.a = 80;
+  o.i.t = "changed";
+  o.v[0]!.a = 80;
+  o.w!.a = 80;
+  o.xs[0] = 80;
+  o.h[1]!.a = 80;
+  match o.s { Dot { at } => { at.a = 80; }, No => {} }
+}
+
+fn field(o: Holds) -> fn() -> text { q = o.i; fn() -> text { "{q.a}{q.t}" } }
+fn element(o: Holds) -> fn() -> integer { q = o.v[0]!; fn() -> integer { q.a } }
+fn nullable(o: Holds) -> fn() -> integer { q = o.w; fn() -> integer { q?.a ?? -1 } }
+fn unwrapped(o: Holds) -> fn() -> integer { q = o.w!; fn() -> integer { q.a } }
+fn list(o: Holds) -> fn() -> integer { q = o.xs; fn() -> integer { len(q) * 10 + q[0]! } }
+fn entry(o: Holds) -> fn() -> integer { q = o.h[1]!; fn() -> integer { q.a } }
+fn of_list(v: vector<P>) -> fn() -> integer { q = v[0]!; fn() -> integer { q.a } }
+fn chosen(o: Holds, c: boolean) -> fn() -> integer { q = if c { o.i } else { made(9) }; fn() -> integer { q.a } }
+fn or_else(o: Holds) -> fn() -> integer { q = o.w ?? made(9); fn() -> integer { q.a } }
+fn missing(o: Holds, at: integer) -> fn() -> integer { q = o.v[at] ?? made(9); fn() -> integer { q.a } }
+fn in_field(o: Holds) -> Kept { q = o.i; Kept { f: fn() -> integer { q.a } } }
+fn stays(o: Holds) -> integer { q = o.i; g = fn() -> integer { q.a }; o.i.a = 8; g() * 10 + o.i.a }
+
+fn test_field() { o = mk(); f = field(o); change(o); assert(f() == "4p4", "field {f()}"); assert(o.i.a == 80, "written"); }
+fn test_element() { o = mk(); f = element(o); change(o); assert(f() == 5, "element {f()}"); }
+fn test_nullable() { o = mk(); f = nullable(o); change(o); assert(f() == 6, "nullable {f()}"); }
+fn test_unwrapped() { o = mk(); f = unwrapped(o); change(o); assert(f() == 6, "unwrapped {f()}"); }
+fn test_list() { o = mk(); f = list(o); change(o); assert(f() == 21, "list {f()}"); }
+fn test_entry() { o = mk(); f = entry(o); change(o); assert(f() == 11, "entry {f()}"); }
+fn test_of_list() { o = mk(); f = of_list(o.v); change(o); assert(f() == 5, "of_list {f()}"); }
+fn test_chosen() {
+  o = mk();
+  f = chosen(o, true);
+  g = chosen(o, false);
+  change(o);
+  assert(f() == 4, "chosen {f()}");
+  assert(g() == 9, "made {g()}");
+}
+fn test_or_else() { o = mk(); f = or_else(o); change(o); assert(f() == 6, "or_else {f()}"); }
+fn test_missing() {
+  o = mk();
+  f = missing(o, 0);
+  g = missing(o, 3);
+  change(o);
+  assert(f() == 5, "there {f()}");
+  assert(g() == 9, "missing {g()}");
+}
+fn test_in_field() { o = mk(); k = in_field(o); change(o); assert(k.f() == 4, "in_field {k.f()}"); }
+fn test_stays() { o = mk(); assert(stays(o) == 48, "stays"); }
+fn test_each_pass() {
+  o = mk();
+  s = 0;
+  for i in 0..3 {
+    o.i.a = i;
+    f = chosen(o, i != 1);
+    o.i.a = 80;
+    s = s * 10 + f();
+  }
+  assert(s == 92, "each pass its own {s}");
+}
