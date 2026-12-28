@@ -1,0 +1,117 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3272, `@FR-H-Drop` — a slice of a vector that a call answers (`for x in made()[0..2]`) runs the hook of every
+// element, those outside the slice too, once, where the loop ends: `v = made(); for x in v[0..2]` with
+// `v` a local of the loop.  The vector was held by a borrowing temp, which was released with no hook run.
+//
+// Axes it MOVES: the part taken, what answers the vector (a call, a `!`, a `??`, a choice, a function
+// value, a literal), how the loop is left (its end, a `break`, a `return`, reversed) and what stands
+// around it (another loop, another slice, a closure over the element).
+// Axes it HOLDS FIXED: a vector of records with a hook.
+//
+// Each trace is the ids released, `xN` where the loop read element N, `end` after the loop.
+//
+// Cross-backend; `main` runs every cell so the leak gate reads the file.
+//
+// @falsified-at: f5688e67f3 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 1 assertion failures -> 0
+// CHANNEL: the trace, on both backends.
+// ARMED: no instrument.  `LOFT_NO_SLICE_SOURCE=1` leaves the vector in the borrowing temp.
+// WITNESS: with the switch `part` reads `x1,x2,end`, no hook run, as on the control.
+// HOLDS: `named` and `literal` answer the same on both trees.
+// @catches: LOFT_NO_SLICE_SOURCE
+fn trace_path() -> text { return "loft_3134_release_trace.tmp"; }
+
+fn note(s: text) {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  if cur != "" { cur += ","; }
+  cur += s;
+  bytes: vector<u8> = [];
+  for c in cur { bytes += [c as u8 ?? 0]; }
+  if !write_bytes(trace_path(), bytes) { println("trace write failed"); }
+}
+
+fn drain() -> text {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  empty: vector<u8> = [];
+  if !write_bytes(trace_path(), empty) { println("trace clear failed"); }
+  return cur;
+}
+
+// The harness runs the functions under test by themselves too, and those leave a trace.
+fn begin() { left = drain(); assert(len(left) < 100, "the trace of one function: {left}"); }
+fn check(got: text, want: text) { assert(got == want, "got {got}, want {want}"); }
+
+struct Res { id: integer }
+struct Holder { r: Res, k: integer }
+operator drop(self: Res) { note("{self.id}"); }
+
+fn three() -> vector<Res> { [Res { id: 1 }, Res { id: 2 }, Res { id: 3 }] }
+fn maybe(c: boolean) -> vector<Res>? { if c { three() } else { null } }
+fn holders() -> vector<Holder> { [Holder { r: Res { id: 7 }, k: 1 }, Holder { r: Res { id: 8 }, k: 2 }] }
+fn found() -> integer { for x in three()[0..3] { if x.id == 2 { return x.id; } } 0 }
+
+fn part() { for x in three()[0..2] { note("x{x.id}"); } note("end"); }
+fn test_part() { begin(); part(); check(drain(), "x1,x2,1,2,3,end"); }
+
+fn whole() { for x in three()[..] { note("x{x.id}"); } note("end"); }
+fn test_whole() { begin(); whole(); check(drain(), "x1,x2,x3,1,2,3,end"); }
+
+fn each_pass() { for i in 1..3 { for x in three()[i..] { note("x{x.id}"); } } note("end"); }
+fn test_each_pass() { begin(); each_pass(); check(drain(), "x2,x3,1,2,3,x3,1,2,3,end"); }
+
+fn nested() { for x in three()[0..2] { for y in three()[1..2] { note("{x.id}y{y.id}"); } } note("end"); }
+fn test_nested() { begin(); nested(); check(drain(), "1y2,1,2,3,2y2,1,2,3,1,2,3,end"); }
+
+fn left_early() { for x in three()[0..3] { if x.id == 2 { break; } note("x{x.id}"); } note("end"); }
+fn test_left_early() { begin(); left_early(); check(drain(), "x1,1,2,3,end"); }
+
+fn returned() { note("f{found()}"); note("end"); }
+fn test_returned() { begin(); returned(); check(drain(), "1,2,3,f2,end"); }
+
+fn reversed() { for x in rev(three()[0..2]) { note("x{x.id}"); } note("end"); }
+fn test_reversed() { begin(); reversed(); check(drain(), "x2,x1,1,2,3,end"); }
+
+fn checked() { for x in maybe(true)![0..2] { note("x{x.id}"); } note("end"); }
+fn test_checked() { begin(); checked(); check(drain(), "x1,x2,1,2,3,end"); }
+
+fn by_default() { for x in (maybe(false) ?? three())[0..1] { note("x{x.id}"); } note("end"); }
+fn test_by_default() { begin(); by_default(); check(drain(), "x1,1,2,3,end"); }
+
+fn chosen() { c = len(trace_path()); for x in (if c > 1 { three() } else { three() })[0..2] { note("x{x.id}"); } note("end"); }
+fn test_chosen() { begin(); chosen(); check(drain(), "x1,x2,1,2,3,end"); }
+
+fn member() { for h in holders()[0..1] { note("h{h.k}"); } note("end"); }
+fn test_member() { begin(); member(); check(drain(), "h1,7,8,end"); }
+
+fn function_value() { f = three; for x in f()[0..2] { note("x{x.id}"); } note("end"); }
+fn test_function_value() { begin(); function_value(); check(drain(), "x1,x2,1,2,3,end"); }
+
+fn captured() { for x in three()[0..2] { g = || { x.id }; note("g{g()}"); } note("end"); }
+fn test_captured() { begin(); captured(); check(drain(), "g1,g2,1,2,3,end"); }
+
+fn named() { v = three(); for x in v[0..2] { note("x{x.id}"); } note("end"); }
+fn test_named() { begin(); named(); check(drain(), "x1,x2,end,1,2,3"); }
+
+fn literal() { for x in [Res { id: 1 }, Res { id: 2 }][0..1] { note("x{x.id}"); } note("end"); }
+fn test_literal() { begin(); literal(); check(drain(), "x1,1,2,end"); }
+
+fn main() {
+  test_part();
+  test_whole();
+  test_each_pass();
+  test_nested();
+  test_left_early();
+  test_returned();
+  test_reversed();
+  test_checked();
+  test_by_default();
+  test_chosen();
+  test_member();
+  test_function_value();
+  test_captured();
+  test_named();
+  test_literal();
+}

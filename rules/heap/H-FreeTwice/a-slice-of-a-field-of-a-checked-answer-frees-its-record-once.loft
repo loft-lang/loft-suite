@@ -1,0 +1,121 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3280, `@FR-H-FreeTwice` — a slice of a FIELD of what a call answers (`for x in maybe(true)!.l[0..2]`)
+// reads a vector that stands in the record's own store, so the record alone frees it.  The local the
+// slice's source is held in did not say it borrows the record a `!` holds, and freed the store beside it.
+//
+// Axes it MOVES: what answers the record (a call, a `!`, a `??`, a function value, an element, a local),
+// how deep the field stands, its elements (a record with a hook, a text), and
+// the walk (its end, a `break`, reversed, inside another loop, a comprehension).
+// Axes it HOLDS FIXED: the slice is of a field, never of the call's answer itself (`H-Drop` has those).
+//
+// Each trace is the ids released, `xN` where the loop read element N, `end` after the loop.
+//
+// Cross-backend; `main` runs every cell so the leak gate reads the file.
+//
+// @falsified-at: f5688e67f3 — interpret exit 1 -> 0, native exit 1 -> 0
+// CHANNEL: the exit, and the trace, on both backends.
+// ARMED: no instrument.  The control stops on "a store was freed twice".
+// WITNESS: `checked` reads `x1,1,x2,2` there, each element released by the walk, and then stops.
+// HOLDS: `field`, `named` and `texts` free each store once on both trees.
+fn trace_path() -> text { return "loft_slice_field_release_trace.tmp"; }
+
+fn note(s: text) {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  if cur != "" { cur += ","; }
+  cur += s;
+  bytes: vector<u8> = [];
+  for c in cur { bytes += [c as u8 ?? 0]; }
+  if !write_bytes(trace_path(), bytes) { println("trace write failed"); }
+}
+
+fn drain() -> text {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  empty: vector<u8> = [];
+  if !write_bytes(trace_path(), empty) { println("trace clear failed"); }
+  return cur;
+}
+
+// The harness runs the functions under test by themselves too, and those leave a trace.
+fn begin() { left = drain(); assert(len(left) < 100, "the trace of one function: {left}"); }
+fn check(got: text, want: text) { assert(got == want, "got {got}, want {want}"); }
+
+struct Res { id: integer }
+operator drop(self: Res) { note("{self.id}"); }
+struct Box { l: vector<Res> }
+struct Outer { b: Box }
+struct Words { w: vector<text> }
+
+fn three() -> vector<Res> { [Res { id: 1 }, Res { id: 2 }, Res { id: 3 }] }
+fn made() -> Box { Box { l: three() } }
+fn maybe(c: boolean) -> Box? { if c { made() } else { null } }
+fn outer() -> Outer { Outer { b: made() } }
+fn maybe_outer(c: boolean) -> Outer? { if c { outer() } else { null } }
+fn boxes() -> vector<Box> { [made()] }
+fn maybe_words(c: boolean) -> Words? { if c { Words { w: ["a{1}", "b{2}", "c{3}"] } } else { null } }
+
+fn checked() { for x in maybe(true)!.l[0..2] { note("x{x.id}"); } note("end"); }
+fn test_checked() { begin(); checked(); check(drain(), "x1,x2,1,2,3,end"); }
+
+fn field() { for x in made().l[0..2] { note("x{x.id}"); } note("end"); }
+fn test_field() { begin(); field(); check(drain(), "x1,x2,end,1,2,3"); }
+
+fn deeper() { for x in outer().b.l[0..2] { note("x{x.id}"); } note("end"); }
+fn test_deeper() { begin(); deeper(); check(drain(), "x1,x2,end,1,2,3"); }
+
+fn deeper_checked() { for x in maybe_outer(true)!.b.l[0..2] { note("x{x.id}"); } note("end"); }
+fn test_deeper_checked() { begin(); deeper_checked(); check(drain(), "x1,x2,end,1,2,3"); }
+
+fn reversed() { for x in rev(maybe(true)!.l[0..2]) { note("x{x.id}"); } note("end"); }
+fn test_reversed() { begin(); reversed(); check(drain(), "x2,x1,1,2,3,end"); }
+
+fn left_early() { for x in maybe(true)!.l[0..3] { if x.id == 2 { break; } note("x{x.id}"); } note("end"); }
+fn test_left_early() { begin(); left_early(); check(drain(), "x1,1,2,3,end"); }
+
+fn each_pass() { for i in 0..2 { for x in maybe(true)!.l[i..2] { note("x{x.id}"); } } note("end"); }
+fn test_each_pass() { begin(); each_pass(); check(drain(), "x1,x2,1,2,3,x2,1,2,3,end"); }
+
+fn function_value() { f = made; for x in f().l[0..2] { note("x{x.id}"); } note("end"); }
+fn test_function_value() { begin(); function_value(); check(drain(), "x1,x2,1,2,3,end"); }
+
+fn elements_list() { f = boxes; for x in f()[0]!.l[0..2] { note("x{x.id}"); } note("end"); }
+fn test_elements_list() { begin(); elements_list(); check(drain(), "x1,x2,1,2,3,end"); }
+
+fn built() { v = [for x in maybe(true)!.l[0..2] { x.id }]; note("{len(v)}v{v[1]!}"); note("end"); }
+fn test_built() { begin(); built(); check(drain(), "2v2,end,1,2,3"); }
+
+fn built_field() { v = [for x in made().l[0..2] { x.id }]; note("{len(v)}v{v[1]!}"); note("end"); }
+fn test_built_field() { begin(); built_field(); check(drain(), "2v2,end,1,2,3"); }
+
+fn named() { b = made(); for x in b.l[0..2] { note("x{x.id}"); } note("end"); }
+fn test_named() { begin(); named(); check(drain(), "x1,x2,end,1,2,3"); }
+
+fn named_deeper() { o = outer(); for x in o.b.l[0..2] { note("x{x.id}"); } note("end"); }
+fn test_named_deeper() { begin(); named_deeper(); check(drain(), "x1,x2,end,1,2,3"); }
+
+fn defaulted() { for x in (maybe(false) ?? made()).l[0..2] { note("x{x.id}"); } note("end"); }
+fn test_defaulted() { begin(); defaulted(); check(drain(), "x1,x2,end,1,2,3"); }
+
+fn texts() { t = ""; for x in maybe_words(true)!.w[0..2] { t += x; } note(t); note("end"); }
+fn test_texts() { begin(); texts(); check(drain(), "a1b2,end"); }
+
+fn main() {
+  test_checked();
+  test_field();
+  test_deeper();
+  test_deeper_checked();
+  test_reversed();
+  test_left_early();
+  test_each_pass();
+  test_function_value();
+  test_elements_list();
+  test_built();
+  test_built_field();
+  test_named();
+  test_named_deeper();
+  test_defaulted();
+  test_texts();
+}
