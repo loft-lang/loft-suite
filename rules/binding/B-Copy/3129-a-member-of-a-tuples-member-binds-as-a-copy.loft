@@ -1,0 +1,148 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-B-Copy` with `@FR-T-Destr` — a plain bind of a member of a tuple's member (`k = t.0.0`), or of a
+// member that is itself a tuple (`m = t.0`, `(m, z) = t`), is a copy: a write to the copy leaves the
+// tuple alone, and a write to the tuple leaves the copy alone.
+//
+// Axes it MOVES: what is bound (a leaf two and three deep, the inner tuple, the inner tuple out of a
+//   destructure, a leaf out of a destructure of it); the leaf (a record, a list, a value with
+//   variants); which side is written; where the outer tuple is (a local, a parameter, a record's field,
+//   a call's answer in a loop); a closure over the copy; the copy written back in each round.
+// Axes it HOLDS: the outer tuple is not null, and the bind is no `&` link.
+//
+// @falsified-at: ba163d5d27 — "a record two deep: 9 for 3"
+//   CHANNEL: assert, the side that was not written; the leak report and a second release.
+//   WITNESS: a build that reads the inner tuple as a value of its own binds its stores, not copies.
+//   HOLDS: `test_a_whole_tuple`, `test_a_write_to_the_tuple_itself` and `test_a_value_with_variants`
+//     pass on that build too.
+
+struct L { n: integer }
+enum E { A { n: integer }, B { m: integer } }
+struct H { p: ((L, integer), integer) }
+
+fn e_text(e: E) -> text { match e { A { n } => "a{n}", B { m } => "b{m}" } }
+
+fn made(k: integer) -> ((L, vector<integer>), integer) { ((L { n: k }, [k, k]), k) }
+
+fn test_a_leaf_two_deep() {
+  t = ((L { n: 3 }, [3, 4]), 1);
+  k = t.0.0;
+  k.n = 9;
+  assert(t.0.0.n == 3, "a record two deep: {t.0.0.n} for 3");
+  t.0.0.n = 5;
+  assert(k.n == 9, "the copy keeps its value: {k.n}");
+  v = t.0.1;
+  v += [9];
+  assert(len(t.0.1) == 2, "a list two deep: {t.0.1}");
+  t.0.1 += [7, 8];
+  assert(len(v) == 3, "the copied list keeps its length: {v}");
+}
+
+fn test_a_leaf_three_deep() {
+  t = (((L { n: 3 }, 2), 1), 5);
+  k = t.0.0.0;
+  t.0.0.0.n = 9;
+  assert(k.n == 3, "a record three deep: {k.n}");
+  k.n = 4;
+  assert(t.0.0.0.n == 9, "the tuple keeps its own: {t.0.0.0.n}");
+}
+
+fn test_the_inner_tuple() {
+  t = ((L { n: 3 }, [3, 4]), 1);
+  m = t.0;
+  m.0.n = 9;
+  m.1 += [9];
+  assert(t.0.0.n == 3 && len(t.0.1) == 2, "the inner tuple written: {t.0.0.n} {t.0.1}");
+  t.0.0.n = 5;
+  assert(m.0.n == 9, "the outer tuple written: {m.0.n}");
+}
+
+fn test_a_destructure() {
+  t = ((L { n: 3 }, [3, 4]), 1);
+  (m, z) = t;
+  m.0.n = 9;
+  m.1 += [z];
+  assert(t.0.0.n == 3 && len(t.0.1) == 2, "a member unpacked and written: {t.0.0.n} {t.0.1}");
+  (k, v) = t.0;
+  t.0.0.n = 5;
+  t.0.1 += [6];
+  assert(k.n == 3 && len(v) == 2, "a member's own members unpacked: {k.n} {v}");
+}
+
+fn test_a_value_with_variants() {
+  t = ((A { n: 3 }, 2), 1);
+  m = t.0;
+  k = t.0.0;
+  t.0.0 = B { m: 9 };
+  assert(e_text(m.0) == "a3" && e_text(k) == "a3", "a variant written: {e_text(m.0)} {e_text(k)}");
+}
+
+fn of_parameter(t: ((L, integer), integer)) -> integer {
+  m = t.0;
+  m.0.n = 8;
+  k = t.0.0;
+  k.n = 9;
+  t.0.0.n
+}
+
+fn of_field(h: H) -> integer {
+  (m, z) = h.p;
+  m.0.n = 8 + z;
+  h.p.0.0.n
+}
+
+fn test_a_parameter_and_a_field() {
+  assert(of_parameter(((L { n: 3 }, 2), 1)) == 3, "a parameter's");
+  h = H { p: ((L { n: 3 }, 2), 1) };
+  assert(of_field(h) == 3 && h.p.0.0.n == 3, "a field's: {h.p.0.0.n}");
+}
+
+fn test_a_call_in_a_loop() {
+  r = "";
+  for i in 1..4 {
+    (m, z) = made(i);
+    m.0.n += z;
+    r += "{m.0.n}{m.1} ";
+  }
+  assert(r == "2[1,1] 4[2,2] 6[3,3] ", "each round its own: {r}");
+}
+
+fn test_written_back_each_round() {
+  t = ((L { n: 1 }, [1]), 0);
+  r = "";
+  for i in 0..3 {
+    m = t.0;
+    m.0.n += 1;
+    t.0 = m;
+    m.1 += [i];
+    r += "{t.0.0.n}{t.0.1} ";
+  }
+  assert(r == "2[1] 3[1] 4[1] ", "the copy goes on alone: {r}");
+}
+
+fn test_a_closure_over_the_copy() {
+  t = ((L { n: 3 }, 2), 1);
+  m = t.0;
+  f = fn() -> integer { m.0.n };
+  t.0.0.n = 9;
+  k = t.0.0;
+  g = fn() -> integer { k.n };
+  t.0.0.n = 8;
+  assert(f() == 3 && g() == 9, "captured copies: {f()} {g()}");
+}
+
+fn test_a_whole_tuple() {
+  t = ((L { n: 3 }, [3]), 1);
+  u = t;
+  u.0.0.n = 9;
+  u.0.1 += [4];
+  assert(t.0.0.n == 3 && len(t.0.1) == 1, "a whole tuple: {t.0.0.n} {t.0.1}");
+}
+
+fn test_a_write_to_the_tuple_itself() {
+  t = ((L { n: 3 }, [2]), 1);
+  t.0.0.n = 9;
+  t.0.1 += [4];
+  assert(t.0.0.n == 9 && t.0.1 == [2, 4], "written in place: {t.0.0.n} {t.0.1}");
+}
