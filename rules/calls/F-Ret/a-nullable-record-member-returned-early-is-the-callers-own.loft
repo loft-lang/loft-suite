@@ -1,0 +1,150 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A NULLABLE RECORD MEMBER RETURNED BEFORE THE BODY'S END IS THE CALLER'S OWN (`@FR-F-Ret`: the
+// returned whole value is owned by the caller, never a view; `@FR-L-Null`: a copy of an absent value
+// is absent).  `fn f(k) -> Out? { for i in 0..2 { r = mk(k + i); if r.done { return r.out; } } null }`:
+// `r` owns its record and is released where the loop is left, so `out` is copied into the caller's
+// record first.  A view handed back instead names a store that is freed twice.
+//
+// Axes this file MOVES:  what the member is read from (a loop's own record, a record of the body, a
+//                        member's member, an element of a list the frame owns, a link, a call's
+//                        temporary, a loop's variable that views the argument, a choice between two
+//                        records, a parameter); a struct and an enum with a payload; present and
+//                        absent; inside a loop and not.
+// Axes it HOLDS FIXED:   the member holds a list of its own; a record is made after each call.
+//
+// @ARMED: LOFT_STRICT_STORES=1 LOFT_POISON=1
+// @falsified-at: none — Rust always answered these.  Loft in loft at 53928c45a1 refused this file for
+//   `return l[0]!.out;` and `return mk(k).out;`; alone, `in_a_loop`, `chosen`,
+//   `of_the_arguments_element` and `of_an_argument_or_a_local` handed the member back as a view and
+//   freed one store twice.
+//   CHANNEL: the VALUES (hand-computed), the double-free report and the leak check.
+//   HOLDS: every cell, on every backend.
+
+struct Out { val: integer, list: vector<integer> }
+
+enum Shape { Many { val: integer, list: vector<integer> }, Empty }
+
+struct Rec { done: boolean, out: Out?, shape: Shape? }
+
+struct Holder { n: integer, rec: Rec }
+
+fn out(n: integer) -> Out { Out { val: n, list: [n + 1, n + 2] } }
+
+// Present for 4 alone.
+fn mk(k: integer) -> Rec {
+  if k == 4 {
+    return Rec { done: true, out: out(33), shape: Many { val: 50, list: [51] } };
+  }
+  Rec { done: k > 8, out: null, shape: null }
+}
+
+fn show(o: Out?) -> text { if o == null { "none" } else { "{o!.val}{o!.list}" } }
+
+fn show_shape(s: Shape?) -> text {
+  if s == null { return "none"; }
+  match s! { Many { val, list } => "{val}{list}", Empty => "empty" }
+}
+
+fn in_a_loop(k: integer) -> Out? { for i in 0..2 { r = mk(k + i); if r.done { return r.out; } } null }
+
+fn shape_in_a_loop(k: integer) -> Shape? { for i in 0..2 { r = mk(k + i); if r.done { return r.shape; } } null }
+
+fn in_the_body(k: integer) -> Out? { r = mk(k); if r.done { return r.out; } null }
+
+fn shape_in_the_body(k: integer) -> Shape? { r = mk(k); if r.done { return r.shape; } null }
+
+fn nested(k: integer) -> Out? { for i in 0..2 { h = Holder { n: i, rec: mk(k + i) }; if h.rec.done { return h.rec.out; } } null }
+
+fn linked(k: integer) -> Out? { for i in 0..2 { h = Holder { n: i, rec: mk(k + i) }; p = &h.rec; if p.done { return p.out; } } null }
+
+fn element(k: integer) -> Out? { for i in 0..2 { l = [mk(k + i)]; if l[0]!.done { return l[0]!.out; } } null }
+
+fn of_a_call(k: integer) -> Out? { for i in 0..2 { if k + i > 3 { return mk(k + i).out; } } null }
+
+fn walked(k: integer) -> Out? { l = [mk(k), mk(k + 1)]; for r in l { if r.done { return r.out; } } null }
+
+fn chosen(k: integer, first: boolean) -> Out? {
+  for i in 0..2 {
+    a = mk(k + i);
+    b = mk(k + i);
+    if a.done { return if first { a.out } else { b.out }; }
+  }
+  null
+}
+
+fn of_the_argument(r: Rec, k: integer) -> Out? { if r.done && k > 0 { return r.out; } null }
+
+fn of_the_arguments_element(l: vector<Rec>) -> Out? { for r in l { if r.done { return r.out; } } null }
+
+fn of_an_argument_or_a_local(r: Rec, own: boolean) -> Out? {
+  o = mk(4);
+  if r.done { return if own { o.out } else { r.out }; }
+  null
+}
+
+#test
+fn test_in_a_loop() {
+  a = "";
+  for k in [3, 6, 9, 4] {
+    o = in_a_loop(k);
+    s = shape_in_a_loop(k);
+    later = mk(4);
+    a += "{show(o)} {show_shape(s)} {show(later.out)}|";
+  }
+  assert(a == "33[34,35] 50[51] 33[34,35]|none none 33[34,35]|none none 33[34,35]|33[34,35] 50[51] 33[34,35]|", a);
+}
+
+#test
+fn test_in_the_body() {
+  a = "";
+  for k in [3, 9, 4] {
+    o = in_the_body(k);
+    s = shape_in_the_body(k);
+    later = mk(4);
+    a += "{show(o)} {show_shape(s)} {show(later.out)}|";
+  }
+  assert(a == "none none 33[34,35]|none none 33[34,35]|33[34,35] 50[51] 33[34,35]|", a);
+}
+
+#test
+fn test_of_a_member_an_element_a_link_and_a_temporary() {
+  a = "";
+  for k in [3, 6, 9] {
+    n = nested(k);
+    p = linked(k);
+    e = element(k);
+    c = of_a_call(k);
+    w = walked(k);
+    later = mk(4);
+    a += "{show(n)} {show(p)} {show(e)} {show(c)} {show(w)} {show(later.out)}|";
+  }
+  assert(a == "33[34,35] 33[34,35] 33[34,35] 33[34,35] 33[34,35] 33[34,35]|none none none none none 33[34,35]|none none none none none 33[34,35]|", a);
+}
+
+#test
+fn test_of_a_choice() {
+  a = "";
+  for first in [true, false] {
+    c = chosen(3, first);
+    n = chosen(6, first);
+    later = mk(4);
+    a += "{show(c)} {show(n)} {show(later.out)}|";
+  }
+  assert(a == "33[34,35] none 33[34,35]|33[34,35] none 33[34,35]|", a);
+}
+
+#test
+fn test_of_an_argument() {
+  r = mk(4);
+  gone = mk(3);
+  l = [mk(3), mk(4)];
+  a = "{show(of_the_argument(r, 1))} {show(of_the_argument(r, 0))} {show(of_the_argument(gone, 1))}";
+  e = of_the_arguments_element(l);
+  o = of_an_argument_or_a_local(r, true);
+  i = of_an_argument_or_a_local(r, false);
+  later = mk(4);
+  a += " {show(e)} {show(o)} {show(i)} {show(later.out)} {show(r.out)} {show(l[1]!.out)}";
+  assert(a == "33[34,35] none none 33[34,35] 33[34,35] 33[34,35] 33[34,35] 33[34,35] 33[34,35]", a);
+}
