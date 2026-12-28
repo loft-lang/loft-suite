@@ -1,0 +1,146 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A TAIL CALL BESIDE A `return` OF THE AUTHOR'S OWN TEXT IS A JUMP (`@FR-R-TailSelf`, loft#3292).
+// `return w` makes the local `w` the buffer the function's text answer is written into.  A
+// self-call in tail position of another arm answers through that same buffer, and is still a
+// jump: it runs to any depth, and a program with it compiles.
+//
+// @catches: LOFT_TAIL_CALL_IN_NAMED_BUFFER — the switch writes the call into the local itself, which reads as a written bind, so the call stays one and stops at the call depth limit
+//
+// Axes it MOVES: how the local is made (a call, a literal, a format, appends, a nullable), where
+// the tail call stands (`return`, an `if` arm, a `match` arm, a loop, the function's last line),
+// what else the frame holds (a second returned local, a record, a record with a drop hook), the
+// function (plain, method, generic, `text?` answer).
+// HELD: the result is a text; one integer counts down.  Values hand-computed.
+//
+// Cross-backend; `main` runs every cell so the leak gate reads the file.
+//
+// @falsified-at: 4f46e552e7 — interpret `internal compiler error … `n_early` calls itself in tail position, but the lowered body hides the call` -> every assertion passes, native exit 101 with nothing printed -> every assertion passes
+//   ARMED: nothing beyond the runner.  CHANNEL: the compiler's exit.
+//   WITNESS: with LOFT_TAIL_CALL_IN_NAMED_BUFFER=1 the depth of DEEP stops at the call depth limit.
+//   HOLDS: `bound`, whose written bind stays a call on both trees.
+
+const DEEP = 20000;
+
+fn mk(k: integer) -> text { "m{k}" }
+
+struct Node { up: Node?, name: text }
+
+struct Held { id: integer }
+operator drop(self: Held) { if self.id == 0 { println("dropped"); } }
+
+enum Step {
+  Go { by: integer },
+  Stop { why: text }
+}
+
+fn early(i: integer, k: integer) -> text {
+  if i > 0 { return early(i - 1, k); }
+  w = mk(k);
+  if k > 1 { return w; }
+  "none"
+}
+
+fn arm(i: integer, k: integer) -> text {
+  if k == 9 { w = "nine"; return w; }
+  if i > 0 { arm(i - 1, k) } else { "end{k}" }
+}
+
+fn built(i: integer, k: integer) -> text {
+  w = "";
+  for j in 0..3 { w += "{j + k}"; }
+  if i == 0 { return w; }
+  return built(i - 1, k);
+}
+
+fn two(i: integer, k: integer) -> text {
+  a = "a{k}";
+  b = "b{k}";
+  if i == 0 && k > 5 { return a; }
+  if i == 0 { return b; }
+  two(i - 1, k)
+}
+
+fn steps(s: vector<Step>, i: integer, k: integer) -> text {
+  match s[if i > 0 { 0 } else { k }] {
+    Go { by } => { u = "u{by}"; if by > 5 { return u; } return steps(s, i - by, k); },
+    Stop { why } => { w = "{why}!"; return w; },
+    _ => "off"
+  }
+}
+
+fn looped(i: integer, k: integer) -> text {
+  for x in 0..3 {
+    for y in 0..3 {
+      q = Held { id: x + y + 1 };
+      if q.id == 3 && i > 0 { return looped(i - 1, k); }
+    }
+  }
+  w = mk(k);
+  if k > 0 { return w; }
+  "zero"
+}
+
+fn hooked(i: integer, k: integer) -> text {
+  h = Held { id: i };
+  if i > 0 { return hooked(i - 1, k); }
+  w = "h{h.id}{k}";
+  if k > 1 { return w; }
+  "no"
+}
+
+fn maybe(i: integer, k: integer) -> text? {
+  if i > 0 { return maybe(i - 1, k); }
+  w: text? = if k > 3 { null } else { "q" };
+  if k > 1 { return w; }
+  "z"
+}
+
+fn shown<T: Printable>(i: integer, v: T) -> text {
+  if i > 0 { return shown(i - 1, v); }
+  w = "<{v}>";
+  if i == 0 { return w; }
+  ""
+}
+
+fn find(self: Node, name: text) -> text {
+  if self.name == name { w = "f{self.name}"; return w; }
+  up = self.up ?? return "end";
+  return up.find(name);
+}
+
+// A written bind of the call is not in tail position: it stays a call, and answers right.
+fn bound(i: integer, k: integer) -> text {
+  if i > 0 { r = bound(i - 1, k); return r; }
+  w = mk(k);
+  if k > 1 { return w; }
+  "b"
+}
+
+fn test_answers() {
+  assert(early(DEEP, 2) == "m2", "a: {early(3, 2)}");
+  assert(early(DEEP, 1) == "none", "b: {early(3, 1)}");
+  assert(arm(DEEP, 9) == "nine", "c: {arm(3, 9)}");
+  assert(arm(DEEP, 4) == "end4", "d: {arm(3, 4)}");
+  assert(built(DEEP, 1) == "123", "e: {built(3, 1)}");
+  assert(two(DEEP, 6) == "a6", "f: {two(3, 6)}");
+  assert(two(DEEP, 2) == "b2", "g: {two(3, 2)}");
+  s = [Go { by: 1 }, Stop { why: "s" }, Go { by: 7 }];
+  assert(steps(s, DEEP, 1) == "s!", "h: {steps(s, 3, 1)}");
+  assert(steps(s, DEEP, 2) == "u7", "i: {steps(s, 3, 2)}");
+  assert(looped(DEEP, 1) == "m1", "j: {looped(3, 1)}");
+  assert(looped(DEEP, 0) == "zero", "k: {looped(3, 0)}");
+  assert(hooked(DEEP, 2) == "h02", "l: {hooked(3, 2)}");
+  assert(maybe(DEEP, 2) == "q", "m: {maybe(3, 2) ?? "null"}");
+  assert(maybe(DEEP, 5) == null, "n: {maybe(3, 5) ?? "null"}");
+  assert(maybe(DEEP, 0) == "z", "o: {maybe(3, 0) ?? "null"}");
+  assert(shown(DEEP, 7) == "<7>", "p: {shown(3, 7)}");
+  assert(shown(DEEP, true) == "<true>", "q: {shown(3, true)}");
+  n = Node { name: "a", up: Node { name: "b", up: Node { name: "c" } } };
+  assert(n.find("c") == "fc", "r: {n.find("c")}");
+  assert(n.find("x") == "end", "s: {n.find("x")}");
+  assert(bound(5, 2) == "m2", "t: {bound(5, 2)}");
+}
+
+fn main() { test_answers(); }
