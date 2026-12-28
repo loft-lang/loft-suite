@@ -1,0 +1,81 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3300 — `@FR-H-FreeTwice`, `@FR-B-Copy`: a local that owns takes a copy of a field read out of a `??`, also where it ends by
+// releasing a temporary its own call took (`(f(mk()) ?? d).r`).
+//
+// Axes this file MOVES:  the `??` (one, a chain of two), its value (the call's, the default's), a later branch (none, a call),
+//                        a loop around the bind, the field (a record, a list).
+// Axes it HOLDS FIXED:   the local starts as a view of an element, so one other bind of it is a copy.
+//
+// @falsified-at: 4f46e552e7 — by hand, on both backends.
+//   CHANNEL: the run stops with "a store was freed twice", both backends.
+//   WITNESS: `run(by_default)` stops that run; `LOFT_NO_SPLICED_CHOICE=1` brings it back.
+//   ARMED: every run.
+//   HOLDS: each branch answers its own value, the list holds what was written, and no store is left at the end.
+
+struct R { a: integer, t: text }
+struct X { r: R, l: vector<integer> }
+
+fn ex(r: R, k: integer) -> X { X { r: r, l: [k, k] } }
+fn th(x: X, k: integer) -> X? { if k == 0 { null } else { ex(R { a: k + x.r.a, t: "m" }, k) } }
+fn sr(k: integer) -> R { R { a: 40 + k, t: "s" } }
+
+fn by_default(v: vector<R>, k: integer) -> R {
+  o = v[0]!;
+  if k < 2 { o = (th(ex(v[0]!, k), k) ?? ex(v[0]!, 7)).r; } else if k == 3 { o = sr(k); }
+  v[0] = R { a: 6, t: "w" };
+  return o;
+}
+
+fn by_chain(v: vector<R>, k: integer) -> R {
+  o = v[0]!;
+  if k < 2 { o = (th(ex(v[0]!, k), k) ?? th(ex(v[0]!, 7), 0) ?? ex(v[0]!, 8)).r; }
+  v[0] = R { a: 6, t: "w" };
+  return o;
+}
+
+fn in_a_loop(v: vector<R>, k: integer) -> R {
+  o = v[0]!;
+  for i in 0..3 {
+    if k < 2 { o = (th(ex(v[0]!, k), k * i) ?? ex(v[0]!, 7)).r; }
+  }
+  v[0] = R { a: 6, t: "w" };
+  return o;
+}
+
+fn a_list(w: vector<vector<integer>>, v: vector<R>, k: integer) -> integer {
+  o = w[0]!;
+  if k < 2 { o = (th(ex(v[0]!, k), k) ?? ex(v[0]!, 7)).l; }
+  w[0] = [9];
+  o += [k];
+  o[0]! * 10 + len(o)
+}
+
+fn run(f: fn(vector<R>, integer) -> R) -> text {
+  out = "";
+  for k in 0..4 {
+    v = [R { a: 5, t: "five" }];
+    o = f(v, k);
+    z = [for i in 0..3 { R { a: 90 + i, t: "q" } }];
+    assert(len(z) == 3 && v[0]!.a == 6 && v[0]!.t == "w", "the list {v}");
+    out += "{o.a}{o.t} ";
+  }
+  out
+}
+
+#test
+fn test_a_default() { assert(run(by_default) == "5five 6m 5five 43s ", "default {run(by_default)}"); }
+
+#test
+fn test_a_chain() { assert(run(by_chain) == "5five 6m 5five 5five ", "chain {run(by_chain)}"); }
+
+#test
+fn test_in_a_loop() { assert(run(in_a_loop) == "5five 7m 5five 5five ", "loop {run(in_a_loop)}"); }
+
+#test
+fn test_a_list() {
+  out = "";
+  for k in 0..3 { out += "{a_list([[5]], [R { a: 5, t: \"five\" }], k)} "; }
+  assert(out == "73 13 52 ", "list {out}");
+}
