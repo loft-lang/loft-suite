@@ -1,0 +1,63 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3272, `@FR-O-Owner` — a slice of what a function value answers (`f()[0..2]`) has one owner: the vector is held
+// by a local where the slice stands, as `v = f()` is.  No buffer of the caller holds it, so a slice of
+// scalars leaked the vector and a slice of records freed it once per element.
+//
+// Axes it MOVES: the element (an integer, a text, a record, a vector), where the slice is read (a loop, a
+// bind, a format hole, a length, a comprehension), what holds the function (a local, a field, a closure,
+// a parameter) and whether a `!` or a `??` stands under the slice.
+// Axes it HOLDS FIXED: no element has a drop hook (the cell for those is under `H-Drop`).
+//
+// Cross-backend; `main` runs every cell so the leak gate reads the file.
+//
+// @falsified-at: f5688e67f3 — interpret exit 1 -> 0, native exit 1 -> 0
+// CHANNEL: the exit code: a store freed twice stops the run, on both backends; a leak is read by the leak gate.
+// ARMED: `LOFT_LEAK_CHECK=1` for the slices of scalars.  `LOFT_NO_SLICE_SOURCE=1` leaves the vector unowned.
+// WITNESS: with the switch, and on the control, `test_records` stops with a store freed twice.
+// HOLDS: the values read before the stop are right on both trees.
+// @catches: LOFT_NO_SLICE_SOURCE
+struct Rec { a: integer, t: text }
+struct Keep { f: fn(integer) -> vector<integer> }
+
+fn ints(n: integer) -> vector<integer> { [n, 2, 3] }
+fn maybe(n: integer) -> vector<integer>? { if n > 0 { [n, 2, 3] } else { null } }
+fn texts() -> vector<text> { ["a", "bb", "c"] }
+fn recs() -> vector<Rec> { [Rec { a: 1, t: "x" }, Rec { a: 2, t: "y" }, Rec { a: 3, t: "z" }] }
+fn lists() -> vector<vector<integer>> { [[1, 2], [3]] }
+fn count<T>(mk: fn() -> vector<T>) -> integer { n = 0; for x in mk()[0..2] { n = x#index + 1; } n }
+
+fn test_integers() { f = ints; t = 0; for x in f(7)[0..2] { t += x; } assert(t == 9, "{t}"); }
+fn test_bound() { f = ints; v = f(7)[0..2]; w = f(8)[..]; assert("{v} {w}" == "[7,2] [8,2,3]", "{v} {w}"); }
+fn test_texts() { f = texts; t = ""; for i in 0..2 { for x in f()[i..2] { t += x; } } assert(t == "abbbb", t); }
+fn test_records() { f = recs; t = ""; for x in f()[0..2] { t += "{x.a}{x.t}"; } assert(t == "1x2y", t); }
+fn test_records_bound() { f = recs; v = f()[1..]; assert(len(v) == 2 && v[0]!.t == "y", "{v}"); }
+fn test_vectors() { f = lists; t = ""; for x in f()[0..2] { t += "{x}"; } assert(t == "[1,2][3]", t); }
+fn test_left_early() { f = recs; t = ""; for i in 0..2 { for x in f()[i..] { if x.a == 3 { break; } t += x.t; } } assert(t == "xyy", t); }
+fn test_formatted() { f = ints; t = "{f(4)[0..2]} {len(f(4)[0..1])}"; assert(t == "[4,2] 1", t); }
+fn test_comprehension() { f = ints; v = [for x in f(1)[1..] { x * 2 }]; assert("{v}" == "[4,6]", "{v}"); }
+fn test_field() { q = Keep { f: ints }; t = 0; for x in q.f(9)[0..1] { t += x; } assert(t == 9, "{t}"); }
+fn test_closure() { k = 5; g = fn(n: integer) -> vector<integer> { [n, k] }; t = 0; for x in g(3)[1..] { t += x; } assert(t == 5, "{t}"); }
+fn test_parameter() { n = count(recs); assert(n == 2, "{n}"); }
+fn test_checked() { f = maybe; t = 0; for x in f(1)![0..2] { t += x; } assert(t == 3, "{t}"); }
+fn test_checked_bound() { f = maybe; v = f(2)![1..]; assert("{v}" == "[2,3]", "{v}"); }
+fn test_by_default() { f = maybe; t = 0; for x in (f(1) ?? [8, 9])[0..2] { t += x; } for x in (f(0) ?? [8, 9])[0..2] { t += x; } assert(t == 20, "{t}"); }
+
+fn main() {
+  test_integers();
+  test_bound();
+  test_texts();
+  test_records();
+  test_records_bound();
+  test_vectors();
+  test_left_early();
+  test_formatted();
+  test_comprehension();
+  test_field();
+  test_closure();
+  test_parameter();
+  test_checked();
+  test_checked_bound();
+  test_by_default();
+}
