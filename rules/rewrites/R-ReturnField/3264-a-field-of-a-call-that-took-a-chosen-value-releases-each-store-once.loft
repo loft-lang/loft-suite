@@ -1,0 +1,79 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3264 — `@FR-R-ReturnField`, `@FR-O-Complete`: a call that was handed a value chosen from two, and whose field an
+// early return answers, releases each of the function's stores once.
+//
+// Axes this file MOVES:  the value handed over (chosen from two, one call's answer, a list element read through a
+//                        function), how the field is answered (off the call, off a name for it), the arm taken, the
+//                        exit (early, the function's end).
+// Axes it HOLDS FIXED:   the call copies what it is handed; the returned field is a record of two enum fields.
+//
+// @falsified-at: 4f46e552e7 — by hand, on both backends.
+//   CHANNEL: the exit code, both backends: "a store was freed twice" halts the run.
+//   WITNESS: `error: a store was freed twice: store #3` in the first chosen value.
+//   ARMED: every run.
+//   HOLDS: each assertion, and no store is left at the end.
+
+enum T { V, Vec { inner: T }, Ref { n: integer } }
+struct Ex { code: T, tp: T }
+struct Bu { x: Ex, elem: T }
+
+fn made(k: integer) -> T { Ref { n: k } }
+fn inside(t: T) -> T { match t { Vec { inner } => inner, _ => V } }
+fn built(k: integer, elem: T) -> Bu { Bu { x: Ex { code: Ref { n: k }, tp: Vec { inner: elem } }, elem: elem } }
+
+fn chosen(i: integer, c: boolean) -> Ex {
+  if i > 0 { o = made(7); b = if c { made(i) } else { o }; return built(i, b).x; }
+  Ex { code: V, tp: V }
+}
+
+fn named(i: integer, c: boolean) -> Ex {
+  if i > 0 { o = made(7); b = if c { made(i) } else { o }; r = built(i, b); return r.x; }
+  Ex { code: V, tp: V }
+}
+
+fn one_call(i: integer) -> Ex {
+  if i > 0 { b = made(i); return built(i, b).x; }
+  Ex { code: V, tp: V }
+}
+
+fn at_the_end(i: integer, c: boolean) -> Ex {
+  o = made(7);
+  b = if c { made(i) } else { o };
+  built(i, b).x
+}
+
+fn listed(v: vector<T>, i: integer, c: boolean) -> Ex {
+  if i < len(v) {
+    p = v[i] ?? V;
+    o = inside(p);
+    if !(o is V) {
+      b = if c { made(i) } else { o };
+      if !(b is V) { return built(i, b).x; }
+    }
+  }
+  Ex { code: V, tp: V }
+}
+
+fn shown(k: integer, inner: integer) -> text { "{{code:Ref {{n:{k}}},tp:Vec {{inner:Ref {{n:{inner}}}}}}}" }
+
+#test
+fn test_a_chosen_value() {
+  for k in 1..4 {
+    assert("{chosen(k, true)}" == shown(k, k), "made here {chosen(k, true)}");
+    assert("{chosen(k, false)}" == shown(k, 7), "made before {chosen(k, false)}");
+    assert("{named(k, true)}" == shown(k, k) && "{named(k, false)}" == shown(k, 7), "named {named(k, false)}");
+    assert("{at_the_end(k, true)}" == shown(k, k) && "{at_the_end(k, false)}" == shown(k, 7), "end {at_the_end(k, false)}");
+    assert("{one_call(k)}" == shown(k, k), "single {one_call(k)}");
+  }
+}
+
+#test
+fn test_an_element_read_through_a_function() {
+  v = [Vec { inner: Ref { n: 4 } }, V, Vec { inner: Ref { n: 9 } }];
+  assert("{listed(v, 0, false)}" == shown(0, 4) && "{listed(v, 2, false)}" == shown(2, 9), "read {listed(v, 0, false)}");
+  assert("{listed(v, 2, true)}" == shown(2, 2), "made {listed(v, 2, true)}");
+  assert("{listed(v, 1, true)}" == "{listed(v, 5, true)}", "neither {listed(v, 1, true)}");
+  assert("{v}" == "[Vec {{inner:Ref {{n:4}}}},V {{}},Vec {{inner:Ref {{n:9}}}}]", "the list {v}");
+}
