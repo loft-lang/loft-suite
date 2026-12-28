@@ -1,0 +1,69 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// Its rule: `@FR-E-Once`, crossed with `@FR-L-Null-Tag`.
+// Writing a `T?` slot clears it, sets its tag and copies the payload: three steps on one place.  A
+// place whose address runs code (`v[next(h)] = null`, `slot(h) = give(3)`) is reduced once, and every
+// step goes to the slot that one evaluation named.
+//
+// Every answer by hand: `next(h)` counts its calls and answers 0 the first time, so a line reads the
+// count `1`, element 0 changed and element 1 (`6six`, or present) as it was.
+//
+// @falsified-at: 0bfeeca048 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 1 assertion failures -> 0
+// CHANNEL: assertion failures, both backends.
+// ARMED: `LOFT_NO_HELD_SLOT=1` re-creates the defect.
+// WITNESS: on 0bfeeca048 it fails `null: 2 -1- -1-, not 1 -1- 6six`.
+// HOLDS: nothing leaks, halts or is freed twice on either tree.
+struct Item { a: integer, t: text }
+enum Shape { Circle { r: integer }, Square { s: integer } }
+struct Sub { it: Item?, pair: (Item?, integer) }
+struct Host { calls: integer, one: Item?, items: vector<Item?>, shapes: vector<Shape?>, inner: vector<Sub> }
+
+fn item(a: integer, t: text) -> Item { Item { a: a, t: t } }
+fn host() -> Host {
+  Host {
+    calls: 0, one: item(2, "two"), items: [item(5, "five"), item(6, "six")],
+    shapes: [Circle { r: 1 }, Circle { r: 2 }],
+    inner: [Sub { it: item(8, "e"), pair: (item(1, "p"), 1) }, Sub { it: item(9, "n"), pair: (item(2, "q"), 2) }]
+  }
+}
+fn next(h: Host) -> integer { h.calls += 1; h.calls - 1 }
+fn slot(h: Host) -> &Item? { h.calls += 1; h.one }
+fn sub(h: Host) -> &Sub { h.calls += 1; h.inner[h.calls - 1]! }
+fn give(k: integer) -> Item? { if k == 0 { return null; } Item { a: k, t: "g{k}" } }
+fn items(h: Host) -> text { r = "{h.calls}"; for x in h.items { r += " {x.a ?? -1}{x.t ?? "-"}"; } r }
+fn its(h: Host) -> text { "{h.calls} {h.inner[0].it.a ?? -1} {h.inner[1].it.a ?? -1}" }
+fn pairs(h: Host) -> text { "{h.calls} {h.inner[0].pair.0.a ?? -1} {h.inner[1].pair.0.a ?? -1}" }
+
+fn check(name: text, got: text, want: text) {
+  assert(got == want, "{name}: {got}, not {want}");
+}
+
+fn main() {
+  h = host(); h.items[next(h)] = null; check("null", items(h), "1 -1- 6six");
+  h = host(); none: Item? = null; h.items[next(h)] = none; check("an absent local", items(h), "1 -1- 6six");
+  h = host(); some: Item? = item(1, "one"); h.items[next(h)] = some; check("a present local", items(h), "1 1one 6six");
+  h = host(); h.items[next(h)] = Item { a: 1, t: "one" }; check("a literal", items(h), "1 1one 6six");
+  h = host(); h.items[next(h)] = give(4); check("a call that answers one", items(h), "1 4g4 6six");
+  h = host(); h.items[next(h)] = give(0); check("a call that answers none", items(h), "1 -1- 6six");
+  h = host(); h.items[next(h)] = h.items[1]; check("an element", items(h), "1 6six 6six");
+  h = host(); slot(h) = null; check("null through a link", "{h.calls} {h.one == null}", "1 true");
+  h = host(); slot(h) = give(3); check("a call through a link", "{h.calls} {h.one.t ?? "-"}", "1 g3");
+  h = host(); f = slot; f(h) = null; check("through a function value", "{h.calls} {h.one == null}", "1 true");
+  h = host(); sub(h).it = null; check("a field behind a link", its(h), "1 -1 9");
+  h = host(); h.inner[next(h)].it = give(0); check("a field of an element", its(h), "1 -1 9");
+  h = host(); h.shapes[next(h)] = null; check("an enum", "{h.calls} {h.shapes[0] == null} {h.shapes[1] == null}", "1 true false");
+  h = host(); h.items[{ h.calls += 1; h.calls - 1 }] = null; check("a block as the index", items(h), "1 -1- 6six");
+  // `up` adds one, so the write lands in element 1.
+  h = host(); up = fn(n: integer) -> integer { n + 1 }; h.items[up(next(h))] = null; check("a function value in the index", items(h), "1 5five -1-");
+  own: vector<Item?> = [item(5, "five"), item(6, "six")];
+  own[up(0)] = item(7, "seven"); check("a local's element behind a function value", "{own[0].a ?? -1} {own[1].a ?? -1}", "5 7");
+  own[up(0)] = null; check("a local's element set to null behind one", "{own[0].a ?? -1} {own[1].a ?? -1}", "5 -1");
+  h = host(); h.inner[next(h)].pair.0 = null; check("a tuple member", pairs(h), "1 -1 2");
+  h = host(); h.inner[next(h)].pair.0 = give(4); check("a tuple member from a call", pairs(h), "1 4 2");
+  h = host(); h.inner[0].pair.0 = null; h.inner[next(h)].pair.0 = item(5, "f"); check("an absent tuple member", pairs(h), "1 5 2");
+  h = host(); sub(h).pair.0 = null; check("a tuple member behind a link", pairs(h), "1 -1 2");
+  // Controls: a place that runs no code, and a field of the payload.
+  h = host(); h.items[0] = null; check("a constant index", items(h), "0 -1- 6six");
+  h = host(); h.items[next(h)]!.a = 4; check("a payload field", items(h), "1 4five 6six");
+}
