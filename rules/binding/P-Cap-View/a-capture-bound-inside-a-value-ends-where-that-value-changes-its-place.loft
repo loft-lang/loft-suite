@@ -1,0 +1,139 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-P-Cap-View` — A CAPTURE BOUND INSIDE A VALUE KEEPS WHAT IT MATCHED FROM ITS BIND TO THE PLACE
+// WHERE THAT VALUE CHANGES THE SUBJECT, AND NO EARLIER.
+//
+// `B { n: match evc { Bk { block } => … } }`, an operand of a call and a value `if` hold a whole match
+// in one statement.  Two readings of that statement were wrong:
+//
+//  - on a loop's second turn the capture had ended with the first one's subject, so its copy was
+//    written in front of the statement, where this turn's match has not bound it: the copy read
+//    whatever its slot held before (a fault, or an answer that depended on it);
+//  - behind an operand with an effect (`add(eff(1), match …)`) an arm that gives the subject a new
+//    value and then reads the capture got no copy, and read the new value.
+//
+// @falsified-at: f5688e67f3 — interpret exit 1 -> 0, native exit 1 -> 0
+// CHANNEL: a failed test: `test_an_operand_with_an_effect` on every run of both backends; under
+//   `LOFT_POISON=1` on the interpreter also the ones whose match stands in a value `if`, since what
+//   an unwritten slot holds is chance without it.
+// WITNESS: "evb[1] is null", the value the arm wrote; under poison "DbRef store_nr 48879".
+// ARMED: every total is counted by hand from `mk`, whose even turns match and whose odd turns do not.
+// HOLDS: `test_a_statement_of_its_own`, where each step is a statement, answers the same on both builds.
+
+struct B { n: integer }
+enum Nd { Bk { block: vector<B> }, Li { items: vector<integer> } }
+enum Two { Pa { block: vector<B> }, Pb { block: vector<B> }, Pc }
+
+fn mk(i: integer) -> Nd {
+  if i % 2 == 0 { Nd::Bk { block: [B { n: i }, B { n: i + 1 }] } } else { Nd::Li { items: [i] } }
+}
+fn either(i: integer) -> Two {
+  if i % 2 == 0 { Two::Pa { block: [B { n: i }] } } else { Two::Pb { block: [B { n: i }] } }
+}
+struct Log { calls: integer }
+fn eff(l: Log, a: integer) -> integer { l.calls += 1; a }
+fn add(a: integer, b: integer) -> integer { a + b }
+
+// 5 + 5, then 2, 7, 4, 7
+fn test_each_turn_binds_its_own() {
+  t = 0;
+  for i in 0..6 {
+    x = if i > 1 {
+      evc = mk(i);
+      B { n: match evc { Bk { block: evb } => evb[0]!.n, _ => 7 } }
+    } else { B { n: 5 } };
+    t += x.n;
+  }
+  assert(t == 30, "each turn reads its own subject: {t}");
+}
+
+// The same total with the subject changed between the bind and the read.
+fn test_changed_inside_the_value() {
+  t = 0;
+  for i in 0..6 {
+    x = if i > 1 {
+      evc = mk(i);
+      B { n: match evc { Bk { block: evb } => { evc = mk(1); evb[0]!.n }, _ => 7 } }
+    } else { B { n: 5 } };
+    t += x.n;
+  }
+  assert(t == 30, "the capture keeps its value: {t}");
+}
+
+// 0, 7, 2, 7, 4, 7 and one for each turn; then the same without the change
+fn test_an_operand_with_an_effect() {
+  l = Log { calls: 0 };
+  t = 0;
+  u = 0;
+  for i in 0..6 {
+    evc = mk(i);
+    t += add(eff(l, 1), match evc { Bk { block: evb } => { evc = mk(1); evb[1]!.n - 1 }, _ => 7 });
+    evd = mk(i);
+    u += add(eff(l, 1), match evd { Bk { block: evb } => evb[0]!.n, _ => 7 });
+  }
+  assert(t == 33 && u == 33 && l.calls == 12, "changed {t}, unchanged {u}, calls {l.calls}");
+}
+
+// A guard reads the capture in the match's test, the arm behind it: 5, 5, 3, 7, 5, 7
+fn test_a_guard() {
+  t = 0;
+  for i in 0..6 {
+    x = if i > 1 {
+      evc = mk(i);
+      B { n: match evc { Bk { block: evb } if len(evb) > 1 => evb[1]!.n, _ => 7 } }
+    } else { B { n: 5 } };
+    t += x.n;
+  }
+  assert(t == 32, "the guard and the arm read one capture: {t}");
+}
+
+// Either half of an or-pattern binds it: 5, 5, 2, 3, 4, 5
+fn test_an_or_pattern() {
+  t = 0;
+  for i in 0..6 {
+    x = if i > 1 {
+      evc = either(i);
+      B { n: match evc { Pa { block } | Pb { block } if len(block) > 0 => { evc = Pc; block[0]!.n }, _ => 7 } }
+    } else { B { n: 5 } };
+    t += x.n;
+  }
+  assert(t == 24, "bound on both ways: {t}");
+}
+
+// A turn left before the bind, and one left after it: 5, 5, -, 7, -, 7
+fn test_a_turn_that_is_left() {
+  t = 0;
+  for i in 0..6 {
+    if i == 2 { continue; }
+    x = if i > 1 {
+      evc = mk(i);
+      if i == 4 { continue; }
+      B { n: match evc { Bk { block: evb } => evb[0]!.n, _ => 7 } }
+    } else { B { n: 5 } };
+    t += x.n;
+  }
+  assert(t == 24, "two turns count nothing: {t}");
+}
+
+// A closure over the capture, built in the value and called after the change.
+fn test_a_closure_over_it() {
+  t = 0;
+  for i in 0..6 {
+    x = if i > 1 {
+      evc = mk(i);
+      B { n: match evc { Bk { block: evb } => { g = fn() -> integer { evb[0]!.n }; evc = mk(1); g() }, _ => 7 } }
+    } else { B { n: 5 } };
+    t += x.n;
+  }
+  assert(t == 30, "the closure reads what was matched: {t}");
+}
+
+fn test_a_statement_of_its_own() {
+  t = 0;
+  for i in 0..6 {
+    evc = mk(i);
+    match evc { Bk { block: evb } => { evc = mk(1); t += evb[0]!.n; }, _ => { t += 7; } }
+  }
+  assert(t == 27, "0 + 7 + 2 + 7 + 4 + 7: {t}");
+}

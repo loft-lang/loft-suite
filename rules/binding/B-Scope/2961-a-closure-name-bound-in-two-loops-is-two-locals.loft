@@ -3,50 +3,45 @@
 // loft#2961, `@FR-B-Scope`, `@FR-L-CapOwn` — A CLOSURE NAME BOUND IN TWO LOOPS IS TWO LOCALS, AND
 // EACH LETS GO OF WHAT ITS OWN CLOSURES CAPTURED.
 //
-// `g` calls `x`, which holds a vector, a record, a value it changes or another closure.  Each loop
-// binds a `g` of its own, so the frame releases `x` once, whatever loops used the name.
+// `g` holds a vector, a record or a value it changes.  Each loop binds a `g` of its own, so the
+// frame releases what they captured once, whatever loops used the name.
 //
-// Each answer is worked out by hand: `x(0)` is 5, so one loop of three passes adds
+// Each answer is worked out by hand: a pass adds 5 * 10 + i, so one loop of three passes adds
 // 50 + 51 + 52 = 153.
 //
-// @falsified-at: 4f8ea80fb8 — interpret exit 1 -> 0, native exit 1 -> 0
-// CHANNEL: the store check (a store freed twice), then the asserts.
-// WITNESS: main reports `a store was freed twice`; each assert names its shape and prints the value it got.
-// HOLDS: every shape compiles and answers its hand-computed value on both backends.
-// @catches: LOFT_NO_LOOP_FN_NAMES — one `g` answers for the closures of both loops, and each releases `x`.
+// @falsified-at: none — a coverage cell.  The shapes that were released twice had `g` call another
+// closure in both loops; `@FR-L-CapOnce` refuses those (`a-name-in-a-chain-of-closures-*`), and
+// this cell keeps the values and the releases of the shapes that stay.
 struct R { n: integer }
 
 fn two(k: integer) -> integer {
   v = [k]; s = 0;
-  x = fn(q: integer) -> integer { q + v[0]! };
-  for i in 0..3 { g = fn(q: integer) -> integer { x(q) * 10 + i }; s += g(0); }
-  for i in 0..3 { g = fn(q: integer) -> integer { x(q) * 10 + i }; s += g(0); }
+  for i in 0..3 { g = fn(q: integer) -> integer { (q + v[0]!) * 10 + i }; s += g(0); }
+  for i in 0..3 { g = fn(q: integer) -> integer { (q + v[0]!) * 10 + i }; s += g(0); }
   s
 }
 
 fn three_over_a_record(k: integer) -> integer {
   r = R { n: k }; s = 0;
-  x = fn(q: integer) -> integer { q + r.n };
-  for i in 0..3 { g = fn(q: integer) -> integer { x(q) * 10 + i }; s += g(0); }
-  for i in 0..3 { g = fn(q: integer) -> integer { x(q) * 10 + i }; if i == 1 { continue; } s += g(0); }
-  for i in 0..3 { g = fn(q: integer) -> integer { x(q) * 10 + i }; if i == 1 { break; } s += g(0); }
+  for i in 0..3 { g = fn(q: integer) -> integer { (q + r.n) * 10 + i }; s += g(0); }
+  for i in 0..3 { g = fn(q: integer) -> integer { (q + r.n) * 10 + i }; if i == 1 { continue; } s += g(0); }
+  for i in 0..3 { g = fn(q: integer) -> integer { (q + r.n) * 10 + i }; if i == 1 { break; } s += g(0); }
   s
 }
 
-// `x` counts its calls: 6, 7, 8 and then 9, 10, 11
+// `c.n` counts the calls: 6, 7, 8 and then 9, 10, 11
 fn over_a_count(k: integer) -> integer {
-  n = 0; s = 0;
-  x = fn(q: integer) -> integer { n += 1; q + k + n };
-  for i in 0..3 { g = fn(q: integer) -> integer { x(q) * 10 + i }; s += g(0); }
-  for i in 0..3 { g = fn(q: integer) -> integer { x(q) * 10 + i }; s += g(0); }
+  c = R { n: 0 }; s = 0;
+  for i in 0..3 { g = fn(q: integer) -> integer { c.n += 1; (q + k + c.n) * 10 + i }; s += g(0); }
+  for i in 0..3 { g = fn(q: integer) -> integer { c.n += 1; (q + k + c.n) * 10 + i }; s += g(0); }
   s
 }
 
+// one over a closure takes a name of its own in each loop (`@FR-L-CapOnce`)
 fn over_a_closure(k: integer) -> integer {
-  h = fn(q: integer) -> integer { q + k }; s = 0;
-  x = fn(q: integer) -> integer { h(q) };
+  x = fn(q: integer) -> integer { q + k }; s = 0;
   for i in 0..3 { g = fn(q: integer) -> integer { x(q) * 10 + i }; s += g(0); }
-  for i in 0..3 { g = fn(q: integer) -> integer { x(q) * 10 + i }; s += g(0); }
+  for i in 0..3 { h = fn(q: integer) -> integer { x(q) * 10 + i }; s += h(0); }
   s
 }
 
@@ -55,8 +50,8 @@ fn both_names(k: integer) -> integer {
   s = 0;
   for o in 0..2 {
     v = [k + o];
-    for i in 0..3 { x = fn(q: integer) -> integer { q + v[0]! }; g = fn(q: integer) -> integer { x(q) * 10 + i }; s += g(0); }
-    for i in 0..3 { x = fn(q: integer) -> integer { q + v[0]! }; g = fn(q: integer) -> integer { x(q) * 10 + i }; s += g(0); }
+    for i in 0..3 { x = fn(q: integer) -> integer { q + v[0]! }; g = fn(q: integer) -> integer { (q + v[0]!) * 9 + i }; s += g(0) + x(0); }
+    for i in 0..3 { x = fn(q: integer) -> integer { q + v[0]! }; g = fn(q: integer) -> integer { (q + v[0]!) * 9 + i }; s += g(0) + x(0); }
   }
   s
 }
@@ -64,17 +59,15 @@ fn both_names(k: integer) -> integer {
 // bound again after the loop, by a function that captures nothing
 fn after(k: integer) -> integer {
   v = [k]; s = 0;
-  x = fn(q: integer) -> integer { q + v[0]! };
-  for i in 0..3 { g = fn(q: integer) -> integer { x(q) * 10 + i }; s += g(0); }
+  for i in 0..3 { g = fn(q: integer) -> integer { (q + v[0]!) * 10 + i }; s += g(0); }
   g = fn(q: integer) -> integer { q * 2 };
   s + g(1)
 }
 
 fn left_early(k: integer, at: integer) -> integer {
   v = [k]; s = 0;
-  x = fn(q: integer) -> integer { q + v[0]! };
-  for i in 0..3 { g = fn(q: integer) -> integer { x(q) * 10 + i }; s += g(0); }
-  for i in 0..3 { g = fn(q: integer) -> integer { x(q) * 10 + i }; s += g(0); if i == at { return s; } }
+  for i in 0..3 { g = fn(q: integer) -> integer { (q + v[0]!) * 10 + i }; s += g(0); }
+  for i in 0..3 { g = fn(q: integer) -> integer { (q + v[0]!) * 10 + i }; s += g(0); if i == at { return s; } }
   -s
 }
 

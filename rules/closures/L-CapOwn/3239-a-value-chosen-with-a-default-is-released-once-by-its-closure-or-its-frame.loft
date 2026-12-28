@@ -1,0 +1,109 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3239, `@FR-L-CapOwn`, `@FR-H-Move` — A VALUE CHOSEN WITH A DEFAULT AND CAPTURED BY A CLOSURE
+// IS RELEASED ONCE, by the closure's record or by the frame, never by both.
+// `c = may(p) ?? V { x: 9 }; h = H { f: fn() { c.x } }`: the bind moves the value out of the two
+// temporaries of the choice, so the closure takes it from `c` alone.
+//
+// Axes it MOVES: how the value is chosen (`??` with a literal, a call or two steps, `!`, an `if`
+// with a call and a literal); where the closure is kept (a local, a field at its literal, a field
+// written later, an argument, both a local and a field); where the bind is (the body, an `if`, a
+// loop); whether the closure leaves the frame.
+// Axes it HOLDS FIXED: closures of no argument over a struct of one integer.
+// Values by hand: `may(true)` holds 7, `made(n)` n, the default 9, so each answer is 7 for true
+// and 9 for false.
+//
+// @falsified-at: 4f46e552e7 — interpret exit 1 -> 0, native exit 1 -> 0
+//   CHANNEL: the run stops on a store freed twice, on both backends.
+//   ARMED: LOFT_LEAK_CHECK=1 LOFT_NATIVE_LEAK_CHECK=1 LOFT_POISON=1.
+//   HOLDS: every assertion passes on both backends, nothing leaks, nothing is freed twice.
+
+struct V { x: integer }
+struct H { f: fn() -> integer }
+
+fn made(n: integer) -> V { V { x: n } }
+
+fn may(b: boolean) -> V? { if b { V { x: 7 } } else { null } }
+
+fn zero() -> H { H { f: fn() -> integer { 0 } } }
+
+fn ask(h: H) -> integer { (h.f)() }
+
+fn in_a_field(p: boolean) -> integer {
+  c = may(p) ?? V { x: 9 };
+  h = H { f: fn() -> integer { c.x } };
+  (h.f)()
+}
+
+fn in_a_field_written_later(p: boolean) -> integer {
+  c = may(p) ?? made(9);
+  h = zero();
+  h.f = fn() -> integer { c.x };
+  (h.f)() + c.x - c.x
+}
+
+fn in_two_steps(p: boolean) -> integer {
+  c = may(false) ?? may(p) ?? made(9);
+  ask(H { f: fn() -> integer { c.x } })
+}
+
+fn unwrapped(p: boolean) -> integer {
+  c = may(true)!;
+  h = H { f: fn() -> integer { c.x } };
+  (h.f)() + if p { 0 } else { 2 }
+}
+
+fn chosen_by_an_if(p: boolean) -> integer {
+  c = if p { made(7) } else { V { x: 9 } };
+  h = H { f: fn() -> integer { c.x } };
+  (h.f)()
+}
+
+fn in_an_if(p: boolean, on: boolean) -> integer {
+  t = 0;
+  if on { c = if p { made(7) } else { V { x: 9 } }; f = fn() -> integer { c.x }; t = f(); }
+  t
+}
+
+fn in_a_loop(p: boolean) -> integer {
+  t = 0;
+  for _k in 0..3 { c = if p { made(7) } else { V { x: 9 } }; f = fn() -> integer { c.x }; t = f(); }
+  t
+}
+
+fn in_a_loop_with_a_default(p: boolean) -> integer {
+  t = 0;
+  for _k in 0..3 { c = may(p) ?? V { x: 9 }; h = H { f: fn() -> integer { c.x } }; t = (h.f)(); }
+  t
+}
+
+fn two_closures(p: boolean) -> integer {
+  c = may(p) ?? V { x: 9 };
+  f = fn() -> integer { c.x };
+  h = H { f: fn() -> integer { c.x } };
+  f() + (h.f)() - c.x
+}
+
+fn kept(p: boolean) -> H {
+  c = may(p) ?? V { x: 9 };
+  H { f: fn() -> integer { c.x } }
+}
+
+#test
+fn each_is_released_once() {
+  for p in [true, false] {
+    w = if p { 7 } else { 9 };
+    assert_eq(in_a_field(p), w, "a field at its literal");
+    assert_eq(in_a_field_written_later(p), w, "a field written later");
+    assert_eq(in_two_steps(p), w, "two defaults, an argument");
+    assert_eq(unwrapped(p), w, "unwrapped");
+    assert_eq(chosen_by_an_if(p), w, "an if");
+    assert_eq(in_an_if(p, true), w, "bound in an if");
+    assert_eq(in_a_loop(p), w, "bound in a loop");
+    assert_eq(in_a_loop_with_a_default(p), w, "a default in a loop");
+    assert_eq(two_closures(p), w, "a local and a field");
+    h = kept(p);
+    assert_eq((h.f)(), w, "the closure leaves");
+  }
+}

@@ -1,0 +1,62 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-L-Sound` — a whole load (`store_load`) of an image written before the key-order marker
+// (`,order=1`) re-sorts the keyed collection in place, and a whole load of an image written
+// with a narrower struct layout converts each record through the upgrade map, filling added
+// constant-default fields on every backend (Rust interpreter, Rust native, selfhost VM, and
+// selfhost C codegen).
+
+struct KeyRow { k: text?, v: integer }
+struct OldRow { id: integer, label: text }
+struct NewRow { id: integer, label: text, tag: integer = 42 }
+
+fn rewrite_dschema(path: text, from_s: text, to_s: text) {
+  ds = file("{path}.dschema").content() ?? "";
+  lines: vector<text> = [];
+  for ln in ds.split('\n') {
+    if ln.starts_with("hash=") {
+      lines += ["hash=1"];
+    } else {
+      lines += [ln.replace(from_s, to_s)];
+    }
+  }
+  f = file("{path}.dschema");
+  f.format = Format.TextFile;
+  f.write(lines.join("\n"));
+}
+
+fn main() {
+  base = "{temp_dir() ?? "/tmp"}/loft_lsound_{now()}_{ticks()}";
+  p_rk = "{base}_rk.store";
+  p_up = "{base}_up.store";
+
+  s_src: sorted<KeyRow[k]> = [
+    KeyRow { k: "b", v: 3 },
+    KeyRow { k: null, v: 1 },
+    KeyRow { k: "a", v: 2 },
+  ];
+  assert(store_persist_copy(s_src, p_rk), "write rekey fixture");
+  rewrite_dschema(p_rk, ",order=1", "");
+  s_dst: sorted<KeyRow[k]> = [];
+  assert(store_load(s_dst, p_rk), "rekey load succeeds");
+  walked = "";
+  for r in s_dst { walked += "{r.v}"; }
+  _ = delete(p_rk);
+  _ = delete("{p_rk}.dschema");
+  assert(walked == "123", "rekey walk order: {walked}");
+
+  h_old: hash<OldRow[id]> = [
+    OldRow { id: 7, label: "seven" },
+    OldRow { id: 9, label: "nine" },
+  ];
+  assert(store_persist_copy(h_old, p_up), "write upgrade fixture");
+  rewrite_dschema(p_up, "OldRow", "NewRow");
+  h_new: hash<NewRow[id]> = [];
+  assert(store_load(h_new, p_up), "converting load succeeds");
+  _ = delete(p_up);
+  _ = delete("{p_up}.dschema");
+  assert(len(h_new) == 2, "upgraded len: {len(h_new)}");
+  assert((h_new[7].label ?? "") == "seven" && (h_new[7].tag ?? 0) == 42, "row 7: {h_new[7].label ?? "?"}/{h_new[7].tag ?? -1}");
+  assert((h_new[9].label ?? "") == "nine" && (h_new[9].tag ?? 0) == 42, "row 9: {h_new[9].label ?? "?"}/{h_new[9].tag ?? -1}");
+}

@@ -1,0 +1,158 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3213, `@FR-C-Arms` / `@FR-H-Drop` — a value made in an arm of a `parallel { }` block runs
+// its `operator drop` where the same value outside an arm does: at the end of the scope that
+// holds it, latest first, and once.  An arm was released as a whole, without a hook.
+//
+// Axes it MOVES: what holds the value (a local, a list, a field of a record, a closure, a call's
+// answer nobody names), where its scope ends (the arm, a block, each pass of a loop), what is
+// around the block (a function, a method, a generic, a closure, a loop, another arm), and how
+// many arms hold a droppable value (1, 2).
+// Axes it HOLDS FIXED: each arm writes a file of its own, so the order inside an arm is what is
+// read, never the order between two arms.  Every trace is written by hand.
+//
+// @catches: LOFT_NO_ARM_BODY — no `operator drop` runs for what an arm makes.
+// @falsified-at: 7a55ad76c6 — interpret exit 1 -> 0, interpret 3 assertion failures -> 0, native exit 1 -> 0, native 3 assertion failures -> 0
+//   CHANNEL: the assertions, on the texts the hooks write.
+//   ARMED: nothing.
+//   WITNESS: "a local and a list: end122": the arm's hooks never ran.
+//   HOLDS: panics, refusals and leaked stores are clean on both trees and both backends.
+//
+// Cross-backend; `main` runs every cell so the leak gate reads the file.
+
+struct Hook3213 { id: integer, to: text }
+operator drop(self: Hook3213) { note3213(self.to, "{self.id}"); }
+
+struct Holder3213 { h: Hook3213, k: integer }
+
+fn note3213(to: text, what: text) {
+  f = file(to);
+  f += "{what} ";
+}
+
+fn drain3213(to: text) -> text {
+  seen = file(to).content() ?? "";
+  _ = delete(to);
+  seen
+}
+
+// The suite runs both backends at once, so each run has files of its own.
+fn scratch3213(which: text) -> text { "{temp_dir() ?? "/tmp"}/c3213_{which}_{now()}_{ticks()}" }
+
+fn make3213(id: integer, to: text) -> Hook3213 { Hook3213 { id: id, to: to } }
+
+#test
+fn test_the_holder() {
+  a = scratch3213("a");
+  b = scratch3213("b");
+  c = scratch3213("c");
+  d = scratch3213("d");
+  e = scratch3213("e");
+  parallel {
+    {
+      one = make3213(1, a);
+      two = Hook3213 { id: 2, to: a };
+      many = [make3213(3, a), make3213(4, a)];
+      note3213(a, "end{one.id}{two.id}{len(many)}");
+    }
+    {
+      held = Holder3213 { h: make3213(5, b), k: 1 };
+      note3213(b, "k{held.k}");
+      assert(make3213(6, b).id == 6, "a call's answer");
+    }
+    {
+      kept = make3213(7, c);
+      ask = fn(n: integer) -> integer { kept.id + n };
+      note3213(c, "f{ask(1)}");
+    }
+    make3213(8, d);
+    { note3213(e, "r"); _ = make3213(9, e); }
+  }
+  first = drain3213(a);
+  assert(first == "end122 3 4 2 1 ", "a local and a list: {first}");
+  second = drain3213(b);
+  assert(second == "k1 6 5 ", "a field, an answer: {second}");
+  third = drain3213(c);
+  assert(third == "f8 7 ", "a closure: {third}");
+  fourth = drain3213(d) + drain3213(e);
+  assert(fourth == "8 r 9 ", "an arm that is a call, one that ends in one: {fourth}");
+}
+
+#test
+fn test_the_scope() {
+  a = scratch3213("s");
+  parallel {
+    {
+      for i in 0..3 {
+        if i == 1 { continue; }
+        h = make3213(i, a);
+        note3213(a, "p{h.id}");
+      }
+      { inner = make3213(8, a); note3213(a, "b{inner.id}"); }
+      note3213(a, "end");
+    }
+    { x = 1; assert(x == 1, "x"); }
+  }
+  seen = drain3213(a);
+  assert(seen == "p0 0 p2 2 b8 8 end ", "a loop and a block: {seen}");
+}
+
+fn generic3213<T>(v: T, to: text) -> T {
+  path = to;
+  parallel {
+    { h = make3213(1, path); note3213(path, "g{h.id}"); }
+    { x = 1; assert(x == 1, "x"); }
+  }
+  v
+}
+
+fn method3213(self: Holder3213) -> integer {
+  path = self.h.to;
+  k = self.k;
+  parallel {
+    { h = make3213(k, path); note3213(path, "m{h.id}"); }
+    { x = 1; assert(x == 1, "x"); }
+  }
+  k
+}
+
+#test
+fn test_what_is_around_the_block() {
+  a = scratch3213("w");
+  assert(generic3213("t", a) == "t" && generic3213(4, a) == 4, "the generic's answer");
+  seen = drain3213(a);
+  assert(seen == "g1 1 g1 1 ", "a generic: {seen}");
+  {
+    holder = Holder3213 { h: make3213(9, a), k: 2 };
+    assert(holder.method3213() == 2, "the method's answer");
+  }
+  seen = drain3213(a);
+  assert(seen == "m2 2 9 ", "a method: {seen}");
+  run = fn(n: integer) -> integer {
+    path = a;
+    m = n;
+    parallel {
+      { h = make3213(m, path); note3213(path, "c{h.id}"); }
+      { x = 1; assert(x == 1, "x"); }
+    }
+    m + 1
+  };
+  assert(run(3) == 4, "the closure's answer");
+  seen = drain3213(a);
+  assert(seen == "c3 3 ", "a closure: {seen}");
+  for i in 0..2 {
+    parallel {
+      { parallel { { h = make3213(i, a); note3213(a, "n{h.id}"); } { x = 1; assert(x == 1, "x"); } } note3213(a, "o"); }
+      { x = 1; assert(x == 1, "x"); }
+    }
+  }
+  seen = drain3213(a);
+  assert(seen == "n0 0 o n1 1 o ", "an arm in an arm, in a loop: {seen}");
+}
+
+fn main() {
+  test_the_holder();
+  test_the_scope();
+  test_what_is_around_the_block();
+}

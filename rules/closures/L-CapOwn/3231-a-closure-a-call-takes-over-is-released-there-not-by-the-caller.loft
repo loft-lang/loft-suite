@@ -1,0 +1,81 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3231, `@FR-L-CapOwn` — A CLOSURE THAT A CALL TAKES OVER IS RELEASED THERE, NOT BY THE CALLER.
+// `both(next(made(3)), n)`: `next` is handed a closure nothing names, so it owns it, and the call
+// around it is handed a closure `n` still names.
+//
+// Axes it MOVES: which argument is the answer (the first, the second, both); how deep the calls are
+// nested; what the outer call does with it (captures it, answers one of the two); how the outer
+// answer is used (bound, returned, captured, called in a loop); a second call that takes over.
+// Axes it HOLDS FIXED: closures of no argument over one struct; `n` is a local of the frame.
+// Values by hand: `made(j)` answers j, `next(f)` one more, `both(f, g)` is `f() * 10 + g()`, `n` is 7.
+//
+// @catches: LOFT_NO_HAND_BACK_NAME+LOFT_NO_MOVED_VARIANT
+// @falsified-at: 4f46e552e7 — interpret exit 1 -> 0, native exit 1 -> 0
+//   CHANNEL: the run stops on a store freed twice, on both backends.
+//   ARMED: LOFT_LEAK_CHECK=1 LOFT_NATIVE_LEAK_CHECK=1 LOFT_POISON=1.
+//   HOLDS: every assertion passes on both backends, nothing leaks, nothing is freed twice.
+
+struct P { a: integer }
+struct Log { t: text }
+
+fn made(j: integer) -> fn() -> integer { p = P { a: j }; fn() -> integer { p.a } }
+
+fn next(f: fn() -> integer) -> fn() -> integer { k = f(); made(k + 1) }
+
+fn both(f: fn() -> integer, g: fn() -> integer) -> fn() -> integer { fn() -> integer { f() * 10 + g() } }
+
+fn pick(c: boolean, f: fn() -> integer, g: fn() -> integer) -> fn() -> integer { if c { f } else { g } }
+
+#test
+fn the_answer_beside_a_name() {
+  n = made(7);
+  a = both(next(made(3)), n);
+  assert_eq("{a()} {n()}", "47 7", "the first argument");
+  b = both(n, next(made(3)));
+  assert_eq("{b()} {n()}", "74 7", "the second argument");
+  c = both(next(next(made(3))), n);
+  assert_eq("{c()} {n()}", "57 7", "two deep");
+  d = both(both(next(made(1)), n), next(made(2)));
+  assert_eq("{d()} {n()}", "273 7", "in a call in a call");
+  e = pick(true, next(made(3)), n);
+  f = pick(false, next(made(3)), n);
+  assert_eq("{e()} {f()} {n()}", "4 7 7", "one of the two is answered");
+}
+
+fn returned(k: integer) -> fn() -> integer { n = made(7); both(next(made(k)), n) }
+
+fn returned_beside(k: integer) -> fn() -> integer {
+  n = made(7);
+  b = both(next(made(k)), n);
+  if k == 2 { return made(90); }
+  b
+}
+
+#test
+fn what_becomes_of_the_outer_answer() {
+  assert_eq(returned(3)(), 47, "returned");
+  assert_eq("{returned_beside(3)()} {returned_beside(2)()}", "47 90", "returned on one path");
+  n = made(7);
+  b = both(next(made(3)), n);
+  g = fn() -> integer { b() + 100 };
+  assert_eq("{g()} {b()} {n()}", "147 47 7", "captured");
+  t = 0;
+  for i in 0..4 { c = both(next(made(i)), n); t += c(); }
+  assert_eq("{t} {n()}", "128 7", "each pass");
+}
+
+fn told(j: integer, log: Log) -> fn() -> integer { log.t += "{j}"; made(j) }
+
+fn told_next(f: fn() -> integer, log: Log) -> fn() -> integer { log.t += "n"; next(f) }
+
+#test
+fn the_closures_are_made_in_order() {
+  log = Log { t: "" };
+  n = made(7);
+  b = both(told_next(told(3, log), log), told(4, log));
+  c = both(told(5, log), both(told_next(told(6, log), log), n));
+  assert_eq("{b()} {c()} {n()}", "44 127 7", "the values");
+  assert_eq(log.t, "3n456n", "the order");
+}

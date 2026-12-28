@@ -1,0 +1,94 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-C-Arms` — an arm of a `parallel { }` block reads whatever is around the block, by its
+// name, a link or an element, and what it makes of it is its own.  Several of these reads were
+// refused as writes: a text built from a list's elements, and a literal that holds an outer
+// record.
+//
+// Axes it MOVES: what is read (a `hash`, a `sorted`, a record, an enum, a list of lists, a
+// nullable record with and without a value, a tuple, a function value), how (a lookup, a loop, a
+// `match`, a link, a copy, a list literal), and where the block stands (a function, a loop, an
+// `if`).
+// Axes it HOLDS FIXED: no arm writes what is around it; the values are written by hand.
+//
+// @falsified-at: 7a55ad76c6 — interpret exit 3 -> 0, native exit 3 -> 0
+//   CHANNEL: the exit; the control refuses the literal that holds the outer record as a write.
+//   ARMED: nothing.
+//   HOLDS: leaks, panics and refused frees are equal on both trees.
+//
+// Cross-backend; `main` runs every cell so the leak gate reads the file.
+
+struct R { a: integer, t: text }
+enum E { One { v: integer }, Two { s: text }, None }
+
+fn mk(i: integer) -> R { R { a: i, t: "r{i}" } }
+
+#test
+fn test_what_an_arm_reads() {
+  h: hash<R[a]> = [];
+  for i in 0..5 { h += [mk(i)]; }
+  s: sorted<R[a]> = [];
+  for i in 0..5 { s += [mk(9 - i)]; }
+  r = mk(7);
+  e = Two { s: "two" };
+  vv = [[1, 2], [3]];
+  absent: R? = null;
+  present: R? = mk(8);
+  c = 1;
+  parallel {
+    {
+      q = h[3]!;
+      assert(q.t == "r3", "a lookup: {q.t}");
+      x = "";
+      for z in s { x += z.t; }
+      assert(x == "r5r6r7r8r9", "a text of the elements: {x}");
+    }
+    {
+      match e { Two { s: d } => assert(d == "two", d), _ => assert(false, "e") }
+      k = 0;
+      for z in vv { for y in z { k += y; } }
+      assert(k == 6, "a list of lists: {k}");
+    }
+    {
+      y = R { ..r };
+      y.t = "own";
+      w = [r, mk(1)];
+      w[0]!.t = "held";
+      assert(y.t == "own" && r.t == "r7" && w[0]!.t == "held", "copies: {y.t} {r.t} {w[0]!.t}");
+      l = &c;
+      assert(l == 1, "a link");
+    }
+    { assert(absent == null, "absent"); if present != null { assert(present.a == 8, "present"); } }
+  }
+  assert("{r.t} {len(h)} {len(s)} {len(vv)} {c}" == "r7 5 5 2 1", "what is around the block");
+}
+
+#test
+fn test_in_a_loop() {
+  seen = 0;
+  for i in 0..3 {
+    s = "r{i}";
+    e = i * 2;
+    fl = i as float;
+    c = 'a';
+    if i != 1 {
+      parallel {
+        { u = s; u += "x"; assert(u == "r{i}x" && e == i * 2, u); }
+        { u = fl + 1.0; assert(u == i as float + 1.0 && c == 'a', "a float of pass {i}"); }
+      }
+    }
+    seen += e;
+  }
+  tup = (3, "tt");
+  g = fn(z: integer) -> integer { z * seen };
+  parallel {
+    { assert(tup.0 == 3 && tup.1 == "tt", "a tuple"); }
+    { assert(g(2) == 12, "a function value: {g(2)}"); }
+  }
+}
+
+fn main() {
+  test_what_an_arm_reads();
+  test_in_a_loop();
+}
