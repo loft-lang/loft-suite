@@ -1,0 +1,124 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3336, loft#3337, `@FR-C-Arms` / `@FR-L-CapOwn` / `@FR-C-Shared` — a name that a loop in each of two arms gives a closure
+// is a name of its own in each arm: every pass's closure ends once, with the arm that made it.
+//
+// Axes it MOVES: what the closure keeps (an element of an outer list, of an outer hash, an outer
+// number), whether the loops' variables share a name too, two arms or three, and a loop in one arm
+// beside a plain bind in the other, in both orders.
+// Axes it HOLDS FIXED: the closure is held by a local, and each arm asserts for itself.
+//
+// @falsified-at: ba163d5d27 — by hand, on both backends.
+// @catches: LOFT_NO_LOOP_FN_NAMES
+//   CHANNEL: a store freed twice, which ends the run; for `test_many_elements_under_two_names` an abort
+//   ("double free or corruption") in the compiled program alone.
+//   WITNESS: "a store was freed twice" in the first four tests.
+//   HOLDS: a loop beside a plain bind is right on both trees.
+//   ARMED: LOFT_LEAK_CHECK=1, LOFT_NATIVE_LEAK_CHECK=1.
+//
+// Cross-backend; `main` runs every cell so the leak gate reads the file.
+
+struct L3336 { k: integer, v: integer }
+struct Box3336 { h: hash<L3336[k]>, r: integer }
+
+#test
+fn test_an_element_of_a_list() {
+  l = [L3336 { k: 1, v: 2 }, L3336 { k: 2, v: 5 }];
+  parallel {
+    {
+      t = 0;
+      for q in l { g = fn(n: integer) -> integer { q.v + n }; t += g(1); }
+      assert_eq(t, 9, "the values");
+    }
+    {
+      t = 0;
+      for q in l { g = fn(n: integer) -> integer { q.k + n }; t += g(1); }
+      assert_eq(t, 5, "the keys");
+    }
+  }
+}
+
+#test
+fn test_loops_of_two_names() {
+  l = [L3336 { k: 1, v: 2 }, L3336 { k: 2, v: 5 }];
+  parallel {
+    {
+      t = 0;
+      for q in l { g = fn(n: integer) -> integer { q.v + n }; t += g(1); }
+      assert_eq(t, 9, "the values");
+    }
+    {
+      t = 0;
+      for z in l { g = fn(n: integer) -> integer { z.k + n }; t += g(1); }
+      assert_eq(t, 5, "the keys");
+    }
+  }
+}
+
+#test
+fn test_three_arms_over_a_number() {
+  z = 0;
+  parallel {
+    { for i in 0..2 { g = fn(n: integer) -> integer { z + i + n }; assert_eq(g(1), i + 1, "a sum"); } }
+    { for i in 0..2 { g = fn(n: integer) -> integer { z + i * n }; assert_eq(g(3), i * 3, "a product"); } }
+    { for i in 0..2 { g = fn(n: integer) -> integer { z - i * n }; assert_eq(g(3), -i * 3, "a difference"); } }
+  }
+}
+
+// Each arm keeps many records of one hash, whose store is not the arm's: what a worker marks there
+// is no other worker's (`@FR-C-Shared`).
+#test
+fn test_many_elements_of_one_hash() {
+  b = Box3336 { h: [], r: 7 };
+  for i in 0..2000 { b.h += [L3336 { k: i, v: i * 2 }]; }
+  parallel {
+    {
+      t = 0;
+      for q in b.h { g = fn(n: integer) -> integer { q.v + n }; t += g(1); }
+      assert_eq(t, 4000000, "twice the keys, and one each");
+    }
+    {
+      t = 0;
+      for q in b.h { g = fn(n: integer) -> integer { q.k + n }; t += g(1); }
+      assert_eq(t, 2001000, "the keys, and one each");
+    }
+  }
+  for i in 0..1000 { b.h[i * 2] = null; }
+  assert_eq("{len(b.h)} {b.h[3]!.v} {b.h[4] == null}", "1000 6 true", "the hash is changed after");
+}
+
+// The same with a name for each arm's closure, which only the marks could go wrong for (loft#3337).
+#test
+fn test_many_elements_under_two_names() {
+  b = Box3336 { h: [], r: 7 };
+  for i in 0..3000 { b.h += [L3336 { k: i, v: i * 2 }]; }
+  size = fn(n: integer) -> integer { len(b.h) + n };
+  parallel {
+    { for q in b.h { g = fn(n: integer) -> integer { q.k + n }; assert(g(1) == q.k + 1, "one arm"); } }
+    { for q in b.h { h = fn(n: integer) -> integer { q.v + n }; assert(h(1) == q.k * 2 + 1, "the other"); } }
+  }
+  assert_eq(size(1), 3001, "the closure made before the block");
+}
+
+#test
+fn test_a_loop_beside_a_plain_bind() {
+  z = 0;
+  parallel {
+    { for i in 0..3 { g = fn(n: integer) -> integer { z + i + n }; assert_eq(g(1), i + 1, "each pass"); } }
+    { g = fn(n: integer) -> integer { n * 2 + z }; assert_eq(g(4), 8, "once"); }
+  }
+  parallel {
+    { f = fn(n: integer) -> integer { n * 2 + z }; assert_eq(f(4), 8, "once"); }
+    { for i in 0..3 { f = fn(n: integer) -> integer { z + i + n }; assert_eq(f(1), i + 1, "each pass"); } }
+  }
+}
+
+fn main() {
+  test_an_element_of_a_list();
+  test_loops_of_two_names();
+  test_three_arms_over_a_number();
+  test_many_elements_of_one_hash();
+  test_many_elements_under_two_names();
+  test_a_loop_beside_a_plain_bind();
+}
