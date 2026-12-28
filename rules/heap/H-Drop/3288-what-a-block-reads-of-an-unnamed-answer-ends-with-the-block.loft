@@ -1,0 +1,173 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3288, `@FR-H-Drop` — a name bound to a part of what a call answers, where no name holds the answer
+// itself (`r = shelf(1).v[0]!`), keeps the whole answer until that name's block ends, and no longer: the
+// hooks run at the block's `}`.  The hidden variable that held the answer was declared at the top of the
+// function, so they ran when the function ended.
+//
+// Axes it MOVES: the part (a record, a list in it, a record in that list, a list two records down), the
+// block (an `if`, an `else`, a `match` arm, a `while`, a pass of a `for`, a block in a block), how it is
+// left (its end, `break`, `continue`, `return`), and what reads the part (a bind, a second bind of the
+// same name, a walk).
+// Axes it HOLDS FIXED: an answer whose records run a hook; without one nothing shows when it dies.
+//
+// Each trace is what the body noted, `dN` where record N runs its hook, `end` after the block.
+//
+// Cross-backend; `main` runs every cell so the leak gate reads the file.
+//
+// @falsified-at: f5688e67f3 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 1 assertion failures -> 0
+// CHANNEL: the trace, on both backends.
+// ARMED: no instrument.
+// WITNESS: the control stops at `a_record`, `1,end,d1,d2`: the hooks run after the block.
+// HOLDS: `no_block`, `leaves` and `an_arm_not_taken` read the same on the control.
+fn trace_path() -> text { return "loft_unnamed_answer_block_trace.tmp"; }
+
+fn note(s: text) {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  if cur != "" { cur += ","; }
+  cur += s;
+  bytes: vector<u8> = [];
+  for c in cur { bytes += [c as u8 ?? 0]; }
+  if !write_bytes(trace_path(), bytes) { println("trace write failed"); }
+}
+
+fn drain() -> text {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  empty: vector<u8> = [];
+  if !write_bytes(trace_path(), empty) { println("trace clear failed"); }
+  return cur;
+}
+
+struct Res { n: integer }
+struct Bag { l: vector<Res>, n: integer }
+struct Shelf { v: vector<Bag> }
+struct Wrapper { b: Bag }
+operator drop(self: Res) { note("d{self.n}"); }
+
+fn shelf(n: integer) -> Shelf { Shelf { v: [Bag { l: [Res { n: n }, Res { n: n + 1 }], n: n }] } }
+fn wrapper(n: integer) -> Wrapper { Wrapper { b: Bag { l: [Res { n: n }], n: 0 } } }
+
+fn a_record() {
+  if true { r = shelf(1).v[0]!; note("{r.n}"); }
+  note("end");
+}
+
+fn a_list_in_it() {
+  if true { l = shelf(1).v[0]!.l; note("{len(l)}"); }
+  note("end");
+}
+
+fn a_record_in_that_list() {
+  if true { r = shelf(1).v[0]!.l[0]!; note("{r.n}"); }
+  note("end");
+}
+
+fn a_list_two_down() {
+  if true { l = wrapper(1).b.l; note("{len(l)}"); }
+  note("end");
+}
+
+fn walked() {
+  for x in shelf(1).v[0]!.l { note("{x.n}"); }
+  note("end");
+}
+
+fn walked_two_down() {
+  for x in wrapper(1).b.l { note("{x.n}"); }
+  note("end");
+}
+
+fn the_other_arm() {
+  k = 2; if k == 1 { note("no"); } else { r = shelf(1).v[0]!; note("{r.n}"); }
+  note("end");
+}
+
+fn an_arm_not_taken() {
+  k = 2; if k == 1 { r = shelf(1).v[0]!; note("{r.n}"); }
+  note("end");
+}
+
+fn a_match_arm() {
+  k = 1; match k { 1 => { r = shelf(1).v[0]!; note("{r.n}"); }, _ => {} }
+  note("end");
+}
+
+fn each_pass() {
+  for i in 1..3 { r = shelf(i * 10).v[0]!; note("{r.n}"); }
+  note("end");
+}
+
+fn a_while() {
+  k = 2;
+  while k > 0 { r = shelf(k * 10).v[0]!; k -= 1; note("{r.n}"); }
+  note("end");
+}
+
+fn skipped_and_stopped() {
+  for i in 1..4 { r = shelf(i * 10).v[0]!; if i == 2 { continue; } if i == 3 { break; } note("{r.n}"); }
+  note("end");
+}
+
+fn read_further_in() {
+  if true { r = shelf(1).v[0]!; if true { q = r.l[0]!; note("{q.n}"); } note("in"); }
+  note("end");
+}
+
+fn bound_twice() {
+  if true { r = shelf(1).v[0]!; note("{r.n}"); r = shelf(3).v[0]!; note("{r.n}"); }
+  note("end");
+}
+
+fn leaves() {
+  if true { r = shelf(1).v[0]!; note("{r.n}"); return; }
+}
+
+fn no_block() {
+  r = shelf(1).v[0]!; note("{r.n}");
+  note("end");
+}
+
+fn check(name: text, want: text) {
+  got = drain();
+  assert(got == want, "{name}: {got} for {want}");
+}
+
+fn main() {
+  _ = drain();
+  a_record();
+  check("a_record", "1,d1,d2,end");
+  a_list_in_it();
+  check("a_list_in_it", "2,d1,d2,end");
+  a_record_in_that_list();
+  check("a_record_in_that_list", "1,d1,d2,end");
+  a_list_two_down();
+  check("a_list_two_down", "1,d1,end");
+  walked();
+  check("walked", "1,2,d1,d2,end");
+  walked_two_down();
+  check("walked_two_down", "1,d1,end");
+  the_other_arm();
+  check("the_other_arm", "1,d1,d2,end");
+  an_arm_not_taken();
+  check("an_arm_not_taken", "end");
+  a_match_arm();
+  check("a_match_arm", "1,d1,d2,end");
+  each_pass();
+  check("each_pass", "10,d10,d11,20,d20,d21,end");
+  a_while();
+  check("a_while", "20,d20,d21,10,d10,d11,end");
+  skipped_and_stopped();
+  check("skipped_and_stopped", "10,d10,d11,d20,d21,d30,d31,end");
+  read_further_in();
+  check("read_further_in", "1,in,d1,d2,end");
+  bound_twice();
+  check("bound_twice", "1,3,d1,d2,d3,d4,end");
+  leaves();
+  check("leaves", "1,d1,d2");
+  no_block();
+  check("no_block", "1,end,d1,d2");
+  if !delete(trace_path()) { println("trace delete failed"); }
+}
