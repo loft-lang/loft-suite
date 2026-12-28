@@ -1,0 +1,104 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// @FR-H-FreeTwice, @FR-H-Move — a local that takes the `??` in an arm takes what stands in the arm beside it
+// too, and owns it: a literal's record, the copy of an answer that may be an argument's, and the
+// record a `??` falls back to.  Bound again to a part of another value it releases what it took, once.
+//
+// Axes this file MOVES:  the default of the `??` (a call that may answer its argument, a call that
+//                        makes one, a literal), the other arm (a literal, either call, a second `??`),
+//                        which of the two runs first, and what follows (nothing, a part of a
+//                        parameter, a call's record, a second pass of a loop).
+// Axes it HOLDS FIXED:   a struct of two numbers without a hook; the arms of an `if`.
+//
+// @catches: LOFT_NO_MOVED_ARM_STORE
+// @falsified-at: 4f46e552e7 — interpret exit 1 -> 0, native exit 1 -> 0
+//   CHANNEL: the leak check, and the exit status.
+//   ARMED: LOFT_LEAK_CHECK=1.
+//   WITNESS: "stores not freed at program exit"; "a store was freed twice".
+//   HOLDS: a local bound to an `if` with no `??` in it.
+
+struct P { v: integer, w: integer }
+struct H { u: P }
+
+fn odd_new(a: P) -> P { if a.v % 2 == 1 { return P { v: a.v + 100, w: 1 }; } a }
+fn found(n: integer) -> P? { if n % 2 == 0 { return null; } P { v: n, w: 0 } }
+fn mk(n: integer) -> P { P { v: n, w: 0 } }
+
+// No `if` at all: the fallback's record is the local's.
+fn plain(k: integer) -> integer { x = found(k) ?? odd_new(mk(4)); x.v }
+
+fn call_and_join(k: integer) -> integer {
+  x = if k > 1 { found(k) ?? odd_new(mk(4)) } else { found(k) ?? P { v: 9, w: 0 } };
+  x.v
+}
+
+fn call_and_made(k: integer) -> integer {
+  x = if k > 1 { mk(k + 20) } else { found(k) ?? odd_new(mk(4)) };
+  x.v
+}
+
+fn literal_then_part(h: H, k: integer) -> integer {
+  x = if k > 1 { found(k) ?? odd_new(mk(4)) } else { P { v: k, w: 2 } };
+  if k > 1 { x = h.u; }
+  x.v
+}
+
+fn copy_then_part(h: H, k: integer) -> integer {
+  x = if k > 1 { found(k) ?? P { v: 9, w: 0 } } else { odd_new(mk(8)) };
+  if k > 1 { x = h.u; }
+  x.v
+}
+
+fn first_arm_then_part(h: H, k: integer) -> integer {
+  x = if k > 1 { P { v: k + 30, w: 2 } } else { found(k) ?? mk(6) };
+  if k > 1 { x = h.u; }
+  x.v
+}
+
+fn then_made(k: integer) -> integer {
+  x = if k > 1 { found(k) ?? P { v: 9, w: 0 } } else { P { v: k, w: 2 } };
+  if k > 1 { x = mk(70); }
+  x.v
+}
+
+fn each_pass(h: H, k: integer) -> integer {
+  s = 0;
+  for j in 0..3 {
+    x = if j + k > 1 { found(j + k) ?? odd_new(mk(4)) } else { P { v: 20, w: 2 } };
+    if j == 1 { x = h.u; }
+    s += x.v;
+  }
+  s
+}
+
+fn all(name: text, got: vector<integer>, want: text) {
+  assert_eq([for g in got { "{g}" }].join(" "), want, name);
+}
+
+fn test_the_local_owns_what_it_took() {
+  all("no if", [for k in 0..4 { plain(k) }], "4 1 4 3");
+  all("two joins", [for k in 0..4 { call_and_join(k) }], "9 1 4 3");
+  all("a call beside", [for k in 0..4 { call_and_made(k) }], "4 1 22 23");
+}
+
+fn test_bound_again() {
+  h = H { u: P { v: 50, w: 0 } };
+  all("a literal", [for k in 0..4 { literal_then_part(h, k) }], "0 1 50 50");
+  all("a copy", [for k in 0..4 { copy_then_part(h, k) }], "8 8 50 50");
+  all("the first arm", [for k in 0..4 { first_arm_then_part(h, k) }], "6 1 50 50");
+  all("a call", [for k in 0..4 { then_made(k) }], "0 1 70 70");
+  assert_eq(h.u.v, 50, "the other value stays");
+}
+
+fn test_in_a_loop() {
+  h = H { u: P { v: 50, w: 0 } };
+  all("each pass", [for k in 0..3 { each_pass(h, k) }], "74 73 58");
+  assert_eq(h.u.v, 50, "the other value stays");
+}
+
+fn main() {
+  test_the_local_owns_what_it_took();
+  test_bound_again();
+  test_in_a_loop();
+}
