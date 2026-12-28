@@ -1,0 +1,428 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// @FR-L-CapOwn, @FR-H-Drop — a closure takes the local of its own block, whatever other block of the
+// function declares the same name (loft#3140).  Each value is released once, after its last reader.
+//
+// Axes this file MOVES:  the blocks (arms of an `if` and a `match`, two `if`s, three arms, a loop);
+//   the value (a literal, a vector, a call's); where the closure ends (in its block, behind it, at
+//   the caller); one closure or two; bound once, or again behind the closure in a loop; the type the
+//   name had in the other block.
+// Axes it HOLDS FIXED:   a struct of one number with a drop hook; one captured local a closure.
+//
+// @catches: LOFT_NO_CAPTURE_BY_BUILD — the switch asks the name, which answers the first block's local for every block: the second value is released twice, or never.
+//
+// @falsified-at: ba163d5d27 — interpret 13 test failures -> 0, native 13 test failures -> 0
+//   CHANNEL: a store freed twice, and the asserts on the trace the hooks leave.
+//   ARMED: `LOFT_POISON=1`, `LOFT_LEAK_CHECK=1`.
+//   WITNESS: `rebound: n9,d9,c1,c11,c12,x,d12`: three of the five hooks never run; the arms stop on the second free.
+//   HOLDS: both trees compile the file, and every closure answers right on both where the program goes on.
+
+struct Res {
+  id: integer,
+}
+
+fn trace_path() -> text {
+  return "loft_3140_block_trace.tmp";
+}
+
+fn note(s: text) {
+  f = file(trace_path());
+  had = if f.exists() { f.content() } else { "" };
+  f.write(if had == "" { s } else { had + "," + s });
+}
+
+operator drop(self: Res) { note("d{self.id}"); }
+
+fn traced(what: text, want: text) {
+  got = file(trace_path()).content();
+  delete(trace_path());
+  assert(got == want, "{what}: {got}");
+}
+
+fn on(b: boolean) -> boolean {
+  b
+}
+fn mk(n: integer) -> Res {
+  Res { id: n }
+}
+
+// The arms of an `if`, the closure outliving both.
+fn arms(c: boolean) {
+  k = fn() -> integer {
+    0
+  };
+  if c {
+    q = Res { id: 1 };
+    k = fn() -> integer {
+      q.id
+    };
+  } else {
+    q = Res { id: 2 };
+    k = fn() -> integer {
+      q.id
+    };
+  }
+  note("k{k()}");
+}
+
+fn test_arms() {
+  delete(trace_path());
+  arms(true);
+  arms(false);
+  traced("arms", "k1,d1,k2,d2");
+}
+
+// The arms of a `match`.
+fn match_arms(c: boolean) {
+  k = fn() -> integer {
+    0
+  };
+  match c {
+    true => {
+      q = Res { id: 1 };
+      k = fn() -> integer {
+        q.id
+      };
+    }, _ => {
+      q = Res { id: 2 };
+      k = fn() -> integer {
+        q.id
+      };
+    }
+  }
+  note("k{k()}");
+}
+
+fn test_match_arms() {
+  delete(trace_path());
+  match_arms(true);
+  match_arms(false);
+  traced("match_arms", "k1,d1,k2,d2");
+}
+
+// Two `if`s after each other.
+fn two_ifs(c: boolean) {
+  k = fn() -> integer {
+    0
+  };
+  if c {
+    q = Res { id: 1 };
+    k = fn() -> integer {
+      q.id
+    };
+  }
+  if !c {
+    q = Res { id: 2 };
+    k = fn() -> integer {
+      q.id
+    };
+  }
+  note("k{k()}");
+}
+
+fn test_two_ifs() {
+  delete(trace_path());
+  two_ifs(true);
+  two_ifs(false);
+  traced("two_ifs", "k1,d1,k2,d2");
+}
+
+// Three arms.
+fn three_arms(c: integer) {
+  k = fn() -> integer {
+    0
+  };
+  if c == 0 {
+    q = Res { id: 1 };
+    k = fn() -> integer {
+      q.id
+    };
+  } else if c == 1 {
+    q = Res { id: 2 };
+    k = fn() -> integer {
+      q.id
+    };
+  } else {
+    q = Res { id: 3 };
+    k = fn() -> integer {
+      q.id
+    };
+  }
+  note("k{k()}");
+}
+
+fn test_three_arms() {
+  delete(trace_path());
+  three_arms(0);
+  three_arms(1);
+  three_arms(2);
+  traced("three_arms", "k1,d1,k2,d2,k3,d3");
+}
+
+// The closure is called in its arm; what it took ends with the function.
+fn inside(c: boolean) {
+  if c {
+    q = Res { id: 1 };
+    k = fn() -> integer {
+      q.id
+    };
+    note("k{k()}");
+  } else {
+    q = Res { id: 2 };
+    k = fn() -> integer {
+      q.id
+    };
+    note("k{k()}");
+  }
+  note("x");
+}
+
+fn test_inside() {
+  delete(trace_path());
+  inside(true);
+  inside(false);
+  traced("inside", "k1,x,d1,k2,x,d2");
+}
+
+// A vector.
+fn vectors(c: boolean) {
+  k = fn() -> integer {
+    0
+  };
+  if c {
+    q = [
+      Res { id: 1 },
+    ];
+    k = fn() -> integer {
+      q[0]!.id
+    };
+  } else {
+    q = [
+      Res { id: 2 },
+    ];
+    k = fn() -> integer {
+      q[0]!.id
+    };
+  }
+  note("k{k()}");
+}
+
+fn test_vectors() {
+  delete(trace_path());
+  vectors(true);
+  vectors(false);
+  traced("vectors", "k1,d1,k2,d2");
+}
+
+// A call's value.
+fn called(c: boolean) {
+  k = fn() -> integer {
+    0
+  };
+  if c {
+    q = mk(1);
+    k = fn() -> integer {
+      q.id
+    };
+  } else {
+    q = mk(2);
+    k = fn() -> integer {
+      q.id
+    };
+  }
+  note("k{k()}");
+}
+
+fn test_called() {
+  delete(trace_path());
+  called(true);
+  called(false);
+  traced("called", "k1,d1,k2,d2");
+}
+
+// Two closures over one local.
+fn two_closures(c: boolean) {
+  k = fn() -> integer {
+    0
+  };
+  j = fn() -> integer {
+    0
+  };
+  if c {
+    q = Res { id: 1 };
+    k = fn() -> integer {
+      q.id
+    };
+    j = fn() -> integer {
+      q.id + 10
+    };
+  } else {
+    q = Res { id: 2 };
+    k = fn() -> integer {
+      q.id
+    };
+    j = fn() -> integer {
+      q.id + 10
+    };
+  }
+  note("k{k()}");
+  note("j{j()}");
+}
+
+fn test_two_closures() {
+  delete(trace_path());
+  two_closures(true);
+  two_closures(false);
+  traced("two_closures", "k1,j11,d1,k2,j12,d2");
+}
+
+// The arms in a loop.
+fn looped(n: integer) {
+  for i in 0..n {
+    k = fn() -> integer {
+      0
+    };
+    if i % 2 == 0 {
+      q = Res { id: i };
+      k = fn() -> integer {
+        q.id
+      };
+    } else {
+      q = Res { id: i };
+      k = fn() -> integer {
+        q.id
+      };
+    }
+    note("k{k()}");
+  }
+}
+
+fn test_looped() {
+  delete(trace_path());
+  looped(3);
+  traced("looped", "k0,d0,k1,d1,k2,d2");
+}
+
+// A local bound again behind its closure, in a loop; the name was a block's before.
+fn rebound(n: integer) {
+  if on(true) {
+    q = Res { id: 9 };
+    note("n{q.id}");
+  }
+  if on(true) {
+    q = Res { id: 1 };
+    for i in 0..n {
+      c = fn() -> integer {
+        q.id
+      };
+      note("c{c()}");
+      q = Res { id: i + 11 };
+    }
+    note("x");
+  }
+}
+
+fn test_rebound() {
+  delete(trace_path());
+  rebound(3);
+  traced("rebound", "n9,d9,c1,d1,c11,d11,c12,x,d13,d12");
+}
+
+// The same with the values of calls.
+fn rebound_call(n: integer) {
+  if on(true) {
+    q = mk(9);
+    note("n{q.id}");
+  }
+  if on(true) {
+    q = mk(1);
+    for i in 0..n {
+      c = fn() -> integer {
+        q.id
+      };
+      note("c{c()}");
+      q = mk(i + 11);
+    }
+    note("x");
+  }
+}
+
+fn test_rebound_call() {
+  delete(trace_path());
+  rebound_call(3);
+  traced("rebound_call", "n9,d9,c1,d1,c11,d11,c12,x,d13,d12");
+}
+
+// The same where the first block's name held a number.
+fn rebound_other_type(n: integer) {
+  if on(true) {
+    q = 9;
+    note("n{q}");
+  }
+  if on(true) {
+    q = Res { id: 1 };
+    for i in 0..n {
+      c = fn() -> integer {
+        q.id
+      };
+      note("c{c()}");
+      q = Res { id: i + 11 };
+    }
+    note("x");
+  }
+}
+
+fn test_rebound_other_type() {
+  delete(trace_path());
+  rebound_other_type(3);
+  traced("rebound_other_type", "n9,c1,d1,c11,d11,c12,x,d13,d12");
+}
+
+// The closure leaves with the value: each ends with the caller's local.
+fn answers(c: boolean) -> fn() -> integer {
+  k = fn() -> integer {
+    0
+  };
+  if c {
+    q = Res { id: 1 };
+    k = fn() -> integer {
+      q.id
+    };
+  } else {
+    q = Res { id: 2 };
+    k = fn() -> integer {
+      q.id
+    };
+  }
+  k
+}
+
+fn holds_answers() {
+  f = answers(true);
+  note("k{f()}");
+  g = answers(false);
+  note("k{g()}");
+}
+
+fn test_answers() {
+  delete(trace_path());
+  holds_answers();
+  traced("answers", "k1,k2,d2,d1");
+}
+
+fn main() {
+  test_arms();
+  test_match_arms();
+  test_two_ifs();
+  test_three_arms();
+  test_inside();
+  test_vectors();
+  test_called();
+  test_two_closures();
+  test_looped();
+  test_rebound();
+  test_rebound_call();
+  test_rebound_other_type();
+  test_answers();
+}
