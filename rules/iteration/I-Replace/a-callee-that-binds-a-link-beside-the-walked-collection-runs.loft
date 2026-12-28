@@ -1,0 +1,113 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-I-Replace` with `@FR-B-Ref-Alias` and `@FR-B-Ref-Repoint` — A CALLEE THAT BINDS A LINK
+// BESIDE THE WALKED COLLECTION RUNS.  `l = &h.r` gives the name `l` a link and writes nothing at
+// `h.r`, so a callee that only reads through `l` replaces nothing, and a caller may walk
+// `h.r.items` while it calls it.  The twin whose callee does replace the place is refused:
+// `a-collection-and-its-holder-handed-on-by-wrappers-are-refused-where-both-are-named`.
+//
+// Axes it MOVES: what the link names (a field, an element, the whole vector, a collection); how it
+//   is bound (plain, asserted present, with a type, pointed at another place, in a branch); where
+//   (in the callee, a call deeper, in the walk itself); what is walked (a parameter, a match arm's
+//   part, with a walk that calls itself).
+// Axes it HOLDS: nothing is written through a link; the collections are vectors.
+//
+// @falsified-at: 623ec7ecd5 — loft in loft refused the calls: "cannot pass both a collection and the place holding it"
+//   CHANNEL: assert — the walk's sum, each element in its turn.
+//   WITNESS: a build that reads the bind of a link as a write to what it names refuses this file.
+//   HOLDS: every assertion passes with both compilers and on both backends.
+
+struct R { items: vector<integer>, n: integer }
+struct H { r: R, s: R, rows: vector<R> }
+enum Node { Leaf { n: integer }, List { kids: vector<Node> } }
+struct Tree { tops: vector<Node>, marks: vector<integer> }
+
+fn by_field(h: H) -> integer { l = &h.r; l.n }
+fn by_element(h: H) -> integer { l = &h.rows[0]!; if len(l.items) == 0 { return -1; } l.n }
+fn by_vector(h: H) -> integer { l = &h.rows; len(l) }
+fn by_collection(h: H) -> integer { l = &h.r.items; len(l) }
+fn by_type(h: H) -> integer { l: &R = &h.r; l.n }
+fn by_repoint(h: H, other: boolean) -> integer {
+  l = &h.s;
+  n = l.n;
+  if other { l = &h.r; }
+  n + l.n
+}
+fn deeper(h: H) -> integer { by_field(h) + by_element(h) }
+
+fn walk(v: vector<integer>, h: H, way: integer) -> integer {
+  t = 0;
+  for x in v {
+    a = match way {
+      0 => by_field(h),
+      1 => by_element(h),
+      2 => by_vector(h),
+      3 => by_collection(h),
+      4 => by_type(h),
+      5 => by_repoint(h, true),
+      6 => by_repoint(h, false),
+      _ => deeper(h)
+    };
+    t = t * 100 + x * 10 + a;
+  }
+  t
+}
+
+fn walk_binds(v: vector<integer>, h: H) -> integer {
+  t = 0;
+  for x in v { l = &h.r; t = t * 100 + x * 10 + l.n; }
+  t
+}
+
+fn holder() -> H {
+  H {
+    r: R { items: [1, 2, 3], n: 4 },
+    s: R { items: [9], n: 1 },
+    rows: [R { items: [5, 6], n: 7 }]
+  }
+}
+
+fn test_a_callee_that_reads_through_a_link() {
+  h = holder();
+  assert(walk(h.r.items, h, 0) == 142434, "a field: {walk(h.r.items, h, 0)}");
+  assert(walk(h.rows[0]!.items, h, 1) == 5767, "an element: {walk(h.rows[0]!.items, h, 1)}");
+  assert(walk(h.rows[0]!.items, h, 2) == 5161, "a vector: {walk(h.rows[0]!.items, h, 2)}");
+  assert(walk(h.r.items, h, 3) == 132333, "a collection: {walk(h.r.items, h, 3)}");
+  assert(walk(h.r.items, h, 4) == 142434, "with a type: {walk(h.r.items, h, 4)}");
+  assert(walk(h.r.items, h, 5) == 152535, "another place: {walk(h.r.items, h, 5)}");
+  assert(walk(h.r.items, h, 6) == 122232, "the same place: {walk(h.r.items, h, 6)}");
+  assert(walk(h.r.items, h, 7) == 213141, "a call deeper: {walk(h.r.items, h, 7)}");
+}
+
+fn test_a_link_bound_in_the_walk() {
+  h = holder();
+  assert(walk_binds(h.r.items, h) == 142434, "in the walk: {walk_binds(h.r.items, h)}");
+  t = 0;
+  for x in h.r.items { l = &h.r; t = t * 100 + x * 10 + l.n; }
+  assert(t == 142434, "in its own walk: {t}");
+}
+
+fn marked(t: Tree, n: integer) -> integer {
+  top = &t.tops[0]!;
+  m = &t.marks;
+  match top { List { kids } => if n < 0 || n >= len(kids) { return 0; }, _ => { return 0; } }
+  m[n] ?? 0
+}
+
+fn tally(t: Tree, n: Node) -> integer {
+  match n {
+    Leaf { n: at } => { return marked(t, at); },
+    List { kids } => {
+      s = 0;
+      for k in kids { s = s * 100 + tally(t, k); }
+      return s;
+    }
+  }
+  0
+}
+
+fn test_a_walk_of_a_match_arm_that_calls_itself() {
+  t = Tree { tops: [List { kids: [Leaf { n: 0 }, Leaf { n: 1 }, Leaf { n: 2 }] }], marks: [11, 12, 13] };
+  assert(tally(t, t.tops[0]!) == 111213, "a tree: {tally(t, t.tops[0]!)}");
+}
