@@ -1,0 +1,99 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// Its rule: `@FR-E-Once`, crossed with `@FR-T-Proj`.
+// A tuple read off a record is read member by member.  The record is one operand: where it comes from
+// a call, a function value, a choice or an index that runs code, that code runs once for the whole
+// tuple, and not once per member.
+//
+// Every answer by hand: `made(c, 4)` adds one to `c.n` and answers a record whose tuples hold 4, so
+// each line reads one more run than the line before it and the members 4 and 4.
+//
+// @falsified-at: ba163d5d27 — "a record member: 4 4, 2 runs"
+//   CHANNEL: assert, how often the record's code ran; both backends.
+//   WITNESS: a build that reads each member out of a base of its own runs that base once per member.
+//   HOLDS: `test_a_write_names_the_place` passes there as well.
+struct Leaf { n: integer }
+struct Count { n: integer }
+struct Host { t: (Leaf, integer), l: (vector<integer>, integer), s: (text, integer), u: ((Leaf, integer), integer) }
+struct Outer { h: Host }
+
+fn host(k: integer) -> Host {
+  Host { t: (Leaf { n: k }, k), l: ([k, k], k), s: ("s{k}", k), u: ((Leaf { n: k }, k), k) }
+}
+fn made(c: Count, k: integer) -> Host { c.n += 1; host(k) }
+fn maybe(c: Count, k: integer) -> Host? { c.n += 1; if k > 100 { return null; } host(k) }
+fn outer(c: Count, k: integer) -> Outer { c.n += 1; Outer { h: host(k) } }
+fn pair(c: Count, k: integer) -> ((Leaf, integer), integer) { c.n += 1; ((Leaf { n: k }, k), k) }
+fn list(c: Count, k: integer) -> vector<Host> { c.n += 1; [host(k)] }
+fn at(c: Count, i: integer) -> integer { c.n += 1; i }
+fn show(t: (Leaf, integer)) -> text { "{t.0.n} {t.1}" }
+
+fn test_a_field_of_a_call() {
+  c = Count { n: 0 };
+  t = made(c, 4).t;
+  assert(show(t) == "4 4" && c.n == 1, "a record member: {show(t)}, {c.n} runs");
+  l = made(c, 4).l;
+  assert("{l.0} {l.1}" == "[4,4] 4" && c.n == 2, "a list member: {l.0} {l.1}, {c.n} runs");
+  s = made(c, 4).s;
+  assert("{s.0} {s.1}" == "s4 4" && c.n == 3, "a text member: {s.0} {s.1}, {c.n} runs");
+  d = outer(c, 4).h.t;
+  assert(show(d) == "4 4" && c.n == 4, "two fields deep: {show(d)}, {c.n} runs");
+}
+fn test_a_tuple_in_a_tuple() {
+  c = Count { n: 0 };
+  u = made(c, 4).u.0;
+  assert(show(u) == "4 4" && c.n == 1, "of a field: {show(u)}, {c.n} runs");
+  p = pair(c, 4).0;
+  assert(show(p) == "4 4" && c.n == 2, "of a call: {show(p)}, {c.n} runs");
+}
+fn test_every_use() {
+  c = Count { n: 0 };
+  assert(show(made(c, 4).t) == "4 4" && c.n == 1, "an argument: {c.n} runs");
+  (x, y) = made(c, 4).t;
+  assert(x.n == 4 && y == 4 && c.n == 2, "unpacked: {x.n} {y}, {c.n} runs");
+  v = [made(c, 4).t];
+  assert(show(v[0]!) == "4 4" && c.n == 3, "an element: {show(v[0]!)}, {c.n} runs");
+  w = (made(c, 4).t, 1);
+  assert(show(w.0) == "4 4" && c.n == 4, "a member: {show(w.0)}, {c.n} runs");
+  h = host(1);
+  h.t = made(c, 4).t;
+  assert(show(h.t) == "4 4" && c.n == 5, "a field: {show(h.t)}, {c.n} runs");
+  for i in 0..2 {
+    t = made(c, i).t;
+    assert(show(t) == "{i} {i}" && c.n == 6 + i, "round {i}: {show(t)}, {c.n} runs");
+  }
+}
+fn test_every_record() {
+  c = Count { n: 0 };
+  a = maybe(c, 4)!.t;
+  assert(show(a) == "4 4" && c.n == 1, "discharged: {show(a)}, {c.n} runs");
+  b = (maybe(c, 4) ?? host(9)).t;
+  assert(show(b) == "4 4" && c.n == 2, "defaulted: {show(b)}, {c.n} runs");
+  d = (if c.n == 2 { made(c, 4) } else { host(9) }).t;
+  assert(show(d) == "4 4" && c.n == 3, "chosen: {show(d)}, {c.n} runs");
+  f = made;
+  e = f(c, 4).t;
+  assert(show(e) == "4 4" && c.n == 4, "a function value: {show(e)}, {c.n} runs");
+  v = [host(1), host(4)];
+  g = v[at(c, 1)]!.t;
+  assert(show(g) == "4 4" && c.n == 5, "an index that runs code: {show(g)}, {c.n} runs");
+  h = list(c, 4)[0]!.t;
+  assert(show(h) == "4 4" && c.n == 6, "an element of a call: {show(h)}, {c.n} runs");
+}
+fn test_one_member_of_a_record_no_name_holds() {
+  c = Count { n: 0 };
+  a = maybe(c, 4)!.t.0;
+  assert(a.n == 4 && c.n == 1, "a record: {a.n}, {c.n} runs");
+  b = maybe(c, 4)!.l.0;
+  assert("{b}" == "[4,4]" && c.n == 2, "a list: {b}, {c.n} runs");
+  d = (if c.n == 2 { made(c, 4) } else { host(9) }).l.0;
+  assert("{d}" == "[4,4]" && c.n == 3, "a list of a choice: {d}, {c.n} runs");
+}
+fn test_a_write_names_the_place() {
+  c = Count { n: 0 };
+  v = [host(1), host(4)];
+  v[at(c, 1)]!.t.1 += 3;
+  v[1]!.l.0 += [7];
+  assert(v[1]!.t.1 == 7 && "{v[1]!.l.0}" == "[4,4,7]" && c.n == 1, "{v[1]!.t.1} {v[1]!.l.0}, {c.n} runs");
+}
