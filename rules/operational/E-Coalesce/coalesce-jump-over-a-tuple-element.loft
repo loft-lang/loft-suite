@@ -1,0 +1,54 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-E-Coalesce`, `@FR-T-Record` — `ts[i] ?? return` (and `?? continue`, `?? break`) over a
+// tuple element tests the element's presence before unboxing its members: an in-range element
+// hands over its members, and an out-of-range index runs the jump without panicking or leaking.
+//
+// @falsified-at: 46cf527bf5 — port refuses `coalesce_jump` over `(integer, text)`
+// CHANNEL: assertions and leak check on both backends.
+// ARMED: LOFT_LEAK_CHECK=1.
+// WITNESS: on 46cf527bf5, elaborating `pick_scalar` refuses `a '??' that returns, breaks or continues, over this type: (integer, text)`.
+// HOLDS: every assertion passes on `--interpret`, `--native`, `lil_vm`, and `cgen` with zero leaked stores.
+
+struct Item {
+  n: integer,
+  label: text
+}
+
+fn pick_scalar(ts: vector<(integer, text)>, i: integer) -> text {
+  (k, s) = ts[i] ?? return "absent";
+  "{k}:{s}"
+}
+
+fn pick_record(ts: vector<(Item, integer)>, i: integer) -> text {
+  t = ts[i] ?? return "none";
+  "{t.0.label}={t.0.n + t.1}"
+}
+
+fn sum_until_gap(ts: vector<(Item, integer)>, idxs: vector<integer>) -> integer {
+  acc = 0;
+  for idx in idxs {
+    (it, bonus) = ts[idx] ?? continue;
+    if bonus < 0 {
+      _ = ts[99] ?? break;
+    }
+    acc += it.n + bonus;
+  }
+  acc
+}
+
+#test
+fn test_coalesce_jump_over_tuples() {
+  sc = [(10, "a"), (20, "b")];
+  assert(pick_scalar(sc, 0) == "10:a", "scalar 0: {pick_scalar(sc, 0)}");
+  assert(pick_scalar(sc, 1) == "20:b", "scalar 1: {pick_scalar(sc, 1)}");
+  assert(pick_scalar(sc, 2) == "absent", "scalar out: {pick_scalar(sc, 2)}");
+  assert(pick_scalar(sc, -1) == "20:b", "scalar last: {pick_scalar(sc, -1)}");
+  assert(pick_scalar(sc, -5) == "absent", "scalar neg out: {pick_scalar(sc, -5)}");
+
+  rc = [(Item { n: 3, label: "x" }, 4), (Item { n: 5, label: "y" }, -1), (Item { n: 9, label: "z" }, 2)];
+  assert(pick_record(rc, 0) == "x=7", "rec 0: {pick_record(rc, 0)}");
+  assert(pick_record(rc, 5) == "none", "rec out: {pick_record(rc, 5)}");
+  assert(sum_until_gap(rc, [0, 8, 2, 1, 0]) == 18, "continue and break: {sum_until_gap(rc, [0, 8, 2, 1, 0])}");
+}
