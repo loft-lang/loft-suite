@@ -1,0 +1,147 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3407, loft#3263: A LIST THAT MAY BE ABSENT IS COPIED INTO A TUPLE (`@FR-T-Cons`: a heap
+// element is copied in, whatever place it was read from; `@FR-L-Null`: a copy of an absent list is
+// absent; `@FR-H-FreeTwice`).  `(1, p.ys)` with `ys: vector<T>?` held the list of `p` itself: a
+// write to either showed in the other, with nothing said.  Read off a call's temporary,
+// `(1, mk(3).ys)` released that record twice.  A dense list was copied in all of these places.
+//
+// Axes this file MOVES:  the place read (a local, a field, an element, a `&` link, a call's
+//                        temporary, a member of a tuple, a whole tuple bound out of a record, an
+//                        arm of an `if`); present and absent; the element type (number, text,
+//                        record); which side is written, by a new list or by an append.
+// Axes it HOLDS FIXED:   the member is a `vector<…>?`; the tuple is a local of the frame.
+//
+// @ARMED: LOFT_STRICT_STORES=1 LOFT_REFREE_FAILS=1
+// @falsified-at: d4bafa0dce — interpret exit 1 -> 0, native exit 1 -> 0
+//   CHANNEL: the VALUES (hand-computed) and the double-release gate.
+//   HOLDS: every cell, on every backend.
+
+struct E { k: integer, n: integer }
+struct P { k: integer, ys: vector<integer>? }
+struct H { p: (vector<integer>?, integer) }
+
+fn mk(k: integer) -> P { P { k: k, ys: if k == 0 { null } else { [k, 5] } } }
+fn list(k: integer) -> vector<integer>? { if k == 0 { null } else { [k, 5] } }
+
+#test
+fn test_a_new_list_in_the_place_leaves_the_tuple() {
+  a = "";
+  for k in [3, 0] {
+    v = list(k);
+    p = mk(k);
+    l = [mk(k), mk(4)];
+    q = mk(k);
+    link = &q;
+    o = mk(k);
+    ta = (1, v);
+    tb = (1, p.ys);
+    tc = (1, l[0]!.ys);
+    td = (1, link.ys);
+    te = (1, if o.k == 9 { null } else { o.ys });
+    v = [7];
+    p.ys = [7];
+    l[0] = mk(8);
+    q.ys = [7];
+    o.ys = [7];
+    a += "{ta.1} {tb.1} {tc.1} {td.1} {te.1} {v} {p.ys} {l[0]!.ys} {link.ys} {o.ys}|";
+  }
+  assert(a == "[3,5] [3,5] [3,5] [3,5] [3,5] [7] [7] [8,5] [7] [7]|null null null null null [7] [7] [8,5] [7] [7]|", a);
+}
+
+#test
+fn test_an_append_on_one_side_stays_there() {
+  v = list(3);
+  t = (v, 2);
+  v! += [9];
+  p = mk(4);
+  u = (p.ys, 2);
+  u.0! += [8];
+  a = "{t.0} {v} {u.0} {p.ys}";
+  assert(a == "[3,5] [3,5,9] [4,5,8] [4,5]", a);
+}
+
+#test
+fn test_a_member_of_a_tuple_and_a_whole_tuple() {
+  s = (list(3), 2);
+  r = s;
+  m = (1, s.0);
+  r.0! += [8];
+  m.1! += [9];
+  h = H { p: (list(4), 1) };
+  t = h.p;
+  t.0! += [6];
+  n = ((list(5), 2), 3);
+  w = n;
+  w.0.0! += [7];
+  a = "{s.0} {r.0} {m.1} {h.p.0} {t.0} {n.0.0} {w.0.0}";
+  assert(a == "[3,5] [3,5,8] [3,5,9] [4,5] [4,5,6] [5,5] [5,5,7]", a);
+}
+
+#test
+fn test_a_calls_temporary_is_released_once() {
+  a = "";
+  for k in 0..4 {
+    t = (k, mk(k).ys);
+    later = mk(70);
+    a += "{t.0} {t.1} {later.ys}|";
+  }
+  assert(a == "0 null [70,5]|1 [1,5] [70,5]|2 [2,5] [70,5]|3 [3,5] [70,5]|", a);
+}
+
+#test
+fn test_a_member_written_later() {
+  p = mk(3);
+  t = (list(9), 1);
+  t.0 = p.ys;
+  p.ys = [7];
+  a = "{t.0} {p.ys}";
+  assert(a == "[3,5] [7]", a);
+}
+
+fn of(p: P, c: boolean) -> text {
+  t = (list(9), 1);
+  t.0 = if c { p.ys } else { null };
+  p.ys = [8];
+  "{t.0} {t.1}"
+}
+
+#test
+fn test_a_member_written_from_every_source() {
+  q: vector<integer>? = [4];
+  t = (list(9), 1);
+  t.0 = q;
+  q! += [5];
+  a = "{t.0} {q}|";
+  t.0 = list(1);
+  a += "{t.0}|";
+  t.0 = list(0);
+  a += "{t.0}|";
+  t.0 = null;
+  a += "{t.0}|";
+  u = (list(2), 3);
+  t.0 = u.0;
+  u.0 = [6];
+  a += "{t.0} {u.0}|";
+  h = H { p: (list(3), 4) };
+  t.0 = h.p.0;
+  h.p.0 = [7];
+  a += "{t.0} {h.p.0}|";
+  t.0 = mk(5).ys;
+  later = mk(70);
+  a += "{t.0} {later.ys}|{of(mk(3), true)}|{of(mk(3), false)}";
+  assert(a == "[4] [4,5]|[1,5]|null|null|[2,5] [6]|[3,5] [7]|[5,5] [70,5]|[3,5] 1|null 1", a);
+}
+
+#test
+fn test_texts_and_records() {
+  s: vector<text>? = ["a"];
+  t = (s, 1);
+  s! += ["b"];
+  l: vector<E>? = [E { k: 3, n: 1 }];
+  u = (l, 1);
+  l![0].n = 8;
+  a = "{t.0} {s} {u.0} {l}";
+  assert(a == "[\"a\"] [\"a\",\"b\"] [{{k:3,n:1}}] [{{k:3,n:8}}]", a);
+}
