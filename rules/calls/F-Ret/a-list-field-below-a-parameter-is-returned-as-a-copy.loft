@@ -1,0 +1,104 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-F-Ret`: a list field a function reads out of its parameter and ends in is the caller's own:
+// a write to the answer leaves the argument as it was.
+//
+// Axes it MOVES: how deep the field lies (one, two, three records down), what stands before it
+// (`?`, `!`, `??`), the answer's type (`vector<T>`, `vector<T>?`, a keyed table) and what the caller
+// does with it (binds it, puts it in a record, a list or a tuple, writes it back).
+// HELD: the field is the last expression of the function.  Values hand-computed.
+//
+// Cross-backend; `main` runs every cell so the leak gate reads the file.
+//
+// @falsified-at: ba163d5d27 — interpret exit 1 -> 0, native exit 1 -> 0
+// CHANNEL: the assertion messages and the exit code, on both backends.
+// ARMED: exit code 1 on both backends, in `by_depth`.
+// WITNESS: with the field copied at the return every assertion holds, exit code 0.
+
+struct Bag { items: vector<integer>, n: integer }
+struct Outer { inner: Bag, k: integer }
+struct Top { outer: Outer, name: text }
+struct Row { key: integer, n: integer }
+struct Table { rows: hash<Row[key]>, n: integer }
+struct Holder { table: Table, n: integer }
+
+fn one(b: Bag) -> vector<integer> { b.items }
+fn two(o: Outer) -> vector<integer> { o.inner.items }
+fn three(t: Top) -> vector<integer> { t.outer.inner.items }
+fn maybe(o: Outer) -> vector<integer>? { o.inner.items }
+fn keyed(h: Holder) -> hash<Row[key]> { h.table.rows }
+fn or_default(o: Outer?) -> vector<integer> { o?.inner.items }
+fn trusted(o: Outer?) -> vector<integer> { o!.inner.items }
+fn or_built(o: Outer?) -> vector<integer> {
+  (o ?? Outer { inner: Bag { items: [7], n: 1 }, k: 1 }).inner.items
+}
+
+fn made() -> Outer {
+  Outer { inner: Bag { items: [1, 2], n: 0 }, k: 0 }
+}
+
+fn by_depth() {
+  o = made();
+  a = one(o.inner);
+  a += [3];
+  b = two(o);
+  b += [4];
+  t = Top { outer: o, name: "t" };
+  c = three(t);
+  c[0] = 9;
+  assert("{a} {b} {c}" == "[1,2,3] [1,2,4] [9,2]", "each answer: {a} {b} {c}");
+  assert("{o.inner.items} {t.outer.inner.items}" == "[1,2] [1,2]", "the arguments: {o} {t}");
+}
+
+fn by_type() {
+  o = made();
+  a = maybe(o)!;
+  a += [3];
+  h = Holder { table: Table { rows: [Row { key: 1, n: 1 }], n: 0 }, n: 0 };
+  k = keyed(h);
+  k += [Row { key: 2, n: 2 }];
+  assert("{a} {o.inner.items}" == "[1,2,3] [1,2]", "an answer that may be absent: {a} {o}");
+  assert(len(k) == 2 && len(h.table.rows) == 1, "a table: {len(k)} {len(h.table.rows)}");
+}
+
+fn by_discharge() {
+  o = made();
+  a = or_default(o);
+  a += [3];
+  b = trusted(o);
+  b += [4];
+  c = or_built(o);
+  c += [5];
+  assert("{a} {b} {c}" == "[1,2,3] [1,2,4] [1,2,5]", "each answer: {a} {b} {c}");
+  assert("{o.inner.items}" == "[1,2]", "the argument: {o}");
+  total = 0;
+  for i in 0..100 {
+    d = or_default(null);
+    d += [i];
+    f = or_built(null);
+    f += [i];
+    total += len(d) + len(f) + f[0]!;
+  }
+  assert(total == 1000, "the defaults: {total}");
+}
+
+fn by_use() {
+  o = made();
+  bag = Bag { items: two(o), n: 1 };
+  bag.items += [5];
+  pair = (two(o), 1);
+  pair.0 += [6];
+  nested = [two(o)];
+  nested[0]! += [7];
+  assert("{bag.items} {pair.0} {nested}" == "[1,2,5] [1,2,6] [[1,2,7]]", "each holder: {bag} {pair.0} {nested}");
+  o.inner.items = two(o);
+  assert("{o.inner.items}" == "[1,2]", "written back: {o}");
+}
+
+fn main() {
+  by_depth();
+  by_type();
+  by_discharge();
+  by_use();
+}
