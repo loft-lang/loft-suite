@@ -1,0 +1,134 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-D-Function`, loft#3294 — a record is written with the name of the function a field holds,
+// and `text as T`, `T.parse` and a store file give that function back.  Everything that is no full
+// name of a function of the field's type (a number, an expression, a lambda, an unknown name, the
+// name of a function of another type) gives the field its default and one line in `#errors`; a field
+// the text leaves out takes its default and is no error.  A closure and a lambda have no name:
+// their field is left out when the record is written.
+//
+// @falsified-at: 38a6a74cd2
+// CHANNEL: the asserts.
+// ARMED: no instrument.
+// WITNESS: each assert names the text; the column in an error is where the value stands.
+// HOLDS: the calls of the functions themselves.
+
+struct Button { n: integer, click: fn() -> text = nothing }
+struct Panel { name: text, buttons: vector<Button> }
+
+enum Shape { Dot, Key { n: integer, act: fn() -> text = quit } }
+struct Alone { n: integer, click: fn() -> text = nothing }
+struct Held { inner: Button, last: integer }
+
+fn nothing() -> text { "nothing" }
+fn save() -> text { "saved" }
+fn quit() -> text { "quit" }
+fn other(n: integer) -> text { "{n}" }
+
+#test
+fn the_round_trips() {
+  b = Button { n: 1, click: save };
+  assert_eq("{b}", `{{n:1,click:"save"}}`, "the plain form");
+  assert_eq("{b:j}", `{{"n":1,"click":"save"}}`, "the JSON form");
+  assert_eq(("{b:j}" as Button).click(), "saved", "`as` of the JSON form");
+  assert_eq(Button.parse("{b}").click(), "saved", "`parse` of the plain form");
+  assert_eq(Button.parse(json_parse("{b:j}")).click(), "saved", "`parse` of a JsonValue");
+  assert_eq(("{b:#j}" as Button).click(), "saved", "over several lines");
+}
+
+#test
+fn a_list_of_records() {
+  p = Panel { name: "p", buttons: [Button { n: 1, click: save }, Button { n: 2, click: quit }, Button { n: 3 }] };
+  assert_eq("{p:j}", `{{"name":"p","buttons":[{{"n":1,"click":"save"}},{{"n":2,"click":"quit"}},{{"n":3,"click":"nothing"}}]}}`, "each its own name");
+  q = "{p:j}" as Panel;
+  told = "";
+  for b in q.buttons {
+    told += "{b.n}{b.click()} ";
+  }
+  assert_eq(told, "1saved 2quit 3nothing ", "each read back");
+  assert_eq(len(q#errors), 0, "without an error");
+}
+
+#test
+fn a_field_the_text_leaves_out() {
+  b = `{{"n":7}}` as Button;
+  assert_eq(b.click(), "nothing", "`as`");
+  assert_eq(len(b#errors), 0, "no error");
+  c = Button.parse(`{{"n":7}}`);
+  assert_eq(c.click(), "nothing", "`parse`");
+  d = Button.parse(json_parse(`{{"n":7}}`));
+  assert_eq(d.click(), "nothing", "`parse` of a JsonValue");
+}
+
+#test
+fn a_default_deeper_in() {
+  h = `{{"inner":{{"n":5}},"last":6}}` as Held;
+  assert(h.inner.click() == "nothing" && h.inner.n == 5 && h.last == 6, "in a record");
+  e = `{{"last":6}}` as Held;
+  assert(e.inner.click() == "nothing" && e.last == 6, "in a record the text leaves out");
+  match `{{"Key":{{"n":4}}}}` as Shape {
+    Dot => assert(false, "a dot"),
+    Key { n, act } => assert(n == 4 && act() == "quit", "in a variant")
+  }
+  s: Shape = Key { n: 1, act: save };
+  assert_eq("{s:j}", `{{"Key":{{"n":1,"act":"save"}}}}`, "a variant is written with the name");
+}
+
+fn misfit(t: text) -> text {
+  b = t as Button;
+  assert_eq(b.click(), "nothing", "the default for {t}");
+  assert_eq(b.n, 1, "the rest of {t} is read");
+  b#errors.join("|")
+}
+
+#test
+fn what_is_no_name() {
+  old = " is not the name of a function. Write this text again with this loft, or put the function's name there.";
+  assert_eq(misfit(`{{"click":918,"n":1}}`), "line 1:2 path:click: 918{old}", "a number");
+  assert(misfit(`{{"click":"unknown","n":1}}`).contains("path:click: \"unknown\" is not the name of a function of type `fn() -> text`."), "an unknown name");
+  assert(misfit(`{{"click":"other","n":1}}`).contains("is not the name of a function of type"), "a function of another type");
+  assert(misfit(`{{"click":"save()","n":1}}`).contains("is not the name of a function of type"), "a call");
+  assert(misfit(`{{"click":"fn() -> text {{ save() }}","n":1}}`).contains("is not the name of a function of type"), "a lambda");
+  assert(misfit(`{{"click":true,"n":1}}`).contains("is not the name of a function of type"), "a boolean");
+}
+
+#test
+fn a_function_without_a_name() {
+  l = Button { n: 1, click: fn() -> text { "lambda" } };
+  assert_eq("{l:j}", `{{"n":1}}`, "a lambda");
+  k = 5;
+  c = Alone { n: 2, click: fn() -> text { "closure {k}" } };
+  assert_eq(c.click(), "closure 5", "the closure is called");
+  assert_eq("{c:j}", `{{"n":2}}`, "a closure");
+}
+
+#test
+fn a_store_file() {
+  path = "{temp_dir() ?? "/tmp"}/loft_function_names_{now()}_{ticks()}.store";
+  p = Panel { name: "p", buttons: [Button { n: 1, click: save }, Button { n: 2, click: quit }] };
+  assert(store_persist_copy(p, path), "saved");
+  q = Panel { name: "", buttons: [] };
+  assert(store_load(q, path), "loaded");
+  told = "";
+  for b in q.buttons {
+    told += "{b.n}{b.click()} ";
+  }
+  assert_eq(told, "1saved 2quit ", "the same program");
+  // A program whose functions have other numbers, and one that has lost `quit`.
+  f = file("{path}.dschema");
+  facts = f.content() ?? "";
+  assert(facts.contains(" save") && facts.contains(" quit"), "the file names its functions: {facts}");
+  g = file("{path}.dschema");
+  g.format = Format.TextFile;
+  _ = g.write(facts.replace(" save", " saveX").replace(" quit", " save").replace(" saveX", " gone"));
+  r = Panel { name: "", buttons: [] };
+  assert(store_load(r, path), "loaded by another program");
+  _ = delete(path);
+  _ = delete("{path}.dschema");
+  told = "";
+  for b in r.buttons {
+    told += "{b.n}{b.click()} ";
+  }
+  assert_eq(told, "1nothing 2saved ", "by name, and a lost one by its default");
+}

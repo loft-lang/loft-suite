@@ -1,0 +1,131 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3294, `@FR-F-Default-Field` — a read of a text fills a field with the default the program
+// computes, where the text leaves the field out, as a literal does.  `$` is the record with every
+// member the text gives it, whatever their order, and the values in it complete; a value the text
+// gives wins.
+//
+// Axes it MOVES: where the record stands (alone, in a field, in a list, a list of 201, a sorted, a
+// hash and an index keyed by the computed field, a linked group, an enum's variant), how the text
+// leaves the field (absent, a misfit, a document cut short, a member written twice), the reader
+// (`as T`, `as T?`, `T.parse` of a text and of a `JsonValue`), and what the default does (an
+// integer, a text, a read of its own).  Every value is hand-computed.
+//
+// @falsified-at: 4f46e552e7, interpret and native: the file is refused there, as an enum without a default
+//   is; without that test nine of the eleven others fail, each with the zero of the field's type.
+// CHANNEL: the asserts.
+// ARMED: no instrument.
+// WITNESS: each message prints the record.
+// HOLDS: `calls/F-Default-Field/a-field-default-reads-the-record-it-fills`.
+
+fn twice(n: integer) -> integer { n * 2 }
+fn tag(t: text) -> text { "<{t}>" }
+struct Inner { a: integer, b: integer = twice($.a) + 1 }
+struct P { x: integer, y: integer = twice($.x), t: text = tag("p{$.x}"), i: Inner }
+struct L { xs: vector<P> }
+struct K { id: integer, key: integer = 100 - $.id, v: text }
+struct K2 { id: integer, key: integer = 100 - $.id, v: text }
+struct K3 { id: integer, key: integer = 100 - $.id, v: text }
+struct S { s: sorted<K[key]>, h: hash<K2[key]>, i: index<K3[key]> }
+struct K4 { id: integer, key: integer = 100 - $.id, v: text }
+struct G { l: vector<K4>, h: hash<K4[key]>, i: index<K4[key]> }
+struct N { n: integer? = twice(4), m: integer? }
+enum E { A { q: integer, r: integer = twice(3) }, B { z: text = tag("b") }, C }
+struct H { e: E, es: vector<E> }
+struct Q { p: P = P.parse("{{x:3}}"), n: integer = twice(5) }
+struct R { x: integer = 7, y: integer = 1 }
+
+fn test_record() {
+  p = "{{x:5}}" as P;
+  assert(p.x == 5 && p.y == 10 && p.t == "<p5>" && p.i.a == 0 && p.i.b == 1, "record {p}");
+  p = "{{i:{{a:4}},y:3,x:5}}" as P;
+  assert(p.y == 3 && p.t == "<p5>" && p.i.b == 9, "given {p}");
+  p = P.parse("{{t:\"q\",i:{{b:2,a:4}}}}");
+  assert(p.y == 0 && p.t == "q" && p.i.b == 2 && p.i.a == 4, "order {p}");
+}
+
+fn test_list() {
+  l = "{{xs:[{{x:1}},{{x:2,y:9}},{{x:3,i:{{a:1}}}}]}}" as L;
+  assert(len(l.xs) == 3, "len {len(l.xs)}");
+  assert("{l.xs[0]!.y} {l.xs[1]!.y} {l.xs[2]!.y}" == "2 9 6", "ys {l}");
+  assert("{l.xs[0]!.t} {l.xs[2]!.i.b} {l.xs[1]!.i.b}" == "<p1> 3 1", "ts {l}");
+  v = "[{{x:4}},{{x:6}}]" as vector<P>;
+  assert(len(v) == 2 && v[0]!.y == 8 && v[1]!.y == 12 && v[1]!.t == "<p6>", "vec {v}");
+}
+
+fn test_keyed() {
+  s = "{{s:[{{id:1,v:\"a\"}},{{id:5,v:\"b\"}},{{id:3,v:\"c\",key:200}}],h:[{{id:1,v:\"a\"}},{{id:2,v:\"b\"}}],i:[{{id:1,v:\"a\"}},{{id:9,v:\"b\"}}]}}" as S;
+  o = "";
+  for k in s.s { o += "{k.key}{k.v} "; }
+  assert(o == "95b 99a 200c ", "sorted {o}");
+  assert(len(s.h) == 2 && s.h[99]?.v == "a" && s.h[98]?.v == "b", "hash {s.h}");
+  o = "";
+  for k in s.i { o += "{k.key}{k.v} "; }
+  assert(o == "91b 99a ", "index {o}");
+}
+
+fn test_group() {
+  g = "{{l:[{{id:1,v:\"a\"}},{{id:4,v:\"b\"}},{{id:2,v:\"c\"}}]}}" as G;
+  assert(len(g.l) == 3 && g.h[96]?.v == "b" && g.h[99]?.v == "a", "group {g.l}");
+  o = "";
+  for k in g.i { o += "{k.key}{k.v} "; }
+  assert(o == "96b 98c 99a ", "group index {o}");
+}
+
+fn test_many() {
+  t = "[";
+  for n in 0..200 { t += "{{id:{n},v:\"v{n}\"}},"; }
+  t += "{{id:200,v:\"v200\"}}]";
+  v = t as vector<K4>;
+  sum = 0;
+  for k in v { sum += k.key; }
+  assert(len(v) == 201 && sum == 0 && v[200]!.v == "v200", "many {len(v)} {sum}");
+}
+
+fn test_null() {
+  n = "{{}}" as N;
+  assert(n.n == 8 && n.m == null, "absent {n}");
+  n = "{{n:2}}" as N;
+  assert(n.n == 2, "given {n}");
+}
+
+fn test_enum() {
+  h = "{{e:{{A:{{q:4}}}},es:[{{A:{{q:1}}}},{{B:{{}}}},C,{{A:{{r:5}}}}]}}" as H;
+  assert("{h.e}" == "A {{q:4,r:6}}", "e {h.e}");
+  assert("{h.es}" == "[A {{q:1,r:6}},B {{z:\"<b>\"}},C {{}},A {{q:0,r:5}}]", "es {h.es}");
+}
+
+fn test_nested_parse() {
+  q = "{{}}" as Q;
+  assert(q.p.x == 3 && q.p.y == 6 && q.p.t == "<p3>" && q.n == 10, "q {q}");
+}
+
+fn test_misfit() {
+  p = P.parse("{{x:5,y:\"no\"}}");
+  assert(p.y == 10 && len(json_errors()) > 0, "misfit {p} {json_errors()}");
+  l = L.parse("{{xs:[{{x:1}},7,{{x:2}}]}}");
+  assert(len(l.xs) == 3 && l.xs[1]!.y == 0 && l.xs[1]!.t == "<p0>" && l.xs[2]!.y == 4, "elem {l}");
+  p = P.parse("{{x:5");
+  assert(p.x == 0 && p.y == 0 && p.t == "<p0>" && p.i.b == 1, "malformed {p}");
+  c = "{{x:5,y:\"no\"}}" as P?;
+  assert(c == null, "checked");
+  d = "{{x:5}}" as P?;
+  assert(d != null && (d?.y ?? 0) == 10, "checked ok");
+}
+
+fn test_twice_named() {
+  p = "{{i:{{a:4}},i:{{a:6}},x:1}}" as P;
+  assert(p.i.a == 6 && p.i.b == 13 && p.y == 2, "last stands {p}");
+}
+
+fn test_json() {
+  j = json_parse("{{\"x\":8,\"i\":{{\"a\":2}}}}");
+  p = P.parse(j);
+  assert(p.y == 16 && p.t == "<p8>" && p.i.b == 5, "json {p}");
+}
+
+fn test_fixed() {
+  r = "{{x:2}}" as R;
+  assert(r.x == 2 && r.y == 1, "fixed {r}");
+}
