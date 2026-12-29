@@ -1,0 +1,112 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3475: A VALUE BUILT BEHIND A PATH MAY MOVE THE LIST THE PATH GOES THROUGH (`@FR-E-Place`).
+// `lst(e, 1) += [grow(e), 2]`, `two(def(e, 1).list, [grow(e)])`: the later operand is no call but a
+// literal with one in it, a block or a choice, and the address of the path was taken before it was built.
+//
+// Axes this file MOVES:  the value (a list literal, a record literal, a call, a block, an `if` with a
+//                        call in either arm); what it goes to (an append, a whole write, an element, an
+//                        argument beside the path); the path (a call for a list, for a record, `!`).
+// Axes it HOLDS FIXED:   the list outgrows its record.
+//
+// @ARMED: LOFT_LEAK_CHECK=1 LOFT_NATIVE_LEAK_CHECK=1 LOFT_STRICT_STORES=1
+// @falsified-at: 2026-12-29 on bcdfc089a7 (before the fix) — both tests fail on both backends, the
+//   first of them at the append to a called list.
+//   CHANNEL: the VALUES (hand-computed) and the leak counts.
+//   HOLDS: every cell, on every backend.
+
+struct P { n: integer, s: text }
+struct D { id: integer, list: vector<integer>, p: P, ps: vector<P> }
+struct E { defs: vector<D> }
+fn d(k: integer) -> D { D { id: k, list: [k, k + 1], p: P { n: k, s: "s{k}" }, ps: [P { n: k, s: "a" }] } }
+fn mk() -> E { E { defs: [d(1), d(5)] } }
+fn def(e: E, n: integer) -> &D { e.defs[n]! }
+fn lst(e: E, n: integer) -> &vector<integer> { e.defs[n]!.list }
+fn grow(e: E) -> integer { for i in 0..60 { e.defs += [d(i + 100)]; } 7 }
+fn gl(e: E) -> vector<integer> { _ = grow(e); [4] }
+fn two(a: vector<integer>, b: vector<integer>) -> text { "{a}{b}" }
+fn rec(a: vector<integer>, b: P) -> text { "{a}{b.n}{b.s}" }
+fn s(e: E) -> text { "{e.defs[1]}" }
+
+#test
+fn test_the_first_arm() {
+  c = true;
+  e = mk();
+  lst(e, 1) += [grow(e), 2];
+  assert(s(e) == "{{id:5,list:[5,6,7,2],p:{{n:5,s:\"s5\"}},ps:[{{n:5,s:\"a\"}}]}}", s(e));
+  e = mk();
+  def(e, 1).list += [grow(e), 2];
+  assert(s(e) == "{{id:5,list:[5,6,7,2],p:{{n:5,s:\"s5\"}},ps:[{{n:5,s:\"a\"}}]}}", s(e));
+  e = mk();
+  e.defs[1]!.list = if c { gl(e) } else { [grow(e)] };
+  assert(s(e) == "{{id:5,list:[4],p:{{n:5,s:\"s5\"}},ps:[{{n:5,s:\"a\"}}]}}", s(e));
+  e = mk();
+  lst(e, 1) = if c { [grow(e)] } else { gl(e) };
+  assert(s(e) == "{{id:5,list:[7],p:{{n:5,s:\"s5\"}},ps:[{{n:5,s:\"a\"}}]}}", s(e));
+  e = mk();
+  lst(e, 1) += if c { [grow(e)] } else { gl(e) };
+  assert(s(e) == "{{id:5,list:[5,6,7],p:{{n:5,s:\"s5\"}},ps:[{{n:5,s:\"a\"}}]}}", s(e));
+  e = mk();
+  def(e, 1).p = P { n: grow(e), s: "z" };
+  assert(s(e) == "{{id:5,list:[5,6],p:{{n:7,s:\"z\"}},ps:[{{n:5,s:\"a\"}}]}}", s(e));
+  e = mk();
+  def(e, 1).p = if c { P { n: grow(e), s: "z" } } else { P { n: 3, s: "y" } };
+  assert(s(e) == "{{id:5,list:[5,6],p:{{n:7,s:\"z\"}},ps:[{{n:5,s:\"a\"}}]}}", s(e));
+  e = mk();
+  def(e, 1).ps += [P { n: grow(e), s: "z" }];
+  assert(s(e) == "{{id:5,list:[5,6],p:{{n:5,s:\"s5\"}},ps:[{{n:5,s:\"a\"}},{{n:7,s:\"z\"}}]}}", s(e));
+  e = mk();
+  def(e, 1).ps[0] = P { n: grow(e), s: "z" };
+  assert(s(e) == "{{id:5,list:[5,6],p:{{n:5,s:\"s5\"}},ps:[{{n:7,s:\"z\"}}]}}", s(e));
+  e = mk();
+  a = "{two(def(e, 1).list, [grow(e)])} {rec(e.defs[1]!.list, P { n: grow(e), s: "q" })}";
+  assert(a == "[5,6][7] [5,6]7q", a);
+  e = mk();
+  a = "{two(def(e, 1).list, if c { [grow(e)] } else { gl(e) })}";
+  assert(a == "[5,6][7]", a);
+  e = mk();
+  a = "{two(def(e, 1).list, { x = [1]; x += [grow(e)]; x })}";
+  assert(a == "[5,6][1,7]", a);
+}
+
+#test
+fn test_the_other_arm() {
+  c = false;
+  e = mk();
+  lst(e, 1) += [grow(e), 2];
+  assert(s(e) == "{{id:5,list:[5,6,7,2],p:{{n:5,s:\"s5\"}},ps:[{{n:5,s:\"a\"}}]}}", s(e));
+  e = mk();
+  def(e, 1).list += [grow(e), 2];
+  assert(s(e) == "{{id:5,list:[5,6,7,2],p:{{n:5,s:\"s5\"}},ps:[{{n:5,s:\"a\"}}]}}", s(e));
+  e = mk();
+  e.defs[1]!.list = if c { gl(e) } else { [grow(e)] };
+  assert(s(e) == "{{id:5,list:[7],p:{{n:5,s:\"s5\"}},ps:[{{n:5,s:\"a\"}}]}}", s(e));
+  e = mk();
+  lst(e, 1) = if c { [grow(e)] } else { gl(e) };
+  assert(s(e) == "{{id:5,list:[4],p:{{n:5,s:\"s5\"}},ps:[{{n:5,s:\"a\"}}]}}", s(e));
+  e = mk();
+  lst(e, 1) += if c { [grow(e)] } else { gl(e) };
+  assert(s(e) == "{{id:5,list:[5,6,4],p:{{n:5,s:\"s5\"}},ps:[{{n:5,s:\"a\"}}]}}", s(e));
+  e = mk();
+  def(e, 1).p = P { n: grow(e), s: "z" };
+  assert(s(e) == "{{id:5,list:[5,6],p:{{n:7,s:\"z\"}},ps:[{{n:5,s:\"a\"}}]}}", s(e));
+  e = mk();
+  def(e, 1).p = if c { P { n: grow(e), s: "z" } } else { P { n: 3, s: "y" } };
+  assert(s(e) == "{{id:5,list:[5,6],p:{{n:3,s:\"y\"}},ps:[{{n:5,s:\"a\"}}]}}", s(e));
+  e = mk();
+  def(e, 1).ps += [P { n: grow(e), s: "z" }];
+  assert(s(e) == "{{id:5,list:[5,6],p:{{n:5,s:\"s5\"}},ps:[{{n:5,s:\"a\"}},{{n:7,s:\"z\"}}]}}", s(e));
+  e = mk();
+  def(e, 1).ps[0] = P { n: grow(e), s: "z" };
+  assert(s(e) == "{{id:5,list:[5,6],p:{{n:5,s:\"s5\"}},ps:[{{n:7,s:\"z\"}}]}}", s(e));
+  e = mk();
+  a = "{two(def(e, 1).list, [grow(e)])} {rec(e.defs[1]!.list, P { n: grow(e), s: "q" })}";
+  assert(a == "[5,6][7] [5,6]7q", a);
+  e = mk();
+  a = "{two(def(e, 1).list, if c { [grow(e)] } else { gl(e) })}";
+  assert(a == "[5,6][4]", a);
+  e = mk();
+  a = "{two(def(e, 1).list, { x = [1]; x += [grow(e)]; x })}";
+  assert(a == "[5,6][1,7]", a);
+}

@@ -1,0 +1,251 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-E-Place-Held` — an element of a list in what a `-> &T` call answers is handed to a function that
+// moves that list, is bound to a name that is handed on, or is walked by a slice whose body moves the
+// list.  A function that only reads it has it as it was at the call; a write without a move is seen.
+//
+// Axes it MOVES: which list moves (the element's own, the one around it, another) and how (grown,
+// replaced, removed from), how the element gets there (argument, function value, closure, method,
+// default, name, slice), and whether the function writes it.
+//
+// @caught-by: LOFT_NO_LINK_IN_PLACE — every record a called link answers is copied and released, so a write is lost and no lifetime is wrong.
+// @falsified-at: bcdfc089a7 — four tests fail on both backends: the write through the element is lost
+//   CHANNEL: assertion.
+//   WITNESS: `written in place, got 2` for 77.
+//   HOLDS: the reading tests, right there on a copy; with `LOFT_NO_LINK_KEEP=1` the file is refused.
+//   ARMED: a list grows by 40 elements or is replaced, so it leaves its room and later records fill it.
+
+struct V { n: integer, t: text }
+struct D { id: integer, list: vector<V> }
+struct E { defs: vector<D>, log: vector<integer> }
+
+fn def(e: E, n: integer) -> &D {
+  e.defs[n]!
+}
+
+fn mk() -> E {
+  E { defs: [D { id: 1, list: [V { n: 1, t: "a" }, V { n: 2, t: "bb" }] }, D { id: 2, list: [V { n: 5, t: "e" }] }] }
+}
+
+// Moves the first record's list.
+fn grow_list(e: E) {
+  for i in 0..40 {
+    e.defs[0]!.list += [V { n: 800 + i, t: "y{i}" }];
+  }
+}
+
+// Moves the list of records.
+fn grow_defs(e: E) {
+  for i in 0..40 {
+    e.defs += [D { id: 100 + i, list: [V { n: 700 + i, t: "z{i}" }] }];
+  }
+}
+
+fn after_list(e: E, v: V) -> integer {
+  grow_list(e);
+  v.n * 10 + len(v.t)
+}
+
+fn after_defs(e: E, v: V) -> integer {
+  grow_defs(e);
+  v.n * 10 + len(v.t)
+}
+
+fn test_a_function_that_grows_the_elements_list() {
+  e = mk();
+  assert(after_list(e, def(e, 0).list[1]!) == 22, "n 2, text of 2");
+  assert(len(e.defs[0]!.list) == 42, "grown");
+}
+
+fn test_a_function_that_grows_the_list_of_the_records() {
+  e = mk();
+  assert(after_defs(e, def(e, 0).list[1]!) == 22, "n 2, text of 2");
+  assert(len(e.defs) == 42, "grown");
+}
+
+fn replaces(e: E, v: V) -> integer {
+  e.defs[0]!.list = [V { n: 77, t: "k" }];
+  for i in 0..20 {
+    e.log += [900 + i];
+  }
+  v.n * 10 + len(v.t)
+}
+
+fn test_a_function_that_replaces_the_list() {
+  e = mk();
+  assert(replaces(e, def(e, 0).list[1]!) == 22, "n 2, text of 2");
+  assert(e.defs[0]!.list[0]!.n == 77, "replaced");
+}
+
+fn removes(e: E, v: V) -> integer {
+  e.defs[0]!.list.remove(0);
+  v.n * 10 + len(v.t)
+}
+
+fn test_a_function_that_removes_from_the_list() {
+  e = mk();
+  assert(removes(e, def(e, 0).list[0]!) == 11, "the element that was first");
+  assert(e.defs[0]!.list[0]!.n == 2, "removed");
+}
+
+fn answers(e: E, v: V) -> V {
+  grow_list(e);
+  v
+}
+
+fn test_an_answer_that_is_the_element() {
+  e = mk();
+  r = answers(e, def(e, 0).list[1]!);
+  grow_list(e);
+  assert(r.n == 2 && r.t == "bb", "the element at the call");
+}
+
+fn test_a_default_beside_the_element() {
+  e = mk();
+  assert(after_list(e, def(e, 0).list[7] ?? V { n: 4, t: "" }) == 40, "the default");
+  assert(after_list(e, def(e, 1).list[0] ?? V { n: 4, t: "" }) == 51, "n 5, text of 1");
+}
+
+fn test_in_a_loop() {
+  e = mk();
+  s = 0;
+  for i in 0..3 {
+    s = s * 100 + after_list(e, def(e, i % 2).list[0]!);
+  }
+  assert(s == 115111, "11, 51, 11, got {s}");
+}
+
+fn test_through_a_function_value() {
+  e = mk();
+  g = after_list;
+  assert(g(e, def(e, 0).list[1]!) == 22, "n 2, text of 2");
+}
+
+fn test_a_closure_that_holds_the_owner() {
+  e = mk();
+  h = fn(v: V) -> integer { grow_list(e); v.n * 10 + len(v.t) };
+  assert(h(def(e, 0).list[1]!) == 22, "n 2, text of 2");
+}
+
+fn after_me(self: V, e: E) -> integer {
+  grow_list(e);
+  self.n * 10 + len(self.t)
+}
+
+fn test_a_method_of_the_element() {
+  e = mk();
+  assert(def(e, 0).list[1]!.after_me(e) == 22, "n 2, text of 2");
+}
+
+fn list_moves(ds: vector<D>, v: V) -> integer {
+  for i in 0..40 {
+    ds[0]!.list += [V { n: 800 + i, t: "" }];
+  }
+  v.n * 10 + len(v.t)
+}
+
+fn test_the_list_itself_beside_the_element() {
+  e = mk();
+  assert(list_moves(e.defs, def(e, 0).list[1]!) == 22, "n 2, text of 2");
+}
+
+fn test_a_slice_whose_body_moves_the_list() {
+  e = mk();
+  s = 0;
+  for v in def(e, 0).list[0..2] {
+    grow_list(e);
+    s = s * 10 + v.n;
+  }
+  assert(s == 12, "1 then 2, got {s}");
+}
+
+fn test_a_slice_whose_body_moves_the_records() {
+  e = mk();
+  s = 0;
+  for v in def(e, 0).list[0..2] {
+    grow_defs(e);
+    s = s * 10 + v.n;
+  }
+  assert(s == 12, "1 then 2, got {s}");
+}
+
+fn test_a_comprehension_over_a_slice() {
+  e = mk();
+  x = [for v in def(e, 0).list[0..2] if v.n > 0 { grow_list(e); v.n }];
+  assert(x == [1, 2], "got {x}");
+}
+
+fn sets(e: E, v: V) -> integer {
+  v.n = 9;
+  e.log += [1];
+  len(e.log)
+}
+
+fn test_a_function_that_writes_and_moves_another_list() {
+  e = mk();
+  assert(sets(e, def(e, 0).list[1]!) == 1, "logged");
+  assert(e.defs[0]!.list[1]!.n == 9, "written in place");
+}
+
+fn sees(e: E, v: V) -> integer {
+  e.defs[0]!.list[1]!.n = 77;
+  v.n
+}
+
+fn test_a_write_that_moves_nothing_is_seen() {
+  e = mk();
+  assert(sees(e, def(e, 0).list[1]!) == 77, "one place, two names");
+}
+
+fn test_a_slice_whose_body_writes() {
+  e = mk();
+  seen: vector<integer> = [];
+  for v in def(e, 0).list[0..2] {
+    v.n += 10;
+    seen += [v.n];
+  }
+  assert(seen == [11, 12], "got {seen}");
+  assert(e.defs[0]!.list[1]!.n == 12, "written in place");
+}
+
+fn test_a_slice_that_hands_its_element_on() {
+  e = mk();
+  s = 0;
+  for v in def(e, 0).list[0..2] {
+    s = s * 100 + after_list(e, v);
+  }
+  assert(s == 1122, "11 then 22, got {s}");
+}
+
+fn through_names(e: E, v: V) -> integer {
+  for d in e.defs {
+    for i in 0..40 {
+      d.list += [V { n: 800 + i, t: "" }];
+    }
+  }
+  v.n * 10 + len(v.t)
+}
+
+fn test_a_list_that_moves_under_a_name_of_the_function() {
+  e = mk();
+  assert(through_names(e, def(e, 0).list[1]!) == 22, "n 2, text of 2");
+}
+
+fn writes_then_grows(e: E, v: V) {
+  v.n = 77;
+  e.defs += [D { list: [] }];
+}
+
+fn test_a_write_in_front_of_the_move() {
+  e = mk();
+  writes_then_grows(e, def(e, 0).list[1]!);
+  assert(e.defs[0]!.list[1]!.n == 77, "written in place, got {e.defs[0]!.list[1]!.n}");
+}
+
+fn test_a_name_bound_out_of_the_link() {
+  e = mk();
+  x = def(e, 0).list[1]!;
+  y = x;
+  assert(through_names(e, x) == 22 && through_names(e, y) == 22, "the element as it was at the bind");
+}
