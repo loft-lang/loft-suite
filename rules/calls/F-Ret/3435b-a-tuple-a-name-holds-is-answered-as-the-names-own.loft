@@ -1,0 +1,74 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// Its rule: `@FR-F-Ret`, crossed with `@FR-B-Copy`.
+// A function answers the tuple a local holds, whatever gave the local its tuple: the caller owns the answer, and
+// what the local was read from keeps its own.
+//
+// Axes it MOVES: the local given a call's tuple, a choice's, a parameter, a field, another local, in a loop;
+//   written after its bind or not; an early `return` beside the tail; a recursive, a generic and an unnamed function;
+//   a record, a text and a list for the first member; the declared tuple wider than the local's.
+// Axes it HOLDS: a tuple of two members, the second a number; the local's name is the function's tail.
+//
+// @falsified-at: 32a175fe61 — "a boxed tuple answered by something other than a tuple literal", from the front end
+//   in loft; the Rust one answers right there.
+//   CHANNEL: the compile, the asserts and the store checks; both backends.
+//   ARMED: `LOFT_POISON=1`, `LOFT_LEAK_CHECK=1` and `LOFT_NATIVE_LEAK_CHECK=1`.
+//   WITNESS: the tail's record was no literal, so the function was refused.
+//   HOLDS: the same tuple answered by the call itself, by `return r`, or read out of a list.
+
+struct L { n: integer }
+struct W { t: (L, integer), k: integer }
+
+fn mk(k: integer) -> (L, integer) { (L { n: k }, k) }
+fn mt(k: integer) -> (text, integer) { ("t{k}", k) }
+fn mv(k: integer) -> (vector<integer>, integer) { ([k, k], k) }
+fn show(p: (L, integer)) -> text { "{p.0.n}/{p.1}" }
+
+fn plain(k: integer) -> (L, integer) { r = mk(k); r }
+fn rebound(c: boolean) -> (L, integer) { r = mk(4); if c { r = mk(5); } r }
+fn written() -> (L, integer) { r = mk(4); r.0.n = 9; r.1 = 8; r }
+fn beside_a_return(c: boolean) -> (L, integer) { r = mk(4); if c { return (L { n: 1 }, 2); } r }
+fn chosen(c: boolean) -> (L, integer) { r = if c { mk(4) } else { mk(5) }; r }
+fn in_a_loop() -> (L, integer) { r = mk(0); for i in 1..4 { r = mk(i); } r }
+fn copied() -> (L, integer) { r = mk(4); q = r; r.0.n = 9; q }
+fn of_a_text(c: boolean) -> (text, integer) { r = if c { mt(4) } else { ("u", 5) }; r }
+fn of_a_list() -> (vector<integer>, integer) { r = mv(4); r.0 += [1]; r }
+fn of_a_parameter(p: (L, integer)) -> (L, integer) { r = p; r }
+fn of_a_field(w: W) -> (L, integer) { r = w.t; r }
+fn a_field_or_a_call(c: boolean, w: W) -> (L, integer) { r = if c { w.t } else { mk(4) }; r }
+fn recursive(k: integer) -> (L, integer) { if k == 0 { return mk(9); } r = recursive(k - 1); r.1 = k; r }
+fn wider(k: integer) -> (L, float) { r = mk(k); r }
+fn pair<T>(x: T, k: integer) -> (T, integer) { r = (x, k); r }
+fn pair_of_pair<T>(x: T, k: integer) -> (T, integer) { r = pair(x, k); r }
+
+fn test_a_calls_tuple() {
+  s = "{show(plain(3))} {show(rebound(true))} {show(rebound(false))} {show(written())}";
+  assert(s == "3/3 5/5 4/4 9/8", "a call's: {s}");
+  s = "{show(beside_a_return(true))} {show(beside_a_return(false))} {show(in_a_loop())} {show(copied())}";
+  assert(s == "1/2 4/4 3/3 4/4", "beside others: {s}");
+  s = "{show(chosen(true))} {show(chosen(false))} {show(recursive(3))}";
+  assert(s == "4/4 5/5 9/3", "chosen: {s}");
+}
+fn test_a_text_and_a_list() {
+  a = of_a_text(true); b = of_a_text(false); c = of_a_list();
+  assert("{a.0}/{a.1} {b.0}/{b.1} {c.0}/{c.1}" == "t4/4 u/5 [4,4,1]/4", "{a.0}/{a.1} {b.0}/{b.1} {c.0}/{c.1}");
+}
+fn test_the_source_keeps_its_own() {
+  a = mk(4); b = of_a_parameter(a); b.0.n = 1;
+  assert("{show(a)} {show(b)}" == "4/4 1/4", "a parameter: {show(a)} {show(b)}");
+  w = W { t: mk(3), k: 1 };
+  c = of_a_field(w); c.0.n = 1;
+  d = a_field_or_a_call(true, w); d.0.n = 2;
+  e = a_field_or_a_call(false, w);
+  s = "{show(w.t)} {show(c)} {show(d)} {show(e)}";
+  assert(s == "3/3 1/3 2/3 4/4", "a field: {s}");
+}
+fn test_other_functions() {
+  p = pair(L { n: 5 }, 6); q = pair_of_pair(L { n: 7 }, 8); r = wider(3);
+  assert("{show(p)} {show(q)} {r.0.n} {r.1}" == "5/6 7/8 3 3", "generic: {show(p)} {show(q)} {r.0.n} {r.1}");
+  f = fn(k: integer) -> (L, integer) { x = mk(k); x };
+  s = "";
+  for i in 0..3 { a = f(i); s += "{show(a)} "; }
+  assert(s == "0/0 1/1 2/2 ", "unnamed: {s}");
+}
