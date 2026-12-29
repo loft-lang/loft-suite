@@ -1,0 +1,90 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A STRUCT A LOOP BUILDS AGAIN BORROWS THE VALUE THAT OUTLIVES IT, BESIDE WHAT ITS PASS MADE
+// (`@FR-L-CapOwn`, loft#3365).  The closure in its field captures `c`, from before the loop, and `x`,
+// made in the pass.  The struct stays in the function: the record releases `x` when the next pass
+// takes its place, and the function releases `c`, once.  The closure reads `c` itself, so a write on
+// either side is seen on the other.
+//
+// Axes it MOVES: what `c` and `x` are (a struct, a vector); who writes `c` (the closure, the pass, nobody);
+// how the closure is written (the whole struct, a struct inside a struct); on which passes; where the loop
+// is (at the function, in another loop).  Its field alone is `3365b`.
+// Axes it HOLDS FIXED: the struct is a local from before the loop, and the function does not answer it.
+//
+// @catches: LOFT_NO_STAYING_BORROWS_BESIDE_OWN
+// @falsified-at: 148edc05cf — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 1 assertion failures -> 0
+// CHANNEL: the answers, a store freed twice (a run-time error) and the leak check, on both backends.
+// ARMED: the leak check (`LOFT_LEAK_CHECK=1`, `LOFT_NATIVE_LEAK_CHECK=1`) every suite run sets.
+// HOLDS: every assertion passes on both backends, nothing leaks, nothing is freed twice.
+
+struct Q { a: integer, b: integer }
+struct H { f: fn(integer) -> integer }
+struct S { h: H }
+
+fn test_the_closure_writes_it() {
+  h = H { f: fn(q: integer) -> integer { q } };
+  c = Q { a: 0, b: 7 };
+  for i in 0..3 {
+    x = Q { a: i, b: 30 };
+    h = H { f: fn(q: integer) -> integer { c.a += q; x.a } };
+  }
+  assert(h.f(1) == 2, "the last pass");
+  assert(h.f(4) == 2, "and again");
+  assert(c.a == 5, "both writes: {c.a}");
+  assert(c.b == 7, "beside them: {c.b}");
+}
+
+fn test_the_pass_writes_it() {
+  for k in 0..2 {
+    h = H { f: fn(q: integer) -> integer { q } };
+    c = Q { a: k, b: 0 };
+    for i in 0..3 {
+      x = Q { a: i, b: 30 };
+      h = H { f: fn(q: integer) -> integer { c.a * 10 + x.a + q } };
+      c.a += 1;
+    }
+    assert(h.f(0) == k * 10 + 32, "in pass {k}: {h.f(0)}");
+  }
+}
+
+fn test_on_some_passes() {
+  h = H { f: fn(q: integer) -> integer { q } };
+  c = Q { a: 6, b: 0 };
+  for i in 0..4 {
+    x = Q { a: i, b: 30 };
+    if i != 3 { h = H { f: fn(q: integer) -> integer { c.b += q; c.a * 10 + x.a } }; }
+  }
+  assert(h.f(9) == 62, "the last that wrote it");
+  assert(c.b == 9, "seen outside: {c.b}");
+}
+
+fn test_vectors() {
+  h = H { f: fn(q: integer) -> integer { q } };
+  c = [0, 7];
+  for i in 0..3 {
+    x = [i, 30];
+    h = H { f: fn(q: integer) -> integer { c[0] = (c[0] ?? 0) + q; x[0]! * 10 + len(c) } };
+  }
+  assert(h.f(3) == 22, "the last pass");
+  assert(c[0]! == 3 && c[1]! == 7 && len(c) == 2, "the write: {c}");
+}
+
+fn test_a_struct_in_a_struct() {
+  s = S { h: H { f: fn(q: integer) -> integer { q } } };
+  c = Q { a: 0, b: 7 };
+  for i in 0..3 {
+    x = Q { a: i, b: 30 };
+    s = S { h: H { f: fn(q: integer) -> integer { c.a += q; x.a * 10 + c.b } } };
+  }
+  assert(s.h.f(1) == 27, "the last pass");
+  assert(c.a == 1, "the write: {c.a}");
+}
+
+fn main() {
+  test_the_closure_writes_it();
+  test_the_pass_writes_it();
+  test_on_some_passes();
+  test_vectors();
+  test_a_struct_in_a_struct();
+}
