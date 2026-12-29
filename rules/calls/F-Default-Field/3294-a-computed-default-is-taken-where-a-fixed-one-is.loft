@@ -1,0 +1,88 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3294, `@FR-F-Default-Field` — the computed default of a field a text leaves out, in the
+// shapes that hold a record out of its host (a nullable record, a recursive list, a list of lists)
+// and beside the fields a text writes as `null`: a computed default is taken where a fixed one is.
+// The errors a read reports are those of the read, not of a default that reads a text itself, and
+// each `par` worker reads for itself.  Every value is hand-computed.
+//
+// @falsified-at: 4f46e552e7, interpret and native: the ten tests fail, each with the zero of the field's
+//   type.
+// CHANNEL: the asserts.
+// ARMED: no instrument.
+// WITNESS: each message prints the record.
+// HOLDS: `calls/F-Default-Field/a-field-default-reads-the-record-it-fills`.
+
+fn twice(n: integer) -> integer { n * 2 }
+fn tag(t: text) -> text { "<{t}>" }
+struct Inner { a: integer, b: integer = twice($.a) + 1 }
+struct P { x: integer, y: integer = twice($.x), t: text = tag("p{$.x}"), i: Inner }
+struct F { a: integer? = 5, b: integer = 6, c: integer? = twice(4), d: integer = twice(5) }
+struct V { ps: vector<P?>, vv: vector<vector<P>>, w: vector<integer> = [twice(1), twice(2)] }
+struct Tree { v: integer, twice_v: integer = twice($.v), kids: vector<Tree> }
+struct Opt { p: P?, q: Inner }
+struct Lk { name: text, up: text = tag($.name) }
+struct Holder { items: hash<Lk[name]>, first: text = tag("h") }
+enum Col { Red, Green }
+fn green() -> Col { Green }
+struct E2 { c: Col = green(), n: integer }
+
+fn test_null_written() {
+  f = "{{a:null,b:null,c:null,d:null}}" as F;
+  g = "{{}}" as F;
+  assert("{f}" == "{g}", "null as absent {f} {g}");
+  assert(g.a == 5 && g.b == 6 && g.c == 8 && g.d == 10, "all {g}");
+}
+fn test_v() {
+  v = "{{ps:[null,{{x:2}},{{y:1}}],vv:[[{{x:1}},{{x:2}}],[],[{{x:3}}]]}}" as V;
+  assert(len(v.ps) == 3 && v.ps[0] == null && v.ps[1]?.y == 4 && v.ps[2]?.y == 1 && v.ps[2]?.t == "<p0>", "ps {v}");
+  assert(len(v.vv) == 3 && len(v.vv[0]!) == 2 && v.vv[0]![1]!.y == 4 && len(v.vv[1]!) == 0 && v.vv[2]![0]!.t == "<p3>", "vv {v}");
+  assert("{v.w}" == "[2,4]", "w {v.w}");
+}
+fn test_tree() {
+  t = "{{v:1,kids:[{{v:2,kids:[{{v:4}},{{v:5}}]}},{{v:3}}]}}" as Tree;
+  assert("{t}" == "{{v:1,twice_v:2,kids:[{{v:2,twice_v:4,kids:[{{v:4,twice_v:8,kids:[]}},{{v:5,twice_v:10,kids:[]}}]}},{{v:3,twice_v:6,kids:[]}}]}}", "tree {t}");
+}
+fn test_opt() {
+  o = "{{q:{{a:3}}}}" as Opt;
+  assert(o.p == null && o.q.b == 7, "opt {o}");
+  o = "{{p:{{x:3}}}}" as Opt;
+  assert(o.p?.y == 6 && o.p?.i.b == 1 && o.q.b == 1, "opt2 {o}");
+}
+fn test_holder() {
+  h = "{{items:[{{name:\"b\"}},{{name:\"a\"}}]}}" as Holder;
+  assert(h.items["a"]?.up == "<a>", "holder {h}");
+  assert(h.first == "<h>", "first");
+}
+fn test_enum() {
+  e = "{{n:1}}" as E2;
+  assert(e.c == Green, "enum default {e}");
+  e = E2.parse("{{n:1,c:\"Blue\"}}");
+  assert(e.c == Green && len(e#errors) == 1, "enum misfit {e} {e#errors}");
+}
+fn test_errors() {
+  p = P.parse("{{x:\"a\",y:4}}");
+  assert(p.x == 0 && p.t == "<p0>" && len(p#errors) == 1 && len(json_errors()) > 0, "errors {p#errors}");
+  q = P.parse("{{x:1}}");
+  assert(len(p#errors) == 1 && len(q#errors) == 0 && len(json_errors()) == 0, "clean {q#errors}");
+}
+fn test_vector_misfit() {
+  v = "[{{x:1}},\"a\",{{x:2}}]" as vector<P>;
+  assert(len(v) == 3 && v[1]!.t == "<p0>" && v[2]!.t == "<p2>", "vm {v}");
+  c = "[{{x:1}},\"a\"]" as vector<P>?;
+  assert(c == null, "vm checked");
+}
+fn test_json_list() {
+  j = json_parse("[{{\"x\":1}},{{\"x\":2}}]");
+  s = 0;
+  for k in 0..2 { p = P.parse(j.item(k)); s += p.y; }
+  assert(s == 6, "json list {s}");
+}
+fn one(n: integer) -> integer { p = "{{x:{n}}}" as P; p.y + p.i.b }
+fn test_par() {
+  l = [for n in 0..20 { n }];
+  s = 0;
+  for n in l par(r = one(n), 4) { s += r; }
+  assert(s == 400, "par {s}");
+}

@@ -1,0 +1,74 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// `@FR-L-FieldCall` — A FUNCTION FIELD IS CALLED ON A RECORD THAT ANY EXPRESSION MAKES.
+//
+// The record in front of `.f(…)` is a local, or what an expression makes: a call in brackets, a
+// method's answer, a literal, a text or a JsonValue read as the type, a choice, a `??`.  The
+// record is made once and lives until the call is over, also where the field holds a closure.
+//
+// @falsified-at: 38a6a74cd2
+// CHANNEL: build, the compiled program (the uncured writer refuses the call on a value just read).
+// ARMED: no instrument.
+// WITNESS: each assert names the expression; `made` counts how often it ran.
+// HOLDS: every test on both backends, without a leak.
+
+fn nothing() -> text { "nothing" }
+fn save() -> text { "saved" }
+fn double(n: integer) -> integer { n * 2 }
+
+struct Button { n: integer, click: fn() -> text = nothing, twice: fn(integer) -> integer = double }
+struct Panel { ok: Button, name: text }
+struct Counter { n: integer, add: fn(integer) -> integer }
+struct Made { count: integer }
+
+fn mk(m: &Made, n: integer) -> Button {
+  m.count += 1;
+  Button { n: n, click: save }
+}
+fn panel(m: &Made) -> Panel { Panel { ok: mk(m, 4), name: "p" } }
+fn fresh(self: Button) -> Button { Button { n: self.n + 1, click: self.click } }
+fn itself(self: Button) -> Button { self }
+fn counter(k: integer) -> Counter { Counter { n: k, add: |x| { x + k } } }
+
+fn test_a_call() {
+  m = Made { count: 0 };
+  assert(mk(m, 1).click() == "saved" && m.count == 1, "a call: {m.count}");
+  assert((mk(m, 1)).twice(5) == 10 && m.count == 2, "in brackets: {m.count}");
+  assert((panel(m).ok).click() == "saved" && m.count == 3, "a part of its answer: {m.count}");
+  b = mk(m, 2);
+  assert(b.fresh().click() == "saved", "a method that makes one");
+  assert(b.itself().twice(6) == 12, "a method that answers its own");
+}
+
+fn test_a_literal() {
+  assert(Button { n: 1 }.click() == "nothing", "the default");
+  assert(Button { n: 1, click: save }.click() == "saved", "a name");
+  k = 7;
+  assert(Counter { n: 1, add: |x| { x * k } }.add(3) == 21, "a closure");
+}
+
+fn test_a_value_just_read() {
+  assert(("{{n:5}}" as Button).click() == "nothing", "`as`");
+  assert(Button.parse("{{n:5,click:\"save\"}}").click() == "saved", "`parse`");
+  assert(Button.parse(json_parse("{{\"n\":5}}")).twice(4) == 8, "`parse` of a JsonValue");
+}
+
+fn test_a_choice() {
+  a = Button { n: 1, click: save };
+  b = Button { n: 2 };
+  assert((if a.n > 1 { a } else { b }).click() == "nothing", "an `if`");
+  c: Button? = a;
+  assert((c ?? b).click() == "saved", "a `??`");
+  c = null;
+  assert((c ?? b).click() == "nothing", "its other side");
+}
+
+fn test_a_field_that_holds_a_closure() {
+  assert(counter(3).add(4) == 7, "a call");
+  assert((counter(3)).add(5) == 8, "in brackets");
+  t = 0;
+  for i in 0..4 {
+    t += (counter(i)).add(1);
+  }
+  assert(t == 10, "each round its own: {t}");
+}
