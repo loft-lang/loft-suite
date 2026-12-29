@@ -1,0 +1,117 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3405 — `@FR-Col-Group`: a write to a collection of a struct enum's value reaches the group of the
+// variant the value is, and touches nothing where that variant has no group.
+//
+// Axes this file MOVES:  the variant (`B` groups `es` with `by_k`; `C` keeps `es` at the same place with
+//   plain fields behind it; `F` has the group at another place); the holder (a variable, a field, an
+//   element, a match binding); the write (append, element, `remove`, `insert`, `#remove`, a whole list,
+//   `[]`, a named vector, a keyed `null`).
+// Axes it HOLDS FIXED:   the element type and its key; the start of two records, 7 and 9.
+//
+// @falsified-at: 1381388e3d — the assert `set 0` reads `B 11,9 2:9, not B 11,9 2:9b`; on `C` the same write
+//   changed the plain field behind the vector.
+//   CHANNEL: the assert.
+//   ARMED: no instrument.
+//   WITNESS: every line but the appends.
+//   HOLDS: `D`, which has no collection.
+struct E { k: integer, n: text }
+enum S {
+  B { es: vector<E>, by_k: hash<E[k]> },
+  C { es: vector<E>, q: integer, t: text, r: integer },
+  F { w: integer, es: vector<E>, by_k: hash<E[k]> },
+  D { x: integer }
+}
+struct Holder { n: integer, s: S }
+
+fn two() -> vector<E> { [E { k: 7, n: "a" }, E { k: 9, n: "b" }] }
+
+fn made(which: integer) -> S {
+  if which == 0 {
+    return B { es: two(), by_k: [] };
+  }
+  if which == 1 {
+    return C { es: two(), q: 5, t: "keep", r: 6 };
+  }
+  if which == 2 {
+    return F { w: 8, es: two(), by_k: [] };
+  }
+  D { x: 3 }
+}
+
+fn keys(es: const vector<E>) -> text { [for e in es { "{e.k}" }].join(",") }
+
+fn found(h: const hash<E[k]>) -> text { "{len(h)}:{if h[7] != null { "7" } else { "" }}{if h[9] != null { "9" } else { "" }}{if h[11] != null { "b" } else { "" }}" }
+
+fn sh(v: S) -> text {
+  match v {
+    B { es, by_k } => "B {keys(es)} {found(by_k)}",
+    C { es, q, t, r } => "C {keys(es)} {q} {t} {r}",
+    F { w, es, by_k } => "F {w} {keys(es)} {found(by_k)}",
+    D { x } => "D {x}"
+  }
+}
+
+fn check(what: text, which: integer, got: text, es: text, by: text) {
+  want = if which == 0 { "B {es} {by}" } else if which == 1 { "C {es} 5 keep 6" } else if which == 2 { "F 8 {es} {by}" } else { "D 3" };
+  assert(got == want, "{what} {which}: {got}, not {want}");
+}
+
+fn main() {
+  held = [E { k: 11, n: "c" }, E { k: 7, n: "d" }];
+  for i in 0..4 {
+    add = made(i);
+    add.es += [E { k: 11, n: "c" }];
+    check("add", i, sh(add), "7,9,11", "3:79b");
+    set = made(i);
+    set.es[0] = E { k: 11, n: "c" };
+    check("set", i, sh(set), "11,9", "2:9b");
+    drop = made(i);
+    drop.es.remove(0);
+    check("drop", i, sh(drop), "9", "1:9");
+    ins = made(i);
+    ins.es.insert(0, E { k: 11, n: "c" });
+    check("ins", i, sh(ins), "11,7,9", "3:79b");
+    loop_drop = made(i);
+    for e in loop_drop.es { if e.k == 9 { e#remove; } }
+    check("loop_drop", i, sh(loop_drop), "7", "1:7");
+    whole = made(i);
+    whole.es = [E { k: 11, n: "c" }];
+    check("whole", i, sh(whole), "11", "1:b");
+    named = made(i);
+    named.es = held;
+    check("named", i, sh(named), "11,7", "2:7b");
+    emptied = made(i);
+    emptied.es = [];
+    check("emptied", i, sh(emptied), "", "0:");
+    // Through a field of a struct, and through an element.
+    h = Holder { n: 2, s: made(i) };
+    h.s.es[1] = E { k: 11, n: "c" };
+    h.s.es.remove(0);
+    check("field", i, sh(h.s), "11", "1:b");
+    assert(h.n == 2, "the field beside it: {h.n}");
+    vs = [made(3), made(i), made(3)];
+    at = 1;
+    vs[at].es[0] = E { k: 11, n: "c" };
+    vs[at].es += [E { k: 7, n: "d" }];
+    check("element", i, sh(vs[1]), "11,9,7", "3:79b");
+    assert(sh(vs[0]) == "D 3" && sh(vs[2]) == "D 3", "the elements beside it");
+    // Through a binding.
+    m = made(i);
+    match m {
+      B { es } => es[0] = E { k: 11, n: "c" },
+      C { es } => es[0] = E { k: 11, n: "c" },
+      F { es } => es[0] = E { k: 11, n: "c" },
+      _ => {}
+    }
+    check("binding", i, sh(m), "11,9", "2:9b");
+  }
+
+  // The keyed member is the vector's index in `B` and `F`, and no member of `C`.
+  k = made(0);
+  if k is B { by_k } {
+    by_k[7] = null;
+  }
+  check("keyed null", 0, sh(k), "9", "1:9");
+}
