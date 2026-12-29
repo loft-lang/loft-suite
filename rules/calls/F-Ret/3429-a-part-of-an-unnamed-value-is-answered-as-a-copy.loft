@@ -1,0 +1,115 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// Its rule: `@FR-F-Ret`, crossed with `@FR-B-Copy` and `@FR-H-FreeTwice`.
+// A function that reads its answer out of a value it builds there answers a record of its own: the
+// value, named or not, is released behind the copy.
+//
+// Axes it MOVES: the part (an element of a list, a member two deep in a call's answer, a member of an
+//   element); the value named first in a block, or not named; a local bound whole, to an `if` or to a
+//   `match`, the part in the first arm or in the last; answered at the tail, or by a `return` ahead of
+//   it; the local read where it stands instead of answered, or built over in a later pass of a loop.
+// Axes it HOLDS: the record holds a list.
+//
+// @falsified-at: ba163d5d27 — "a store was freed twice"
+//   CHANNEL: the store checks and the asserts; both backends.
+//   WITNESS: the local is the caller's buffer though an arm hands it a part, the list is released ahead
+//     of the copy out of it, a `match` forgets what its last arm lends, or a literal is built over a part.
+//   HOLDS: the element of a list answered by a `return` ahead of the tail.
+// @catches: LOFT_NO_VIEWED_TAIL_RELEASE — the list is released ahead of the copy of its element.
+// @catches: LOFT_NO_UNNAMED_PART_COPY — the local is the caller's buffer and is bound to a part.
+// @catches: LOFT_NO_OWNED_REBUILD — the literal of a later pass is built in the store of the part.
+// @catches: LOFT_NO_MATCH_ARM_PART_DEP — the match's local owns what its last arm only lends.
+
+struct K { n: integer, s: vector<integer> }
+struct Ex { tp: K, n: integer }
+struct Ey { e: Ex, z: integer }
+
+fn mk(n: integer) -> K { K { n: n, s: [n] } }
+fn ex(tp: K) -> Ex { Ex { tp: tp, n: 1 } }
+fn ey(tp: K) -> Ey { Ey { e: ex(tp), z: 1 } }
+fn show(k: K) -> text { "{k.n} {k.s}" }
+
+fn element(c: boolean) -> K { ft = if c { [mk(5)][0]! } else { mk(6) }; ft }
+fn two_deep(c: boolean) -> K { ft = if c { mk(6) } else { ey(mk(5)).e.tp }; ft }
+fn beside_a_local(c: boolean) -> K { v = mk(6); ft = if c { ey(mk(5)).e.tp } else { v }; ft }
+fn whole() -> K { ft = ey(mk(5)).e.tp; ft }
+fn whole_element() -> K { ft = [mk(5)][0]!; ft }
+fn early(c: boolean) -> K {
+  ft = if c { [ex(mk(5))][0]!.tp } else { mk(6) };
+  if c { return ft; }
+  ft.n = 8;
+  ft
+}
+
+fn named() -> K { t = [mk(5), mk(1)]; t[0]! }
+fn named_in_an_arm(c: boolean) -> K { if c { t = [mk(5), mk(1)]; t[0]! } else { mk(6) } }
+fn named_and_bound(c: boolean) -> K {
+  ft = if c { t = [ex(mk(5))]; t[0]!.tp } else { mk(6) };
+  ft
+}
+
+fn matched(i: integer) -> K { ft = match i { 0 => { mk(6) }, _ => { ey(mk(5)).e.tp } }; ft }
+fn matched_element(i: integer) -> K { ft = match i { 0 => { mk(6) }, _ => { [ex(mk(5))][0]!.tp } }; ft }
+fn matched_first(i: integer) -> K { ft = match i { 0 => { [mk(6)][0]! }, _ => { mk(5) } }; ft }
+fn matched_and_read(i: integer) -> integer {
+  ft = match i { 0 => { mk(6) }, _ => { ey(mk(5)).e.tp } };
+  ft.n + ft.s[0]!
+}
+
+#test
+fn test_a_choice() {
+  for i in 0..4 {
+    c = i % 2 == 0;
+    want = if c { "5 [5]" } else { "6 [6]" };
+    other = if c { "6 [6]" } else { "5 [5]" };
+    assert(show(element(c)) == want, "element {i}: {show(element(c))}");
+    assert(show(two_deep(c)) == other, "two deep {i}: {show(two_deep(c))}");
+    assert(show(beside_a_local(c)) == want, "a local {i}: {show(beside_a_local(c))}");
+  }
+}
+
+#test
+fn test_a_local_bound_whole() {
+  a = whole();
+  b = whole_element();
+  a.s += [1];
+  assert(show(a) == "5 [5,1]" && show(b) == "5 [5]", "{show(a)} {show(b)}");
+}
+
+#test
+fn test_a_return_ahead() {
+  assert(show(early(true)) == "5 [5]" && show(early(false)) == "8 [6]", "{show(early(true))} {show(early(false))}");
+}
+
+#test
+fn test_named_first() {
+  a = named();
+  a.s += [2];
+  assert(show(a) == "5 [5,2]" && show(named()) == "5 [5]", "{show(a)}");
+  for i in 0..4 {
+    want = if i % 2 == 0 { "5 [5]" } else { "6 [6]" };
+    assert(show(named_in_an_arm(i % 2 == 0)) == want, "arm {i}: {show(named_in_an_arm(i % 2 == 0))}");
+    assert(show(named_and_bound(i % 2 == 0)) == want, "bound {i}: {show(named_and_bound(i % 2 == 0))}");
+  }
+}
+
+#test
+fn test_a_match() {
+  for i in 0..2 {
+    want = if i == 0 { "6 [6]" } else { "5 [5]" };
+    assert(show(matched(i)) == want, "last {i}: {show(matched(i))}");
+    assert(show(matched_element(i)) == want, "element {i}: {show(matched_element(i))}");
+    assert(show(matched_first(i)) == want, "first {i}: {show(matched_first(i))}");
+    assert(matched_and_read(i) == if i == 0 { 12 } else { 10 }, "read {i}: {matched_and_read(i)}");
+  }
+}
+
+#test
+fn test_built_over() {
+  ft = mk(4);
+  for i in 0..4 {
+    if i % 2 == 0 { ft = K { n: 5, s: [5] }; } else { ft = ey(mk(6)).e.tp; }
+    assert(show(ft) == if i % 2 == 0 { "5 [5]" } else { "6 [6]" }, "pass {i}: {show(ft)}");
+  }
+}
