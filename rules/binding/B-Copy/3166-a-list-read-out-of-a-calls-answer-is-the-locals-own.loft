@@ -1,0 +1,82 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// Its rule: `@FR-B-Copy`, crossed with `@FR-H-FreeTwice` and `@FR-O-Complete`.
+// A list read out of the record a call answers, `w = mb(7).xs`, is the local's own once the local
+// is added to or bound again: it answers what `m = mb(7); w = m.xs` does, and every store is
+// released once.
+//
+// Axes it MOVES: what follows the bind (an add of an element or a list, a second bind, passes of a
+//   loop, a branch); how deep the list lies (one, two and three members); an arm of an `if`; and
+//   the local answered or read here.
+// Axes it HOLDS: the element is an integer; the call answers a record of its own.
+//
+// @falsified-at: ba163d5d27 — "a store was freed twice"
+//   CHANNEL: the store checks, both backends.
+//   WITNESS: `w` is answered as the caller's list and names a record the frame releases.
+//   HOLDS: a list that is bound once and only read.
+// @catches: LOFT_NO_ARM_MEMBER_COPY — a list read out of a call's answer in one arm views a temporary.
+
+struct Bx { xs: vector<integer>, n: integer }
+struct Two { n: integer, a: Bx }
+struct Thr { n: integer, t: Two }
+
+fn mb(x: integer) -> Bx { Bx { xs: [x, x], n: 3 } }
+fn mt(x: integer) -> Two { Two { a: mb(x), n: 1 } }
+fn mr(x: integer) -> Thr { Thr { t: mt(x), n: 1 } }
+
+fn added(x: integer) -> vector<integer> { w = mb(x).xs; w += [1]; w }
+fn joined(x: integer) -> vector<integer> { w = mb(x).xs; w += mb(x + 1).xs; w }
+fn maybe(x: integer) -> vector<integer> { w = mb(x).xs; if x > 3 { w += [2]; } w }
+fn deep(x: integer) -> vector<integer> { w = mr(x).t.a.xs; w += [1]; w }
+fn passes(x: integer) -> vector<integer> { w = [x]; for i in 0..3 { w = mt(x + i).a.xs; } w }
+fn deep_passes(x: integer) -> vector<integer> { w = [x]; for i in 0..3 { w = mr(x + i).t.a.xs; w += [i]; } w }
+fn arm(x: integer) -> vector<integer> { w = if x > 3 { mt(x).a.xs } else { [x] }; w += [4]; w }
+fn arms(x: integer) -> vector<integer> {
+  a = [x];
+  w = [0];
+  for i in 0..x { w = if i % 2 == 0 { mb(i).xs } else { a }; w += [9]; }
+  w
+}
+
+#test
+fn test_an_add() {
+  assert("{added(7)} {added(8)}" == "[7,7,1] [8,8,1]", "{added(7)}");
+  assert("{joined(7)}" == "[7,7,8,8]", "{joined(7)}");
+  assert("{deep(7)}" == "[7,7,1]", "{deep(7)}");
+}
+
+#test
+fn test_an_add_in_a_branch() {
+  assert("{maybe(7)} {maybe(2)}" == "[7,7,2] [2,2]", "{maybe(7)} {maybe(2)}");
+}
+
+#test
+fn test_two_deep_in_a_loop() {
+  assert("{passes(7)} {passes(1)}" == "[9,9] [3,3]", "{passes(7)}");
+}
+
+#test
+fn test_three_deep_in_a_loop() {
+  assert("{deep_passes(7)}" == "[9,9,2]", "{deep_passes(7)}");
+}
+
+#test
+fn test_an_arm() {
+  assert("{arm(7)} {arm(2)}" == "[7,7,4] [2,4]", "{arm(7)} {arm(2)}");
+}
+
+#test
+fn test_an_arm_beside_a_local() {
+  assert("{arms(3)} {arms(4)}" == "[2,2,9] [4,9]", "{arms(3)} {arms(4)}");
+}
+
+#test
+fn test_read_here() {
+  for x in 5..8 {
+    w = mb(x).xs;
+    w += [1];
+    w[0] = 3;
+    assert("{w}" == "[3,{x},1]", "{w}");
+  }
+}
