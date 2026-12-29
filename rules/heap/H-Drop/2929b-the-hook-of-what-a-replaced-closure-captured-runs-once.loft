@@ -1,0 +1,79 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// THE HOOK OF WHAT A REPLACED CLOSURE CAPTURED RUNS ONCE, WHERE THE CLOSURE ENDS (`@FR-H-Drop`,
+// `@FR-L-CapOwn`), also where the captured name gets a new value or is read after the replacement.
+//
+// @falsified-at: 4f46e552e7 — interpret exit 1 -> 0, native exit 1 -> 0
+// CHANNEL: the exit code (a second free); the trace of the hooks, asserted.
+// ARMED: the leak check.
+// WITNESS: the paths that do not reach the call.
+// HOLDS: the order of hooks that run at one end of a pass; one captured value for each closure.
+// @catches: LOFT_NO_REPLACED_BUILD_LET_GO
+
+struct Dr { n: integer }
+
+operator drop(self: Dr) { put("{file(trace_path()).content() ?? ""}{self.n} "); }
+
+fn trace_path() -> text { "loft_2929_replaced_trace.tmp" }
+
+fn put(s: text) {
+  bytes: vector<u8> = [];
+  for c in s { bytes += [c as u8 ?? 0]; }
+  assert(write_bytes(trace_path(), bytes), "the trace is written");
+}
+
+fn say(n: integer) { put("{file(trace_path()).content() ?? ""}={n} "); }
+
+fn made(n: integer) -> fn() -> integer { d = Dr { n: n }; fn() -> integer { d.n } }
+
+fn told(want: text, shape: text) {
+  got = file(trace_path()).content() ?? "";
+  put("");
+  assert_eq(got, want, shape);
+}
+
+fn a_new_value(c: integer) {
+  r = Dr { n: 7 };
+  f = fn() -> integer { r.n };
+  if c == 1 { f = made(2); } else if c == 2 { f = made(3); }
+  r = Dr { n: 9 };
+  say(f() * 100 + r.n);
+}
+
+fn read_after(c: integer) -> fn() -> integer {
+  r = Dr { n: 7 };
+  f = fn() -> integer { r.n };
+  if c == 1 { f = made(2); }
+  say(r.n);
+  f
+}
+
+fn kept(c: integer) { g = read_after(c); say(g()); }
+
+fn in_passes(c: integer) {
+  for i in 0..2 {
+    r = Dr { n: 5 + i };
+    f = fn() -> integer { r.n };
+    if c == i { f = made(2); }
+    r = Dr { n: 9 };
+    say(f() * 100 + r.n);
+  }
+}
+
+#test
+fn each_hook_runs_once() {
+  put("");
+  a_new_value(0); told("=709 7 9 ", "a new value, not replaced");
+  a_new_value(1); told("=209 2 7 9 ", "a new value, replaced");
+  a_new_value(2); told("=309 3 7 9 ", "a new value, replaced in the other arm");
+  kept(0); told("=7 =7 7 ", "answered, not replaced");
+  kept(1); told("=7 7 =2 2 ", "answered, replaced");
+  in_passes(0);
+  // The first pass ends three values at once; no rule says in which order.
+  got = file(trace_path()).content() ?? "";
+  put("");
+  assert_eq(len(got), len("=209 2 9 5 =609 6 9 "), "two passes, the first replaced: {got}");
+  for hook in [" 2 ", " 5 ", " 6 "] { assert(got.contains(hook), "the hook of{hook}in {got}"); }
+  in_passes(9); told("=509 5 9 =609 6 9 ", "two passes, none replaced");
+}
