@@ -1,0 +1,72 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// @C220, @FR-L-CapOwn — a call does not put a closure in what outlives the one it calls: that one is
+// released first (loft#3402).
+//
+// Axes this file MOVES:  how the struct gets it (the call's answer, a `&` parameter, a function's own
+//                        answer), the block (an `if`, a loop, a `match` arm), whether the closure has a name.
+// Axes it HOLDS FIXED:   the struct is from outside the block.  The ways out: `3402b-…`.
+//
+// @catches: LOFT_NO_OUTLIVED_CLOSURE_REFUSAL
+// @falsified-at: eb8269ea77 — interpret exit 1 -> 0, expectations FAIL/5 -> 0/5, native exit 1 -> 0, expectations FAIL/5 -> 0/5
+// CHANNEL: the expected errors.
+// ARMED: no instrument.
+// WITNESS: the control compiles these functions, and `o.h()` reads a released store.
+// HOLDS: the ways out, in the file beside this one.
+
+struct P { a: integer }
+struct H { h: fn() -> integer }
+fn made(j: integer) -> fn() -> integer { p = P { a: j }; fn() -> integer { p.a } }
+fn held(f: fn() -> integer) -> H { H { h: fn() -> integer { f() } } }
+fn fill(o: &H, f: fn() -> integer) { o.h = fn() -> integer { f() }; }
+
+fn in_if(c: boolean) -> integer {
+  o = H { h: fn() -> integer { 0 } };
+  if c {
+    f = made(5);
+    // @EXPECT_ERROR: `o` is from outside the block of `f`, so it cannot keep a closure that calls `f`: that one is released at the block's end — bind `f` first beside `o`, ahead of the block
+    o = held(f);
+  }
+  o.h()
+}
+
+fn in_loop() -> integer {
+  o = H { h: fn() -> integer { 0 } };
+  for i in 0..3 {
+    f = made(i);
+    // @EXPECT_ERROR: `o` is from outside the block of `f`
+    fill(o, f);
+  }
+  o.h()
+}
+
+fn unnamed(c: boolean) -> integer {
+  o = H { h: fn() -> integer { 0 } };
+  if c {
+    // @EXPECT_ERROR: `o` is from outside this block, so it cannot keep a closure that calls one made here: that one is released at the block's end — give it a name that is bound first beside `o`
+    o = held(made(5));
+  }
+  o.h()
+}
+
+fn in_arm(n: integer) -> integer {
+  o = H { h: fn() -> integer { 0 } };
+  match n {
+    1 => {
+      f = made(5);
+      // @EXPECT_ERROR: `o` is from outside the block of `f`
+      o = held(f);
+    },
+    _ => {}
+  }
+  o.h()
+}
+
+fn answered() -> H {
+  f = made(5);
+  // @EXPECT_ERROR: what this function answers cannot keep a closure that calls `f`: that one is released when this function ends — make it in the caller, beside what keeps it, and take it as a parameter (`f: fn(…)`)
+  held(f)
+}
+
+fn main() { println("{in_if(true)} {in_loop()} {unnamed(true)} {in_arm(1)} {answered().h()}"); }
