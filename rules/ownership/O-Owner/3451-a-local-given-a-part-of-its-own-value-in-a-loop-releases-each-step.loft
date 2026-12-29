@@ -1,0 +1,86 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// Its rule: `@FR-O-Owner`, crossed with `@FR-B-Copy` and `@FR-O-Buffer`.
+// A local given a part of its own value, in one arm of a branch in a loop, owns the copy it takes,
+// and every step releases the copy of the step before.
+//
+// Axes it MOVES: a struct or an enum; an `if` or a `match`; the part read with `!` where it stands, or
+//   answered by a call; the walk read in place or answered; one step, or one more than the value is deep.
+// Axes it HOLDS: the part is an element of a list of the record's own type; the loop is a `for`.
+//
+// @falsified-at: eb8269ea77 — "5 stores not freed at program exit" (`test_a_struct` on `--native`)
+//   CHANNEL: the leak check; `--native` for the parts read where they stand.
+//   ARMED: `LOFT_NATIVE_LEAK_CHECK=1` and `LOFT_LEAK_CHECK=1`; without them every assert holds.
+//   WITNESS: the copy of a step is made in a fresh store, and the store of the step before is let go
+//     of without a release.
+//   HOLDS: a walk of one step.
+// @catches: LOFT_C_ALIASED_PRIOR_KEEP — the C writer releases nothing where a copy left its store.
+
+struct Node { n: integer, kids: vector<Node> }
+enum Tree { Leaf { n: integer }, Fork { d: integer, kids: vector<Tree> }, Empty }
+
+fn deep(k: integer) -> Node { Node { n: k, kids: if k == 0 { [] } else { [deep(k - 1)] } } }
+fn tall(k: integer) -> Tree { if k == 0 { return Leaf { n: 5 }; } Fork { d: k, kids: [tall(k - 1)] } }
+fn same(t: Tree) -> Tree { t }
+
+fn down(depth: integer, steps: integer) -> text {
+  cur = deep(depth);
+  seen = "";
+  for _ in 0..steps {
+    cur = if len(cur.kids) > 0 { cur.kids[0]! } else { Node { n: 9, kids: [] } };
+    seen += "{cur.n}{len(cur.kids)} ";
+  }
+  seen
+}
+
+fn at(depth: integer, steps: integer) -> Node {
+  cur = deep(depth);
+  for _ in 0..steps {
+    cur = if len(cur.kids) > 0 { cur.kids[0]! } else { Node { n: 9, kids: [] } };
+  }
+  cur
+}
+
+fn fall(depth: integer, steps: integer) -> text {
+  cur = tall(depth);
+  seen = "";
+  for _ in 0..steps {
+    cur = match cur { Fork { d: _, kids } => kids[0]!, _ => Empty };
+    seen += "{cur} ";
+  }
+  seen
+}
+
+fn top(depth: integer, steps: integer) -> Tree {
+  cur = tall(depth);
+  for _ in 0..steps {
+    cur = if cur is Fork { same(cur.kids[0]!) } else { Empty };
+  }
+  cur
+}
+
+fn test_a_struct() {
+  assert(down(6, 6) == "51 41 31 21 11 00 ", down(6, 6));
+  assert(down(1, 1) == "00 ", down(1, 1));
+  assert(down(1, 2) == "00 90 ", down(1, 2));
+}
+
+fn test_a_struct_answered() {
+  r = at(4, 3);
+  assert(r.n == 1 && len(r.kids) == 1 && r.kids[0]!.n == 0, "{r}");
+  s = at(1, 3);
+  assert(s.n == 9 && len(s.kids) == 0, "{s}");
+}
+
+fn test_an_enum() {
+  assert(fall(2, 1) == "Fork {{d:1,kids:[Leaf {{n:5}}]}} ", fall(2, 1));
+  assert(fall(3, 3) == "Fork {{d:2,kids:[Fork {{d:1,kids:[Leaf {{n:5}}]}}]}} Fork {{d:1,kids:[Leaf {{n:5}}]}} Leaf {{n:5}} ", fall(3, 3));
+  assert(fall(1, 3) == "Leaf {{n:5}} Empty {{}} Empty {{}} ", fall(1, 3));
+}
+
+fn test_an_enum_answered() {
+  assert("{top(2, 2)}" == "Leaf {{n:5}}", "{top(2, 2)}");
+  assert("{top(3, 1)}" == "Fork {{d:2,kids:[Fork {{d:1,kids:[Leaf {{n:5}}]}}]}}", "{top(3, 1)}");
+  assert("{top(1, 2)}" == "Empty {{}}", "{top(1, 2)}");
+}
