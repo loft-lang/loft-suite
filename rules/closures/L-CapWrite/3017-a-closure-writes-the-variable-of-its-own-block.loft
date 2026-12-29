@@ -1,0 +1,128 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3017, `@FR-L-CapWrite`, `@FR-B-Scope` — A CLOSURE WRITES THE VARIABLE OF ITS OWN BLOCK.  A
+// name bound again after its block ended is another variable, so what a closure writes to it lands
+// in the variable the closure captured, whatever the earlier block bound under that name and
+// whatever a closure of that block wrote.
+//
+// Values by hand, each function answering both blocks:
+//   after_a_link       `q` links to `n`, 1; then the closure sets 7            -> "1 7"
+//   after_a_text       "a"; then 7                                            -> "a 7"
+//   two_writers        each closure writes its own block's `q`                -> "6 7"
+//   in_two_loops       i + 10 for 0, 1; then "t{i}" + "x"                     -> "10 11 t0x t1x "
+//   between_two_plain  3; the closure sets 7; 4                               -> "3 7 4"
+//   nested             "a" + "b"; 2 + 5 + 5 by a lambda in the closure        -> "ab 12"
+//   kept_in_a_field    3 + 1, 4 + 1, `q` 5; 100 + 1, 101 + 1, `q` 102         -> "4 5 5 101 102 102"
+//   lists_and_records  [1,2]; [4,5,6,7]; {v:[9,8]}; "zw"                      -> each its own
+//   returned(1..3)     a `return` out of each block                           -> "4", "xy", "end!"
+//
+// Axes it MOVES: what the ended binding held (a link, a number, a text, a list, a record); whether a
+// closure captured it, read it or wrote it; what the later closure writes and how (`=`, `+=`, a
+// lambda nested in it, one kept in a field); the block (an `if`, a loop, the function's own); how
+// the block is left.
+// Axes it HOLDS FIXED: the closure is called in the block that built it; one writer per variable.
+//
+// @falsified-at: 1f125c6a10 — `loft --tests` on each backend: "captured by 2 closures"
+//   refuses the file; run one function at a time `after_a_link` answers "1 2" and
+//   `after_a_text` crashes the interpreter and is refused by `--native`.
+//   CHANNEL: the asserts, and the refusal.
+//   ARMED: the leak gate.
+//   WITNESS: expected 1 7, got 1 2.
+//   HOLDS: every assert and the leak gate on both backends.
+
+struct K { f: fn(integer) -> integer }
+struct R { v: vector<integer> }
+
+fn after_a_link(s: integer) -> text {
+  t = "";
+  n = s;
+  if s == 1 { q = &n; t += "{q} "; }
+  if s == 1 { q = 2; f = fn() { q = 7; }; f(); t += "{q}"; }
+  t
+}
+
+fn after_a_text(s: integer) -> text {
+  t = "";
+  if s == 1 { q = "a"; t += "{q} "; }
+  if s == 1 { q = 2; f = fn() { q = 7; }; f(); t += "{q}"; }
+  t
+}
+
+fn two_writers(s: integer) -> text {
+  t = "";
+  if s == 1 { q = 3; f = fn() { q = 6; }; f(); t += "{q} "; }
+  if s == 1 { q = 2; f = fn() { q = 7; }; f(); t += "{q}"; }
+  t
+}
+
+fn in_two_loops(n: integer) -> text {
+  t = "";
+  for i in 0..n { q = i; f = fn() { q += 10; }; f(); t += "{q} "; }
+  for i in 0..n { q = "t{i}"; f = fn() { q += "x"; }; f(); t += "{q} "; }
+  t
+}
+
+fn between_two_plain(s: integer) -> text {
+  t = "";
+  if s == 1 { q = 3; t += "{q} "; }
+  if s == 1 { q = 2; f = fn() { q = 7; }; f(); t += "{q} "; }
+  if s == 1 { q = 4; t += "{q}"; }
+  t
+}
+
+fn nested(s: integer) -> text {
+  t = "";
+  if s == 1 { q = "a"; g = fn() { q += "b"; }; g(); t += "{q} "; }
+  if s == 1 { q = 2; f = fn() { h = fn() { q += 5; }; h(); h(); }; f(); t += "{q}"; }
+  t
+}
+
+fn kept_in_a_field(s: integer) -> text {
+  t = "";
+  if s == 1 { q = 3; k = K { f: fn(n: integer) -> integer { q += n; q } }; t += "{k.f(1)} {k.f(1)} {q} "; }
+  if s == 1 { q = 100; k = K { f: fn(n: integer) -> integer { q += n; q } }; t += "{k.f(1)} {k.f(1)} {q}"; }
+  t
+}
+
+fn lists_and_records(s: integer) -> text {
+  t = "";
+  if s == 1 { q = [1, 2]; f = fn() -> integer { len(q) }; t += "{f()} {q} "; }
+  if s == 1 { q = [4, 5, 6]; f = fn() { q += [7]; }; f(); t += "{q} "; }
+  if s == 1 { q = R { v: [9] }; f = fn() { q.v += [8]; }; f(); t += "{q.v} "; }
+  if s == 1 { q: text = "z"; f = fn() { q += "w"; }; f(); t += "{q}"; }
+  t
+}
+
+fn returned(s: integer) -> text {
+  if s == 1 { q = 3; f = fn() { q = 4; }; f(); return "{q}"; }
+  if s == 2 { q = "x"; f = fn() { q += "y"; }; f(); return q; }
+  q = "end";
+  f = fn() { q += "!"; };
+  f();
+  q
+}
+
+fn same(got: text, want: text) {
+  assert(got == want, "expected {want}, got {got}");
+}
+
+fn test_the_write_lands_in_its_own_blocks_variable() {
+  same(after_a_link(1), "1 7");
+  same(after_a_text(1), "a 7");
+  same(two_writers(1), "6 7");
+  same(in_two_loops(2), "10 11 t0x t1x ");
+  same(between_two_plain(1), "3 7 4");
+  same(nested(1), "ab 12");
+  same(kept_in_a_field(1), "4 5 5 101 102 102");
+  same(lists_and_records(1), "2 [1,2] [4,5,6,7] [9,8] zw");
+  same(returned(1), "4");
+  same(returned(2), "xy");
+  same(returned(3), "end!");
+}
+
+fn test_a_block_that_does_not_run_writes_nothing() {
+  same(two_writers(0), "");
+  same(kept_in_a_field(0), "");
+  same(in_two_loops(0), "");
+}
