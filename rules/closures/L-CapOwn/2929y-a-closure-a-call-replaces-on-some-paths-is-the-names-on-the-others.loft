@@ -1,0 +1,74 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A CLOSURE THAT A CALL'S CLOSURE REPLACES ON SOME PATHS IS ITS NAME'S ON THE OTHERS
+// (`@FR-L-CapOwn`), and the function still reads what it captured, or gives that a new value.
+//
+// @falsified-at: 4f46e552e7 — interpret exit 1 -> 0, native exit 1 -> 0
+// CHANNEL: the exit code (a second free, or a read of released memory); the answers, asserted.
+// ARMED: the leak check.
+// WITNESS: the paths that do not reach the call.
+// HOLDS: one closure written for each name; the name itself is not captured and has no second name.
+// @catches: LOFT_NO_REPLACED_BUILD_LET_GO
+struct R { a: integer }
+
+fn made(k: integer) -> fn() -> integer { r = R { a: k }; fn() -> integer { r.a } }
+fn twice(g: fn() -> integer) -> integer { g() + g() }
+// Records made here take the places of the ones released too early.
+fn noise() -> integer { p = R { a: 70 }; q = R { a: 71 }; s = R { a: 72 }; p.a + q.a + s.a }
+
+fn read_after(c: integer) -> fn() -> integer { r = R { a: 7 }; f = fn() -> integer { r.a }; if c == 1 { f = made(2); } assert_eq(r.a, 7, "read"); f }
+fn left_early(c: integer) -> fn() -> integer { r = R { a: 7 }; f = fn() -> integer { r.a }; if c == 1 { f = made(2); return f; } if c == 2 { return made(5); } assert_eq(r.a, 7, "read"); f }
+fn a_vector(c: integer) -> fn() -> integer { v = [7]; f = fn() -> integer { v[0]! }; if c == 1 { f = made(2); } assert_eq(len(v), 1, "read"); f }
+
+#test
+fn the_function_answers_the_name() {
+  for c in 0..3 {
+    f = read_after(c); g = left_early(c); h = a_vector(c);
+    assert_eq(noise(), 213, "noise");
+    assert_eq(f() * 100 + g() * 10 + h(), [777, 222, 757][c]!, "answered on path {c}");
+  }
+}
+
+fn one_if(c: integer) -> integer { r = R { a: 7 }; f = fn() -> integer { r.a }; if c == 1 { f = made(2); } r = R { a: 9 }; f() * 100 + r.a }
+fn two_ifs(c: integer) -> integer { r = R { a: 7 }; f = fn() -> integer { r.a }; if c == 1 { f = made(2); } if c == 2 { f = made(3); } r = R { a: 9 }; f() * 100 + r.a }
+fn in_an_else_if(c: integer) -> integer { r = R { a: 7 }; f = fn() -> integer { r.a }; if c == 1 { f = made(2); } else if c == 2 { return f(); } r = R { a: 9 }; f() * 100 + r.a }
+fn in_a_match(c: integer) -> integer { r = R { a: 7 }; f = fn() -> integer { r.a }; match c { 1 => { f = made(2); }, 2 => { f = made(3); }, _ => { } } r = R { a: 9 }; f() * 100 + r.a }
+fn in_a_value(c: integer) -> integer { r = R { a: 7 }; f = fn() -> integer { r.a }; x = if c == 1 { f = made(2); 1 } else { 3 }; r = R { a: 9 }; f() * 100 + r.a + x }
+fn beside_the_value(c: integer) -> integer { r = R { a: 7 }; f = fn() -> integer { r.a }; if c == 1 { f = made(2); r = R { a: 9 }; } f() * 100 + r.a }
+fn built_later(c: integer) -> integer { f = made(1); r = R { a: 7 }; if c > 0 { f = fn() -> integer { r.a }; if c == 2 { f = made(3); } } r = R { a: 9 }; f() * 100 + r.a }
+fn lent(c: integer) -> integer { r = R { a: 7 }; f = fn() -> integer { r.a }; if c == 1 { f = made(2); } r = R { a: 9 }; twice(f) * 100 + r.a }
+
+#test
+fn the_captured_name_gets_a_new_value() {
+  want = [[709, 209, 709], [709, 209, 309], [709, 209, 7], [709, 209, 309], [712, 210, 712], [707, 209, 707], [109, 709, 309], [1409, 409, 1409]];
+  for c in 0..3 {
+    got = [one_if(c), two_ifs(c), in_an_else_if(c), in_a_match(c), in_a_value(c), beside_the_value(c), built_later(c), lent(c)];
+    assert_eq(noise(), 213, "noise");
+    for g in got { assert_eq(g, want[g#index]![c]!, "shape {g#index} on path {c}"); }
+  }
+}
+
+fn two_names(c: integer) -> integer { r = R { a: 7 }; f = fn() -> integer { r.a }; g = fn() -> integer { r.a + 1 }; if c == 1 { f = made(2); } if c == 2 { g = made(3); } r = R { a: 9 }; f() * 100 + g() * 10 + r.a }
+
+#test
+fn two_names_over_one_value() {
+  assert_eq(two_names(0), 789, "neither replaced");
+  assert_eq(two_names(1), 289, "the first replaced");
+  assert_eq(two_names(2), 739, "the second replaced");
+}
+
+fn passes(c: integer) -> integer { n = 0; for i in 0..3 { r = R { a: 7 + i }; f = fn() -> integer { r.a }; if c == i { f = made(2); } r = R { a: 9 }; n += f() * 10 + r.a; } n }
+fn stopped(c: integer) -> integer { n = 0; for i in 0..3 { r = R { a: 7 + i }; f = fn() -> integer { r.a }; if i == 1 { n += f(); break; } if c == i { f = made(2); } r = R { a: 9 }; n += f() * 10 + r.a; } n }
+fn skipped(c: integer) -> integer { n = 0; for i in 0..3 { r = R { a: 7 + i }; f = fn() -> integer { r.a }; for j in 0..5 { if j == 2 { if i == 1 { i#continue; } break; } n += f(); } if c == i { f = made(2); } r = R { a: 9 }; n += f() * 10 + r.a; } n }
+fn left_inside(c: integer) -> integer { r = R { a: 7 }; f = fn() -> integer { r.a }; if c == 1 { f = made(2); } r = R { a: 9 }; for i in 0..3 { if i == c { return f() * 100 + r.a + i; } } 0 }
+
+#test
+fn in_a_loop() {
+  want = [[217, 207, 197], [37, 87, 87], [176, 226, 156], [709, 210, 711]];
+  for c in 0..3 {
+    got = [passes(c), stopped(c), skipped(c), left_inside(c)];
+    assert_eq(noise(), 213, "noise");
+    for g in got { assert_eq(g, want[g#index]![c]!, "loop {g#index} on path {c}"); }
+  }
+}
