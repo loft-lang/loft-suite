@@ -1,0 +1,73 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// @FR-L-CapOwn — a closure a function writes to its `&` parameter is its caller's from there on, and the
+// one the name held before is released (loft#3403).
+//
+// Axes this file MOVES:  what is written (a closure over the given one, the given one itself, a call's
+//                        answer, a local's, through a callee), where the write stands (last, ahead of
+//                        other statements), where the call is (the body, a block, a loop).
+// Axes it HOLDS FIXED:   the write is made on every run and nothing reads the parameter ahead of it.
+//
+// @falsified-at: eb8269ea77 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 2 assertion failures -> 0, native leaked kt=102 P×1, kt=105 __closure_made_0×1 -> clean
+// CHANNEL: the leak check, and the answers.
+// ARMED: the leak check.
+// WITNESS: the closure the name held before the call.
+// HOLDS: one `&` parameter is written, on every path.
+
+struct P { a: integer }
+struct H { h: fn() -> integer }
+fn made(j: integer) -> fn() -> integer { p = P { a: j }; fn() -> integer { p.a } }
+fn wrap(f: fn() -> integer) -> fn() -> integer { fn() -> integer { f() } }
+fn sets(l: &fn() -> integer, f: fn() -> integer) { l = fn() -> integer { f() + 1 }; }
+fn put(l: &fn() -> integer, f: fn() -> integer) { l = f; }
+fn setm(l: &fn() -> integer, j: integer) { l = made(j); }
+fn setw(l: &fn() -> integer, f: fn() -> integer) { l = wrap(f); }
+fn outer(l: &fn() -> integer, f: fn() -> integer) { sets(l, f); }
+fn named(l: &fn() -> integer, j: integer) { g = made(j); l = g; }
+fn early(l: &fn() -> integer, f: fn() -> integer) { l = f; if f() == 0 { return; } assert_eq(f(), 5, "read after the write"); }
+
+// Records made after the call take the places of the closures it freed.
+fn noise() -> integer { t = 0; for i in 0..4 { p = P { a: 70 + i }; q = P { a: p.a }; t += q.a; } t - 286 }
+
+fn over() -> integer { a = made(0); f = made(5); sets(a, f); noise() + a() }
+fn itself() -> integer { a = made(0); f = made(5); put(a, f); noise() + a() }
+fn of_call() -> integer { a = made(0); setm(a, 5); noise() + a() }
+fn wrapped() -> integer { a = made(0); f = made(5); setw(a, f); noise() + a() }
+fn through() -> integer { a = made(0); f = made(5); outer(a, f); noise() + a() }
+fn of_local() -> integer { a = made(0); named(a, 5); noise() + a() }
+fn ahead() -> integer { a = made(0); f = made(5); early(a, f); noise() + a() }
+
+fn test_in_the_body() {
+  assert_eq(over(), 6, "over");
+  assert_eq(itself(), 5, "itself");
+  assert_eq(of_call(), 5, "of_call");
+  assert_eq(wrapped(), 5, "wrapped");
+  assert_eq(through(), 6, "through");
+  assert_eq(of_local(), 5, "of_local");
+  assert_eq(ahead(), 5, "ahead");
+}
+
+fn loop_over() -> integer { a = made(0); for i in 0..3 { f = made(i + 3); sets(a, f); } noise() + a() }
+fn loop_itself() -> integer { a = made(0); for i in 0..3 { f = made(i + 3); put(a, f); } noise() + a() }
+fn loop_of_call() -> integer { a = made(0); for i in 0..3 { setm(a, i + 3); } noise() + a() }
+fn loop_through() -> integer { a = made(0); for i in 0..3 { f = made(i + 3); outer(a, f); } noise() + a() }
+fn block_over() -> integer { a = made(0); if noise() == 0 { f = made(5); sets(a, f); } noise() + a() }
+fn block_itself() -> integer { a = made(0); if noise() == 0 { f = made(5); put(a, f); } noise() + a() }
+
+fn test_in_a_block() {
+  assert_eq(loop_over(), 6, "loop_over");
+  assert_eq(loop_itself(), 5, "loop_itself");
+  assert_eq(loop_of_call(), 5, "loop_of_call");
+  assert_eq(loop_through(), 6, "loop_through");
+  assert_eq(block_over(), 6, "block_over");
+  assert_eq(block_itself(), 5, "block_itself");
+}
+
+fn shared() -> integer { a = made(0); f = made(5); put(a, f); g = a; noise() + a() + f() + g() }
+fn again() -> integer { a = made(0); f = made(5); put(a, f); a = made(6); noise() + a() + f() }
+
+fn test_more_names() {
+  assert_eq(shared(), 15, "three names of one closure");
+  assert_eq(again(), 11, "the name bound again");
+}
