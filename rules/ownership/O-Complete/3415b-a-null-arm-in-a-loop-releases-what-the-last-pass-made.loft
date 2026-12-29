@@ -1,0 +1,72 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// @FR-O-Complete — a loop writes `if c { null } else { mk(i) }` to a nullable place: on the pass that writes
+// null, the record a pass before it made is released.
+//
+// Axes this file MOVES:  the place (a struct's field in a literal, a field written later, a list's element), the
+//                        branch (`if`, its arms swapped, `else if`, `match`), the pass that writes null.
+// Axes it HOLDS FIXED:   the other arm is a call that makes a record.
+//
+// @catches: LOFT_NO_NULL_ARM_RELEASE
+// @falsified-at: eb8269ea77 — interpret leaked kt=103 T×7 -> clean, native leaked kt=103 T×1 -> clean
+// CHANNEL: the leak check.
+// ARMED: the leak check.
+// WITNESS: the record made on the pass ahead of the null.
+// HOLDS: the loop whose first pass writes null, which has nothing to release.
+
+struct T { k: integer, v: vector<integer> }
+struct H { f: T? }
+fn mk(k: integer) -> T { T { k: k, v: [k] } }
+fn key(t: T?) -> integer { if t == null { 0 } else { t.k + t.v[0]! } }
+
+fn literal(at: integer) -> integer {
+  t = 0;
+  for i in 0..4 { h = H { f: if i == at { null } else { mk(5 + i) } }; t = t * 100 + key(h.f); }
+  t
+}
+
+fn swapped(at: integer) -> integer {
+  t = 0;
+  for i in 0..4 { h = H { f: if i != at { mk(5 + i) } else { null } }; t = t * 100 + key(h.f); }
+  t
+}
+
+fn field_write(at: integer) -> integer {
+  t = 0;
+  for i in 0..4 { h = H { f: null }; h.f = if i == at { null } else { mk(5 + i) }; t = t * 100 + key(h.f); }
+  t
+}
+
+fn element(at: integer) -> integer {
+  t = 0;
+  for i in 0..4 { v: vector<T?> = [if i == at { null } else { mk(5 + i) }]; t = t * 100 + key(v[0]); }
+  t
+}
+
+fn matched(at: integer) -> integer {
+  t = 0;
+  for i in 0..4 { h = H { f: match i - at { 0 => null, 1 => mk(9), _ => mk(5 + i) } }; t = t * 100 + key(h.f); }
+  t
+}
+
+fn two_calls() -> integer {
+  t = 0;
+  for i in 0..4 { h = H { f: if i == 1 { null } else if i == 2 { mk(9) } else { mk(5 + i) } }; t = t * 100 + key(h.f); }
+  t
+}
+
+fn test_a_null_pass_after_a_call() {
+  assert_eq(literal(1), 10001416, "a field in a literal, the second pass");
+  assert_eq(literal(3), 10121400, "the last pass");
+  assert_eq(swapped(1), 10001416, "the arms swapped");
+  assert_eq(field_write(2), 10120016, "a field written later");
+  assert_eq(element(1), 10001416, "a list's element");
+  assert_eq(matched(1), 10001816, "a match");
+  assert_eq(two_calls(), 10001816, "two calls and a null");
+}
+
+fn test_a_null_pass_first() {
+  assert_eq(literal(0), 121416, "nothing to release");
+  assert_eq(element(0), 121416, "a list's element");
+}
