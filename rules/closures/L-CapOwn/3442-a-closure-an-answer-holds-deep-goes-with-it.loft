@@ -1,0 +1,79 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// @FR-L-CapOwn — a function that answers a closure made over one made over its parameter owns the closure it
+// is given with its answer, however the call names it (loft#3442).
+//
+// Axes this file MOVES:  how the function builds the chain (two calls, a lambda in a call, three deep, on one path
+//                        of two); what the caller hands it (a call's closure, a lambda, a name for another name, one made
+//                        over the pass's closure); what the pass does after the call.
+// Axes it HOLDS FIXED:   one name from outside the loop keeps the answer; the closure is read after the loop.
+//
+// @catches: LOFT_NO_NESTED_CLOSURE_MOVE
+// @falsified-at: 8653e6f52e — interpret exit 1 -> 0, leaked kt=102 P×3, kt=103 __closure_made_0×3, kt=109 __closure_plus_0×1, kt=110 __closure_beside_0×1 -> clean, native exit 1 -> 0, leaked kt=109 __closure_plus_0×3 -> clean
+// CHANNEL: the answers.
+// ARMED: the leak check.
+// WITNESS: the kept closure called after records made later took the place of the one it calls.
+// HOLDS: a closure read again after the call, in the file beside this one.
+
+struct P { a: integer }
+fn made(j: integer) -> fn() -> integer { p = P { a: j }; fn() -> integer { p.a } }
+fn wrap(f: fn() -> integer) -> fn() -> integer { fn() -> integer { f() } }
+fn nest(f: fn() -> integer) -> fn() -> integer { wrap(wrap(f)) }
+fn three(f: fn() -> integer) -> fn() -> integer { g = wrap(f); h = wrap(g); wrap(h) }
+fn plus(f: fn() -> integer, k: integer) -> fn() -> integer { wrap(fn() -> integer { f() + k }) }
+fn beside(f: fn() -> integer, k: integer) -> fn() -> integer { h = made(k); wrap(fn() -> integer { f() + h() }) }
+fn some(f: fn() -> integer, c: boolean) -> fn() -> integer { if c { wrap(wrap(f)) } else { wrap(f) } }
+fn maybe(f: fn() -> integer, c: boolean) -> fn() -> integer { if c { wrap(wrap(f)) } else { fn() -> integer { 6 } } }
+
+// Records made after the loop take the places of the closures it freed.
+fn noise() -> integer { t = 0; for i in 0..4 { p = P { a: 70 + i }; q = P { a: p.a }; t += q.a; } t - 286 }
+
+fn two_calls() -> integer { a = made(0); for i in 0..3 { f = made(i + 4); a = nest(f); } noise() + a() }
+fn three_deep() -> integer { a = made(0); for i in 0..3 { f = made(i + 4); a = three(f); } noise() + a() }
+fn a_lambda_in_the_call() -> integer { a = made(0); for i in 0..3 { f = made(i); a = plus(f, 4); } noise() + a() }
+fn over_two_closures() -> integer { a = made(0); for i in 0..3 { f = made(i); a = beside(f, 4); } noise() + a() }
+fn deep_on_the_last_pass() -> integer { a = made(0); for i in 0..3 { f = made(i + 4); a = some(f, i == 2); } noise() + a() }
+fn deep_on_the_first_passes() -> integer { a = made(0); for i in 0..3 { f = made(i + 4); a = some(f, i != 2); } noise() + a() }
+fn dropped_on_the_last_pass() -> integer { a = made(0); for i in 0..3 { f = made(i + 9); a = maybe(f, i != 2); } noise() + a() }
+fn a_lambda() -> integer { a = made(0); for i in 0..3 { k = i + 4; f = fn() -> integer { k }; a = nest(f); } noise() + a() }
+fn a_lambda_over_a_record() -> integer { a = made(0); for i in 0..3 { p = P { a: i + 4 }; f = fn() -> integer { p.a }; a = nest(f); } noise() + a() }
+fn a_lambda_unnamed() -> integer { a = made(0); for i in 0..3 { a = nest(fn() -> integer { i + 4 }); } noise() + a() }
+fn over_the_pass_closure() -> integer { a = made(0); for i in 0..3 { f = made(i + 4); b = wrap(f); a = nest(b); } noise() + a() }
+fn wrapped_again() -> integer { a = made(0); for i in 0..3 { f = made(i + 4); b = nest(f); a = wrap(b); } noise() + a() }
+fn bound_again_after() -> integer { a = made(0); t = 0; for i in 0..3 { f = made(i + 4); a = nest(f); f = made(9); t += f(); } noise() + a() + t }
+fn by_a_break() -> integer { a = made(0); for i in 0..5 { f = made(i + 4); a = nest(f); if i == 2 { break; } } noise() + a() }
+fn answered() -> fn() -> integer { a = made(0); for i in 0..3 { f = made(i + 4); a = nest(f); } a }
+fn once() -> integer { plus(made(2), 4)() + beside(made(2), 4)() + nest(made(1))() }
+
+fn test_the_call_builds_the_chain() {
+  assert_eq(two_calls(), 6, "two_calls");
+  assert_eq(three_deep(), 6, "three_deep");
+  assert_eq(a_lambda_in_the_call(), 6, "a_lambda_in_the_call");
+  assert_eq(over_two_closures(), 6, "over_two_closures");
+}
+
+fn test_deep_on_one_path() {
+  assert_eq(deep_on_the_last_pass(), 6, "deep_on_the_last_pass");
+  assert_eq(deep_on_the_first_passes(), 6, "deep_on_the_first_passes");
+  assert_eq(dropped_on_the_last_pass(), 6, "dropped_on_the_last_pass");
+}
+
+fn test_what_the_caller_hands_it() {
+  assert_eq(a_lambda(), 6, "a_lambda");
+  assert_eq(a_lambda_over_a_record(), 6, "a_lambda_over_a_record");
+  assert_eq(a_lambda_unnamed(), 6, "a_lambda_unnamed");
+  assert_eq(over_the_pass_closure(), 6, "over_the_pass_closure");
+  assert_eq(wrapped_again(), 6, "wrapped_again");
+}
+
+fn test_after_the_call() {
+  assert_eq(bound_again_after(), 33, "bound_again_after");
+  assert_eq(by_a_break(), 6, "by_a_break");
+  kept = answered();
+  assert_eq(noise() + kept(), 6, "answered");
+}
+
+fn test_out_of_a_loop() {
+  assert_eq(once(), 13, "once");
+}
