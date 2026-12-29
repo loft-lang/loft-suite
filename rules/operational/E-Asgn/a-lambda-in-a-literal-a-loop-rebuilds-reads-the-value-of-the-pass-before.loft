@@ -1,0 +1,140 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// @FR-E-Asgn, @FR-L-CapRebind — a local a loop gives a literal over and over reads, in a lambda of that
+// literal, what the pass before left in it (loft#3416).
+//
+// Axes this file MOVES:  what is rebuilt (a record, one with a list, an enum with fields as itself and as another
+//                        variant, that one outside a loop as well); where the lambda stands (a plain field, a list, both, a comprehension, one arm of
+//                        a branch, a literal that is one arm); how the loop is written (one, two nested, a pass that
+//                        skips the literal); who else holds the local (nobody, a second name, a second record rebuilt
+//                        beside it, a closure kept from the pass, a hook that counts the releases).
+// Axes it HOLDS FIXED:   the lambda ends with the call it is handed to; one capture; integers.
+//
+// Values hand-computed: each lambda answers the old value plus one.
+//
+// @catches: LOFT_NO_ENUM_LENT_TO_CALL
+// @catches: LOFT_NO_READ_REBUILD_LET_GO
+// @falsified-at: 8653e6f52e — interpret exit 1 -> 0, native exit 1 -> 0
+// CHANNEL: the assertions, then the leak gate.
+// ARMED: nothing.
+// WITNESS: from the second pass on the old value reads as zero, or as null in a list.
+// HOLDS: the first pass, and every form outside a loop (the cell beside this one).
+
+struct P { k: integer, b: vector<integer> }
+struct K { k: integer }
+enum E { A { k: integer }, B { k: integer, j: integer }, C { k: integer, b: vector<integer> } }
+fn once(f: fn(integer) -> integer) -> integer { f(1) }
+fn made() -> P { P { k: 2, b: [5, 6] } }
+fn num(e: E) -> integer { match e { A { k } => k, B { k, j } => j + k, C { k, b } => b[0] + k } }
+
+fn a_field() {
+  x = K { k: 2 };
+  for i in 0..3 { x = K { k: once(fn(a: integer) -> integer { x.k + a }) }; assert(x.k == 3 + i, "alone, pass {i}: {x}"); }
+  y = made();
+  for i in 0..3 { y = P { k: once(fn(a: integer) -> integer { y.k + a }), b: [i] }; assert(y.k == 3 + i, "beside a list, pass {i}: {y}"); }
+}
+
+fn a_list() {
+  x = made();
+  for i in 0..3 { x = P { k: i, b: [once(fn(a: integer) -> integer { x.b[0] + a })] }; assert(x.b[0] == 6 + i, "an item, pass {i}: {x}"); }
+  y = made();
+  for i in 0..3 { y = P { k: i, b: [for j in 0..2 { once(fn(a: integer) -> integer { y.b[0] + a }) + j }] }; assert("{y.b}" == "[{6 + i},{7 + i}]", "a comprehension, pass {i}: {y}"); }
+  z = made();
+  for i in 0..3 {
+    z = P { k: once(fn(a: integer) -> integer { z.k + a }), b: [once(fn(a: integer) -> integer { z.b[0] + a })] };
+    assert(z.k == 3 + i && z.b[0] == 6 + i, "both, pass {i}: {z}");
+  }
+}
+
+fn some_passes() {
+  x = made();
+  for i in 0..3 { x = P { k: if i != 1 { once(fn(a: integer) -> integer { x.k + a }) } else { 20 }, b: [i] }; }
+  assert(x.k == 21, "one arm of a field: {x}");
+  y = made();
+  for i in 0..3 { if i != 1 { y = P { k: once(fn(a: integer) -> integer { y.k + a }), b: [i] }; } }
+  assert(y.k == 4, "a pass without it: {y}");
+  z = made();
+  for i in 0..3 { for j in 0..2 { z = P { k: once(fn(a: integer) -> integer { z.k + a }), b: [i, j] }; } }
+  assert(z.k == 8, "two loops: {z}");
+}
+
+fn one_arm_is_a_literal() {
+  x = made();
+  for i in 0..4 { x = if i != 1 { P { k: once(fn(a: integer) -> integer { x.k + a }), b: [i] } } else { P { k: x.k + 1, b: [9] } }; }
+  assert(x.k == 6, "two literals: {x}");
+  y = made();
+  for i in 0..4 { y = if i != 1 { P { k: once(fn(a: integer) -> integer { y.k + a }), b: [i] } } else { made() }; }
+  assert(y.k == 4, "beside a call: {y}");
+}
+
+struct R { n: integer }
+fn trace_path() -> text { "loft_3416_trace.tmp" }
+fn note(cur: text) {
+  bytes: vector<u8> = [];
+  for c in cur { bytes += [c as u8 ?? 0]; }
+  assert(write_bytes(trace_path(), bytes), "the trace is written");
+}
+operator drop(self: R) { note((file(trace_path()).content() ?? "") + "{self.n} "); }
+
+// `@FR-H-Drop`: each value is released once, with its hook, also on the pass whose lambda is not built.
+fn replaced() {
+  x = R { n: 2 };
+  for i in 0..3 { x = R { n: if i != 2 { once(fn(a: integer) -> integer { x.n + a }) } else { 20 } }; }
+  assert(x.n == 20, "with a hook: {x.n}");
+}
+fn released() {
+  note("");
+  replaced();
+  seen = file(trace_path()).content() ?? "";
+  note("");
+  assert(seen == "2 3 4 20 ", "the hooks: {seen}");
+}
+
+fn who_else_holds_it() {
+  x = made();
+  y = made();
+  for i in 0..3 { x = P { k: once(fn(a: integer) -> integer { x.k + a }), b: [i] }; if i == 1 { y = x; } }
+  assert(x.k == 5 && y.k == 4, "a second name: {x} {y}");
+  kept = made();
+  g = fn() -> integer { 0 };
+  sum = 0;
+  for i in 0..3 {
+    kept = P { k: once(fn(a: integer) -> integer { kept.k + a }), b: [i] };
+    g = fn() -> integer { kept.k };
+    sum += g();
+  }
+  assert(sum == 12 && g() == 5, "a closure kept: {sum} {g()}");
+  v = made();
+  w = made();
+  for i in 0..3 {
+    v = P { k: once(fn(a: integer) -> integer { v.k + a }), b: [i] };
+    w = P { k: once(fn(a: integer) -> integer { v.k + w.k + a }), b: [v.k] };
+  }
+  assert(w.k == 17 && w.b[0] == 5, "a second record: {w}");
+}
+
+fn an_enum() {
+  p = A { k: 2 };
+  p = B { k: 1, j: once(fn(a: integer) -> integer { num(p) + a }) };
+  assert(num(p) == 4, "no loop: {p}");
+  l = A { k: 2 };
+  l = C { k: 1, b: [once(fn(a: integer) -> integer { num(l) + a })] };
+  assert(num(l) == 4, "no loop, with a list: {l}");
+  x = A { k: 2 };
+  for i in 0..3 { x = A { k: once(fn(a: integer) -> integer { num(x) + a }) }; assert(num(x) == 3 + i, "the same variant, pass {i}: {x}"); }
+  y = A { k: 2 };
+  for i in 0..3 { y = B { k: 1, j: once(fn(a: integer) -> integer { num(y) + a }) }; assert(num(y) == 4 + 2 * i, "another variant, pass {i}: {y}"); }
+  z = A { k: 2 };
+  for i in 0..3 { z = C { k: 1, b: [once(fn(a: integer) -> integer { num(z) + a })] }; assert(num(z) == 4 + 2 * i, "a variant with a list, pass {i}: {z}"); }
+}
+
+fn main() {
+  a_field();
+  a_list();
+  some_passes();
+  one_arm_is_a_literal();
+  released();
+  who_else_holds_it();
+  an_enum();
+}
