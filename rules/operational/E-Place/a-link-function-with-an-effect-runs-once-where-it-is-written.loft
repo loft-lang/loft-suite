@@ -1,0 +1,60 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A `-> &T` FUNCTION WITH AN EFFECT OF ITS OWN RUNS ONCE, WHERE IT IS WRITTEN (`@FR-E-Place`,
+// `@FR-E-Left`).  `next(e).list[both(e)]`: `next` counts, then `both` reads the count, adds to the
+// list and sets the count back.  Its place cannot be asked for again after the index has run, so an
+// index that moves the list reads what the call reached before it.
+//
+// Axes this file MOVES:  what the link function does first (counts, calls another that counts, adds the
+//                        element it answers); whether the index moves the list; a read and a write.
+// Axes it HOLDS FIXED:   the list is a field of the element; no write stands before a value that
+//                        moves the list.
+//
+// @falsified-at: 2026-12-29 on bcdfc089a7 (before the fix) — on both backends test_a_write_through_it
+//   finds both writes through the called link lost.  The two others hold there, by the copy of the
+//   record; a build that calls the link again after the index answers 3 for 4 in the first.
+//   CHANNEL: the VALUES (hand-computed).
+//   HOLDS: every cell, on every backend.
+
+struct D { id: integer, list: vector<integer> }
+struct E { n: integer, defs: vector<D> }
+fn mk() -> E { E { n: 0, defs: [D { id: 7, list: [1, 2] }, D { id: 8, list: [3, 4] }] } }
+fn next(e: E) -> &D { e.n += 1; e.defs[e.n]! }
+fn also(e: E, n: integer) -> &D { _ = next(e).id; e.defs[n]! }
+fn entry(e: E, k: integer) -> &D {
+  for d in e.defs { if d.id == k { return e.defs[d#index]!; } }
+  e.defs += [D { id: k, list: [k] }];
+  e.defs[len(e.defs) - 1]!
+}
+fn both(e: E) -> integer { i = e.n; for k in 0..40 { e.defs += [D { id: k, list: [k] }]; } e.n = 0; i }
+fn see(e: E) -> integer { e.n }
+fn first(d: vector<integer>, k: integer) -> integer { d[0]! + k }
+
+#test
+fn test_the_index_sees_what_the_link_did() {
+  e = mk();
+  a = "{next(e).list[see(e)]} {e.n}";
+  assert(a == "4 1", a);
+  e = mk();
+  b = "{next(e).list[both(e)]} {e.n}";
+  assert(b == "4 0", b);
+  e = mk();
+  c = "{also(e, 0).list[both(e)]} {e.n}";
+  assert(c == "2 0", c);
+}
+#test
+fn test_a_write_through_it() {
+  e = mk();
+  next(e).list[see(e)] = 9;
+  assert(e.n == 1 && e.defs[1]!.list[1]! == 9, "{e}");
+  entry(e, 8).id = 9;
+  entry(e, 20).list[0] = 21;
+  assert(e.defs[1]!.id == 9 && len(e.defs) == 3 && e.defs[2]!.list[0]! == 21, "{e}");
+}
+#test
+fn test_a_link_that_adds_what_it_answers() {
+  e = mk();
+  a = "{entry(e, 30).list[0]} {entry(e, 7).list[1]} {len(e.defs)} {first(entry(e, 7).list, see(e))}";
+  assert(a == "30 2 3 1", a);
+}

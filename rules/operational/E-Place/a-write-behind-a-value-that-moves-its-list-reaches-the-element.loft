@@ -1,0 +1,96 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3475: A WRITE BEHIND A VALUE THAT GROWS THE LIST REACHES THE ELEMENT (`@FR-E-Place`).
+// `e.defs[1]!.list += [grow(e)]` and `e.defs[1].rs[0] = gr(e)`, where the right side adds to
+// `e.defs`, held the address of the element while the list moved: the write went to the room it had
+// left, and was lost.  A `-> &T` call as the place writes the same place (`@FR-B-RefType-Return`).
+//
+// Axes this file MOVES:  the write (a scalar, a text, a record, a list, an append of a call and of a
+//                        literal, a compound one); the path (`!`, a call, nested).
+// Axes it HOLDS FIXED:   the list outgrows its record, and the room it leaves is filled again.
+//
+// @falsified-at: 2026-12-29 on bcdfc089a7 (before the fix) — on both backends 19 of the 22 tests find the
+//   element as it was before the write.
+//   CHANNEL: the VALUES (hand-computed).
+//   HOLDS: every cell, on every backend.
+//
+struct R { n: integer, s: text }
+struct D { list: vector<integer>, rs: vector<R>, by: hash<K[m]> }
+struct K { m: integer, t: text }
+struct J { v: vector<integer> }
+struct E { defs: vector<D>, k: integer, js: vector<J> }
+fn d(k: integer) -> D { D { list: [k, k + 1], rs: [R { n: k, s: "s{k}" }], by: [K { m: 3, t: "k{k}" }] } }
+fn mk() -> E { E { defs: [d(1), d(5)], k: 0, js: [J { v: [7] }] } }
+fn grow(e: E) -> integer { for i in 0..60 { e.defs += [d(i + 100)]; e.js += [J { v: [7, 7, 7] }]; } for i in 0..200 { e.js += [J { v: [7, 7, 7, 7, 7, 7, 7] }]; } 0 }
+fn def(e: E, n: integer) -> &D { e.defs[n]! }
+fn gl(e: E) -> vector<integer> { _ = grow(e); [4] }
+fn gr(e: E) -> R { _ = grow(e); R { n: 4, s: "r" } }
+fn gt(e: E) -> text { _ = grow(e); "t" }
+fn show(e: E) -> text { "{e.defs[1].list} {e.defs[1].rs[0].n}{e.defs[1].rs[0].s}" }
+
+#test
+fn test_w_append1_link() { e = mk(); def(e, 1).list += [grow(e) + 8]; a = show(e); assert(a == "[5,6,8] 5s5", a); }
+
+#test
+fn test_w_append1_path() { e = mk(); e.defs[1]!.list += [grow(e) + 8]; a = show(e); assert(a == "[5,6,8] 5s5", a); }
+
+#test
+fn test_w_append_link() { e = mk(); def(e, 1).list += gl(e); a = show(e); assert(a == "[5,6,4] 5s5", a); }
+
+#test
+fn test_w_append_path() { e = mk(); e.defs[1]!.list += gl(e); a = show(e); assert(a == "[5,6,4] 5s5", a); }
+
+#test
+fn test_w_both_link() { e = mk(); def(e, 1).list[grow(e)] = grow(e) + 3; a = show(e); assert(a == "[3,6] 5s5", a); }
+
+#test
+fn test_w_both_path() { e = mk(); e.defs[1]!.list[grow(e)] = grow(e) + 3; a = show(e); assert(a == "[3,6] 5s5", a); }
+
+#test
+fn test_w_comp_link() { e = mk(); def(e, 1).list[grow(e)] += 9; a = show(e); assert(a == "[14,6] 5s5", a); }
+
+#test
+fn test_w_comp_path() { e = mk(); e.defs[1]!.list[grow(e)] += 9; a = show(e); assert(a == "[14,6] 5s5", a); }
+
+#test
+fn test_w_field_link() { e = mk(); def(e, 1).rs[0]!.n = grow(e) + 9; a = show(e); assert(a == "[5,6] 9s5", a); }
+
+#test
+fn test_w_field_path() { e = mk(); e.defs[1]!.rs[0]!.n = grow(e) + 9; a = show(e); assert(a == "[5,6] 9s5", a); }
+
+#test
+fn test_w_link_path() { e = mk(); l = &e.defs[1].rs[grow(e)]; l.n = 3; a = show(e); assert(a == "[5,6] 3s5", a); }
+
+#test
+fn test_w_list_link() { e = mk(); def(e, 1).list = gl(e); a = show(e); assert(a == "[4] 5s5", a); }
+
+#test
+fn test_w_list_path() { e = mk(); e.defs[1]!.list = gl(e); a = show(e); assert(a == "[4] 5s5", a); }
+
+#test
+fn test_w_nested_link() { e = mk(); def(e, 1).list[def(e, 1).list[grow(e)]! - 4] = 3; a = show(e); assert(a == "[5,3] 5s5", a); }
+
+#test
+fn test_w_nested_path() { e = mk(); e.defs[1]!.list[e.defs[1]!.list[grow(e)]! - 4] = 3; a = show(e); assert(a == "[5,3] 5s5", a); }
+
+#test
+fn test_w_rec2_link() { e = mk(); def(e, 1).rs[0] = gr(e); a = show(e); assert(a == "[5,6] 4r", a); }
+
+#test
+fn test_w_rec2_path() { e = mk(); e.defs[1]!.rs[0] = gr(e); a = show(e); assert(a == "[5,6] 4r", a); }
+
+#test
+fn test_w_rec_link() { e = mk(); def(e, 1).rs[grow(e)] = R { n: 8, s: "w" }; a = show(e); assert(a == "[5,6] 8w", a); }
+
+#test
+fn test_w_rec_path() { e = mk(); e.defs[1]!.rs[grow(e)] = R { n: 8, s: "w" }; a = show(e); assert(a == "[5,6] 8w", a); }
+
+#test
+fn test_w_text2_path() { e = mk(); e.defs[1]!.rs[0]!.s = gt(e); a = show(e); assert(a == "[5,6] 5t", a); }
+
+#test
+fn test_w_text_link() { e = mk(); def(e, 1).rs[grow(e)]!.s += "x"; a = show(e); assert(a == "[5,6] 5s5x", a); }
+
+#test
+fn test_w_text_path() { e = mk(); e.defs[1]!.rs[grow(e)]!.s += "x"; a = show(e); assert(a == "[5,6] 5s5x", a); }

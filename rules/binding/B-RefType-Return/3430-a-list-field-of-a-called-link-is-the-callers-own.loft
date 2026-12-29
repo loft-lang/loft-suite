@@ -1,0 +1,126 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3430, loft#3303: A LIST IN A FIELD OF WHAT A `-> &T` CALL ANSWERS IS THE CALLER'S OWN
+// (`@FR-B-RefType-Return`: the call IS the place its body returns).  `def(e, 1).list[0]!.n = 5`
+// wrote into a copy of the record and was lost; `fn item(e, v) -> &V { def(e, 1).list[v]! }`
+// answered an element of that copy, which nothing freed.
+//
+// Axes this file MOVES:  what is read or written (a scalar, a list, a keyed entry, a nested list, a
+//                        whole element, an append); where the link is called (a statement, a name's
+//                        value, a function's answer, another link's place, a loop, a match); what it
+//                        is handed (a record, a list by reference, a temporary).
+// Axes it HOLDS FIXED:   the link function has no effect of its own; the store counts are checked.
+//
+// @catches: LOFT_NO_LINK_IN_PLACE — the switch copies the record a called link answers: the writes are lost, and a link into the copy is a store nobody releases.
+//
+// @ARMED: LOFT_LEAK_CHECK=1 LOFT_NATIVE_LEAK_CHECK=1 LOFT_STRICT_STORES=1
+// @falsified-at: 2026-12-29 on bcdfc089a7 (before the fix) — six of the ten tests fail on both backends:
+//   the writes are lost, and test_a_link_into_a_part_of_another_link leaves the copy unreleased.
+//   CHANNEL: the VALUES (hand-computed) and the leak counts.
+//   HOLDS: every cell, on every backend.
+
+struct W { m: integer, t: vector<integer> }
+struct V { n: integer, t: vector<integer>, s: text? }
+struct F { list: vector<V>, by: hash<W[m]> }
+struct D { name: text, f: F, vv: vector<vector<integer>> }
+struct E { defs: vector<D>, k: integer }
+fn def(e: E, n: integer) -> &D { e.defs[n]! }
+fn owned(e: E, n: integer) -> D { e.defs[n]! }
+fn fpart(e: E, n: integer) -> &F { e.defs[n]!.f }
+fn mkd(k: integer) -> D { D { name: "d{k}", f: F { list: [V { n: k, t: [k, 1], s: "s{k}" }, V { n: k + 1, t: [], s: null }], by: [W { m: 7, t: [7] }] }, vv: [[k], [k, k]] } }
+fn mk() -> E { E { defs: [mkd(1), mkd(5)], k: 0 } }
+fn grow(e: E) -> integer { for i in 0..40 { e.defs += [mkd(i)]; } 0 }
+fn cut(e: E) -> integer { e.defs[1] = mkd(80); 0 }
+fn cur(e: E) -> integer { e.k += 1; e.k - 1 }
+fn show(d: D) -> text { "{d.f.list[0]!.n}{d.f.list[0]!.t}{d.vv}" }
+
+fn item(e: E, v: integer) -> &V { def(e, 1).f.list[v]! }
+fn at(v: &vector<D>, i: integer) -> &D { v[i]! }
+fn lst(e: E, n: integer) -> &vector<V> { e.defs[n]!.f.list }
+
+#test
+fn test_a_link_into_a_part_of_another_link() {
+  e = mk();
+  item(e, 0).n = 9;
+  item(e, 1).t += [8];
+  assert("{item(e, 0).n} {show(e.defs[1]!)} {e.defs[1]!.f.list[1]!.t}" == "9 9[5,1][[5],[5,5]] [8]", "{e.defs[1]!.f.list}");
+}
+#test
+fn test_the_list_handed_over_by_reference() {
+  x = [mkd(7)];
+  at(x, 0).f.list[0] = V { n: 11, t: [12], s: "c" };
+  at(x, 0).f.list[1]!.n = 5;
+  at(x, 0).f.list += [V { n: 13, t: [], s: null }];
+  assert(len(x[0]!.f.list) == 3 && x[0]!.f.list[0]!.n == 11 && x[0]!.f.list[0]!.t[0]! == 12 && x[0]!.f.list[1]!.n == 5 && x[0]!.f.list[2]!.n == 13, "the three writes");
+}
+#test
+fn test_the_place_is_the_list_itself() {
+  e = mk();
+  lst(e, 1)[0]!.n = 6;
+  lst(e, 1) += [V { n: grow(e) + 4, t: [], s: null }];
+  assert(e.defs[1]!.f.list[0]!.n == 6 && len(e.defs[1]!.f.list) == 3 && e.defs[1]!.f.list[2]!.n == 4, "{len(e.defs[1]!.f.list)}");
+}
+
+#test
+fn test_reads() {
+  e = mk();
+  a = "{def(e, 1).f.list[0]!.n} {def(e, 1).f.list[1]!.n} {def(e, 0).f.list[0]!.t} {def(e, 1).vv[1]![0]!} {def(e, 1).f.list[0]!.s} {def(e, 1).f.list[5]?.n} {def(e, 1).f.by[7]!.m} {fpart(e, 1).list[1]!.n}";
+  assert(a == "5 6 [1,1] 5 s5 0 7 6", a);
+}
+#test
+fn test_a_name_is_kept() {
+  e = mk();
+  v = def(e, 1).f.list[0]!;
+  t = def(e, 1).f.list[0]!.t;
+  w = owned(e, 1).f.list[0]!;
+  def(e, 1).f.list[0]!.n = 50;
+  e.defs[1].f.list[0].t += [9];
+  a = "{v.n}{v.t} {t} {w.n}{w.t} {e.defs[1]!.f.list[0]!.n}";
+  assert(a == "5[5,1] [5,1] 5[5,1] 50", a);
+}
+#test
+fn test_an_index_that_grows_the_list() {
+  e = mk();
+  a = "{def(e, 1).f.list[grow(e)]!.n} {def(e, 1).f.list[cur(e)]!.n} {def(e, cur(e)).f.list[0]!.n} {e.k}";
+  assert(a == "5 5 5 2", a);
+  e = mk();
+  v = def(e, 1).f.list[grow(e)]!;
+  x = def(e, 1).f.list[cut(e)]!;
+  y = def(e, 1).f.list[0]!;
+  _ = cut(e); _ = grow(e);
+  b = "{v.n}{v.t} {x.n}{x.t} {y.n}{y.t}";
+  assert(b == "5[5,1] 80[80,1] 80[80,1]", b);
+}
+#test
+fn test_a_temporary() {
+  a = "";
+  for i in 0..3 { a += "{def(mk(), 1).f.list[0]!.n}{def(mk(), 1).f.list[0]!.t} "; q = def(mk(), 1).f.list[1]!; z = mk(); a += "{q.n}{q.t}{z.k} "; }
+  assert(a == "5[5,1] 6[]0 5[5,1] 6[]0 5[5,1] 6[]0 ", a);
+}
+fn answer(e: E) -> V { def(e, 1).f.list[0]! }
+fn part(e: E) -> vector<integer> { def(e, 1).f.list[0]!.t }
+#test
+fn test_returned() {
+  e = mk();
+  p = answer(e); q = part(e);
+  p.n = 3; q += [4]; p.t += [8];
+  a = "{p.n}{p.t} {q} {show(e.defs[1]!)}";
+  assert(a == "3[5,1,8] [5,1,4] 5[5,1][[5],[5,5]]", a);
+}
+#test
+fn test_writes() {
+  e = mk();
+  def(e, 1).f.list[0]!.n = 70;
+  def(e, 1).f.list[0]!.t += [6];
+  def(e, 1).f.list[1].t = [2, 2];
+  def(e, 1).vv[0]! += [3];
+  a = "{show(e.defs[1]!)} {e.defs[1]!.f.list[1]!.t}";
+  assert(a == "70[5,1,6][[5,3],[5,5]] [2,2]", a);
+}
+#test
+fn test_loop_and_match() {
+  e = mk(); a = "";
+  for i in 0..2 { for x in def(e, i).f.list[0]!.t { a += "{x},"; e.k += 1; } match def(e, i).f.list[0]!.s { null => { a += "n"; }, s => { e.defs[i].name = "zz"; a += s; } } }
+  assert(a == "1,1,s15,1,s5", a);
+}
