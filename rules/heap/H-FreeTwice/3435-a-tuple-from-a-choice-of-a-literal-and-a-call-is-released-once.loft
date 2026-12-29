@@ -1,0 +1,60 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// Its rule: `@FR-H-FreeTwice`, crossed with `@FR-F-Ret`.
+// A local bound to a choice whose one arm writes a tuple out and whose other takes a call's tuple releases
+// the record in it once, whichever arm ran.
+//
+// Axes it MOVES: `if` and `match`; the literal the first arm or the last; the local answered, handed on, or
+//   read in a loop; a braced `match` arm and a bare one; one record in the tuple, or two.
+// Axes it HOLDS: the first member is a record; the call is a named function that makes its tuple.
+//
+// @falsified-at: eb8269ea77 — "a store was freed twice" (`test_the_call_first`)
+//   CHANNEL: the store checks and the asserts; both backends.
+//   ARMED: `LOFT_POISON=1` for the released record, `LOFT_LEAK_CHECK=1` and `LOFT_NATIVE_LEAK_CHECK=1`.
+//   WITNESS: the local owns the literal's record and reads the call's, whose own holder releases it too.
+//   HOLDS: the choice answered without a name.
+// @catches: LOFT_NO_TUPLE_LITERAL_SINK — the choice stays one value, and the local releases the call's record.
+// @catches: LOFT_NO_UNBOX_MEMBER_DEPS — a bare `match` arm's call lends its record to no one's knowledge.
+
+struct L { n: integer }
+
+fn mk(k: integer) -> (L, integer) { (L { n: k }, k) }
+fn two(k: integer) -> (L, L) { (L { n: k }, L { n: k + 1 }) }
+fn both(p: (L, integer)) -> integer { p.0.n * 10 + p.1 }
+
+fn call_first(c: boolean) -> (L, integer) { r = if c { mk(4) } else { (L { n: 6 }, 5) }; r }
+fn literal_first(c: boolean) -> (L, integer) { r = if c { (L { n: 6 }, 5) } else { mk(4) }; r }
+fn matched(c: boolean) -> (L, integer) { r = match c { true => (L { n: 6 }, 5), _ => mk(4) }; r }
+fn matched_braced(c: boolean) -> (L, integer) { r = match c { true => { (L { n: 6 }, 5) }, _ => { mk(4) } }; r }
+
+fn test_the_call_first() {
+  s = "{both(call_first(true))} {both(call_first(false))} {both(call_first(true))}";
+  assert(s == "44 65 44", "answered: {s}");
+}
+fn test_the_literal_first() {
+  s = "{both(literal_first(true))} {both(literal_first(false))}";
+  assert(s == "65 44", "answered: {s}");
+}
+fn test_a_match() {
+  s = "{both(matched(true))} {both(matched(false))} {both(matched_braced(true))} {both(matched_braced(false))}";
+  assert(s == "65 44 65 44", "the literal first: {s}");
+}
+fn test_read_where_it_is_bound() {
+  s = "";
+  for i in 0..4 {
+    r = match i % 2 == 0 { true => (L { n: i }, 7), _ => mk(i) };
+    s += "{both(r)} ";
+  }
+  assert(s == "7 11 27 33 ", "in a loop: {s}");
+}
+fn test_two_records() {
+  s = "";
+  for i in 0..2 {
+    r = match i { 0 => (L { n: 1 }, L { n: 2 }), _ => two(5) };
+    s += "{r.0.n}{r.1.n} ";
+    q = if i == 0 { two(3) } else { (L { n: 8 }, L { n: 9 }) };
+    s += "{q.0.n}{q.1.n} ";
+  }
+  assert(s == "12 34 56 89 ", "two of them: {s}");
+}

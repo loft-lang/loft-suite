@@ -1,0 +1,84 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// Its rule: `@FR-B-Scope`, crossed with `@FR-O-Owner`.
+// One name bound in several blocks is several bindings: a block whose bind takes a value a call made
+// owns it, whatever the other blocks take.
+//
+// Axes it MOVES: the later binds (a part of a value the caller has, a local, a choice of a local and a
+//   call); the block (bare, a loop's, an `if`'s); a second bind in the block; a record, an enum.
+// Axes it HOLDS: the first block takes a call's own value; the calls are named functions.
+//
+// @falsified-at: eb8269ea77 — "stores not freed" (`test_three_blocks`)
+//   CHANNEL: the leak check and the asserts; both backends.
+//   ARMED: `LOFT_LEAK_CHECK=1` and `LOFT_NATIVE_LEAK_CHECK=1`.
+//   WITNESS: the first block's value has a dep on what a later block borrows, and no one releases it.
+//   HOLDS: one later block, or another name per block.
+// @catches: LOFT_NO_BLOCK_OWN_BIND — the first block's value is read as borrowed.
+
+struct R { a: integer }
+struct H { r: R }
+enum E { A { a: integer }, B }
+struct G { e: E }
+
+fn mk(k: integer) -> R { R { a: k } }
+fn place(h: H) -> R { h.r }
+fn made(k: integer) -> E { A { a: k } }
+fn lent(g: G) -> E { g.e }
+fn num(e: E) -> integer { match e { A { a } => a, B => 0 } }
+struct D<T> { c: T }
+fn some<T>(x: T, i: integer) -> T { if i == 1 { b = D { c: x }; b.c } else { x } }
+
+fn test_three_blocks() {
+  h = H { r: mk(1) };
+  s = "";
+  { r = mk(5); s += "{r.a} "; }
+  { r = place(h); s += "{r.a} "; }
+  { r = place(h); s += "{r.a} "; }
+  assert(s == "5 1 1 " && h.r.a == 1, "a call's value, then twice a part: {s}");
+}
+
+fn test_a_choice_after_it() {
+  h = H { r: mk(1) };
+  o = mk(8);
+  s = "";
+  { r = mk(5); s += "{r.a} "; }
+  { r = if len(s) == 2 { o } else { mk(4) }; s += "{r.a} "; }
+  { r = place(h); s += "{r.a} "; }
+  assert("{s}{o.a}" == "5 8 1 8", "a choice between: {s}{o.a}");
+}
+
+fn test_an_answer_that_may_be_the_argument() {
+  x = mk(1);
+  s = "";
+  { r = some(x, 0); s += "{r.a} "; }
+  { r = if len(s) == 9 { x } else { mk(4) }; s += "{r.a} "; }
+  assert("{s}{x.a}" == "1 4 1", "a generic's answer first: {s}{x.a}");
+}
+
+fn test_in_loops() {
+  h = H { r: mk(1) };
+  s = "";
+  for i in 0..3 { r = mk(i); s += "{r.a} "; }
+  for _ in 0..2 { r = place(h); s += "{r.a} "; }
+  for _ in 0..2 { r = place(h); s += "{r.a} "; }
+  assert(s == "0 1 2 1 1 1 1 ", "per pass: {s}");
+}
+
+fn test_bound_twice_in_the_block() {
+  h = H { r: mk(1) };
+  s = "";
+  { r = mk(5); s += "{r.a} "; r = mk(6); s += "{r.a} "; }
+  { r = place(h); s += "{r.a} "; }
+  { r = place(h); s += "{r.a} "; }
+  assert(s == "5 6 1 1 ", "the first of two goes when the second comes: {s}");
+}
+
+fn test_an_enum() {
+  g = G { e: made(1) };
+  s = "";
+  if len(s) == 0 { r = made(5); s += "{num(r)} "; }
+  if len(s) == 2 { r = lent(g); s += "{num(r)} "; }
+  if len(s) == 4 { r = lent(g); s += "{num(r)} "; }
+  assert("{s}{num(g.e)}" == "5 1 1 1", "an enum: {s}");
+}
