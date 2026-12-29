@@ -1,0 +1,66 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// Its rule: `@FR-O-Owner`, crossed with `@FR-H-FreeTwice`.
+// Each record and list a tuple holds has one owner, which releases it once: where the tuple is bound
+// anew in a loop or under a condition, where an element is read through `!` for a test alone, where a
+// branch or a block built it, and where a call's tuple is taken apart.
+//
+// Axes it MOVES: how the tuple is made (a literal, a call, a branch of both, a block); what holds it (a
+//   name bound again, a list, names it is taken apart in); the member (a record, a list, a tuple).
+// Axes it HOLDS: no member has a drop hook.
+//
+// @falsified-at: ba163d5d27 — "a store was freed twice: store #0"
+//   CHANNEL: the count of releases, and the leak report in `test_a_name_bound_outward`; both backends.
+//   ARMED: `LOFT_LEAK_CHECK=1`, `LOFT_NATIVE_LEAK_CHECK=1`.
+//   WITNESS: a build that reads a member's type as its owner releases it beside its work-ref, or never.
+//   HOLDS: none, every test fails on that build.
+// @catches: LOFT_NO_REBOUND_TUPLE_OWNS — the name reads as a borrower of its last bind's work-ref, and the record it held is released at no exit.
+// @catches: LOFT_NO_BLOCK_TUPLE_MINT — a block that ends in a literal keeps the record it handed over, which is then released twice.
+
+struct L { n: integer }
+
+fn mk(k: integer) -> ((L, vector<integer>), integer) { ((L { n: k }, [k, k]), k) }
+fn one(k: integer) -> (L, integer) { (L { n: k }, 1) }
+
+fn test_a_name_bound_outward() {
+  kept = (L { n: 0 }, 0);
+  for i in 1..4 {
+    m = (L { n: i }, 1);
+    if i == 1 { kept = m; }
+  }
+  assert(kept.0.n == 1, "literals: {kept.0.n}");
+  also = (L { n: 0 }, 0);
+  for i in 1..4 {
+    m = one(i);
+    if i == 2 { also = m; }
+  }
+  assert(also.0.n == 2, "calls: {also.0.n}");
+}
+
+fn test_an_element_read() {
+  v = [mk(1), mk(2)];
+  assert(v[0]!.0.0.n == 1 && v[1]!.1 == 2, "read through a discharge");
+  if v[0] != null { assert(len(v[0]!.0.1) == 2, "after a test"); }
+}
+
+fn test_a_branch_built_it() {
+  for c in [true, false] {
+    r = if c { (L { n: 4 }, 5) } else { one(3) };
+    assert(r.0.n == if c { 4 } else { 3 }, "a branch: {r.0.n}");
+    v = [if c { ([4], 5) } else { ([3], 1) }];
+    assert(len(v[0]!.0) == 1, "in a list");
+    (a, z) = if c { one(6) } else { (L { n: 7 }, 1) };
+    assert(a.n == if c { 6 } else { 7 } && z == 1, "taken apart: {a.n}");
+  }
+  b = { x = 1; (L { n: x }, 5) };
+  assert(b.0.n == 1, "a block: {b.0.n}");
+}
+
+fn test_a_tuple_taken_apart() {
+  (a, z) = ((L { n: 4 }, 1), 5);
+  assert(a.0.n == 4 && z == 5, "a literal: {a.0.n}");
+  (b, y) = mk(3);
+  b.1 += [9];
+  assert("{b.1}" == "[3,3,9]" && b.0.n == 3 && y == 3, "a call: {b.1}");
+}

@@ -1,0 +1,106 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// Its rule: `@FR-B-Copy`, crossed with `@FR-B-View-Base` and `@FR-T-Destr`.
+// A plain bind of a tuple is a copy, whatever expression answers the tuple: an `if`, a `match`, a
+// block, a `!`, a `??`, an element, a field.  A write to the new name leaves the place alone, and a
+// write to the place leaves the new name alone.
+//
+// Axes it MOVES: what answers the tuple; the member written (a record, a list, one of a tuple in the
+//   tuple); which side is written; the place (a local, an element, a field of a local, a field of a
+//   parameter); a bind of the whole and a bind of its members.
+// Axes it HOLDS: the bind is no `&` link, and no member has a drop hook.
+//
+// @falsified-at: ba163d5d27 — "the first arm: 9 4 9"
+//   CHANNEL: assert, the place that was not written; both backends.
+//   WITNESS: a build that binds what the choice answers as it is writes the place the arm names.
+//   HOLDS: none, every test fails on that build.
+// @catches: LOFT_NO_TUPLE_CHOICE_COPY — the bind takes the tuple a choice answers as it is, and a write to the name reaches the place.
+
+struct L { n: integer }
+struct H { p: (vector<integer>, integer), q: (integer, (integer, L)) }
+
+fn chosen(c: boolean) -> text {
+  t = (L { n: 3 }, 1);
+  u = (L { n: 4 }, 1);
+  m = if c { t } else { u };
+  m.0.n = 9;
+  "{t.0.n} {u.0.n} {m.0.n}"
+}
+
+fn matched(k: integer) -> text {
+  t = ([1], 1);
+  u = ([2], 1);
+  m = match k { 1 => t, _ => u };
+  m.0 += [7];
+  "{t.0} {u.0} {m.0}"
+}
+
+fn whole(h: H) { m = h.p; m.0 += [7]; }
+fn parts(h: H) { (a, z) = h.p; a += [z]; }
+fn listed(h: H) { v = [h.p]; v[0].0 += [7]; }
+fn inner(h: H) -> integer { t = h.q; t.1.1.n = 9; h.q.1.1.n }
+
+fn test_a_choice() {
+  assert(chosen(true) == "3 4 9", "the first arm: {chosen(true)}");
+  assert(chosen(false) == "3 4 9", "the second arm: {chosen(false)}");
+  assert(matched(1) == "[1] [2] [1,7]", "a match: {matched(1)}");
+  assert(matched(2) == "[1] [2] [2,7]", "its other arm: {matched(2)}");
+}
+
+fn test_a_block() {
+  t = (L { n: 3 }, 1);
+  m = { t };
+  m.0.n = 9;
+  assert(t.0.n == 3, "a block that names a local: {t.0.n}");
+  r = { w = (L { n: 5 }, 1); w };
+  assert(r.0.n == 5, "a local of the block: {r.0.n}");
+}
+
+fn test_a_discharge() {
+  v = [([1], 2), ([3], 4)];
+  a = v[0]!;
+  a.0 += [7];
+  assert("{v[0]!.0}" == "[1]", "a `!`: {v[0]!.0}");
+  b = v[1] ?? ([5], 6);
+  b.0 += [7];
+  assert("{v[1]!.0}" == "[3]", "a `??`: {v[1]!.0}");
+  v[0]!.0 += [8];
+  assert("{v[0]!.0} {a.0}" == "[1,8] [1,7]", "the element is written, not the name: {v[0]!.0} {a.0}");
+  (c, z) = v[0]!;
+  c += [z];
+  assert("{v[0]!.0}" == "[1,8]", "taken apart: {v[0]!.0}");
+}
+
+fn test_a_field_of_a_parameter() {
+  h = H { p: ([1], 5), q: (4, (8, L { n: 2 })) };
+  whole(h);
+  assert("{h.p.0}" == "[1]", "the whole: {h.p.0}");
+  parts(h);
+  assert("{h.p.0}" == "[1]", "its members: {h.p.0}");
+  assert(inner(h) == 2, "a record in the tuple's tuple: {inner(h)}");
+}
+
+fn test_a_tuple_in_the_tuple() {
+  ts = [(4, (8, L { n: 2 }))];
+  t = ts[0];
+  ts[0].1.1.n = 9;
+  assert(t.1.1.n == 2, "the element written: {t.1.1.n}");
+  t.1.1.n = 5;
+  assert(ts[0]!.1.1.n == 9, "the name written: {ts[0]!.1.1.n}");
+  us: vector<(integer, (integer, vector<integer>))> = [(4, (8, [2, 3]))];
+  u = us[0];
+  us[0] = (9, (9, [9]));
+  assert("{u.1.1}" == "[2,3]", "the element replaced: {u.1.1}");
+  for e in ts {
+    f = e;
+    f.1.1.n = 3;
+  }
+  assert(ts[0]!.1.1.n == 9, "a walked element: {ts[0]!.1.1.n}");
+}
+
+fn test_a_list_of_a_field_of_a_parameter() {
+  h = H { p: ([1], 5), q: (6, (7, L { n: 8 })) };
+  listed(h);
+  assert("{h.p.0}" == "[1]", "a list of a parameter's field: {h.p.0}");
+}
