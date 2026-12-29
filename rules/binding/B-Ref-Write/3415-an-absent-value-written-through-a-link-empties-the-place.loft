@@ -1,0 +1,149 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// Its rule: `@FR-B-Ref-Write`, crossed with `@FR-N-Store` and `@FR-B-Copy`.
+// A whole value written through a `&T?` writes the place it names, and that place can hold null: a
+// value that is absent leaves it null, and one that is there leaves a copy.  A test that proved the
+// place present holds until the write, never against it.
+//
+// Axes it MOVES: the link (a parameter, a local); what is written (`null`, a parameter, a local, a
+//   field, an element, an element at a computed index, a call that answers its argument, one that
+//   answers a record of its own, a call through a function value); whether it is there; the guard
+//   (none, `if`, an early return, `while`); the record (a struct, one with a list, a variant).
+// Axes it HOLDS: the place is a local of the caller; no drop hook.
+//
+// @falsified-at: ba163d5d27 — "a parameter: [k:0 []]"
+//   CHANNEL: assert, the value of the place; both backends.
+//   WITNESS: a build that copies the absent record writes a record of zeros, and one that takes the
+//     guard's proof for the place's type drops the null.
+//   HOLDS: the present halves of the tests with no call in them, and the call that answers the place.
+// @catches: LOFT_NO_LINK_LENT_CALL_COPY — the place takes the record the call was lent, and it is freed twice.
+
+struct T { k: integer, v: vector<integer> }
+struct H { f: T? }
+enum E { A { k: integer }, B { t: text } }
+
+fn mk(k: integer) -> T { T { k: k, v: [k] } }
+fn show(t: T?) -> text { if t == null { "-" } else { "k:{t.k} {t.v}" } }
+
+fn put(s: &T?, t: T?) { s = t; }
+fn guarded(s: &T?, t: T?) { if s != null { s = t; } }
+fn returned(s: &T?, t: T?) { if s == null { return; } s = t; }
+fn emptied(s: &T?) { if s != null { s = null; } }
+fn drained(s: &T?) { while s != null { s = null; } }
+
+fn test_a_parameter() {
+  for _i in 0..2 {
+    a: T? = mk(1);
+    t: T? = mk(2);
+    put(a, t);
+    a!.k = 7;
+    assert(show(t) == "k:2 [2]", "a copy: {show(t)}");
+    none: T? = null;
+    put(a, none);
+    assert(show(a) == "-", "a parameter: [{show(a)}]");
+    put(a, t);
+    assert(show(a) == "k:2 [2]", "filled again: {show(a)}");
+  }
+}
+
+fn test_under_a_guard() {
+  none: T? = null;
+  a: T? = mk(1);
+  guarded(a, none);
+  assert(show(a) == "-", "an if: {show(a)}");
+  b: T? = mk(1);
+  returned(b, none);
+  assert(show(b) == "-", "a return: {show(b)}");
+  c: T? = mk(1);
+  emptied(c);
+  assert(show(c) == "-", "null in an if: {show(c)}");
+  d: T? = mk(1);
+  drained(d);
+  assert(show(d) == "-", "null in a while: {show(d)}");
+  e: T? = mk(1);
+  guarded(e, mk(3));
+  assert(show(e) == "k:3 [3]", "a value in an if: {show(e)}");
+}
+
+fn test_a_local_link() {
+  for i in 0..4 {
+    a: T? = T { k: 1, v: [1] };
+    n: T? = if i % 2 == 0 { null } else { mk(i) };
+    want = if i % 2 == 0 { "-" } else { "k:{i} [{i}]" };
+    l = &a;
+    l = n;
+    assert(show(a) == want, "a local link: {show(a)}");
+    assert(show(n) == want, "the source stays: {show(n)}");
+  }
+}
+
+fn at(i: integer) -> integer { i }
+fn from_field(s: &T?, h: H) { s = h.f; }
+fn from_element(s: &T?, v: vector<T>, i: integer) { s = v[i]; }
+fn from_computed(s: &T?, v: vector<T>, i: integer) { s = v[at(i)]; }
+
+fn test_a_part_of_a_value() {
+  for i in 0..2 {
+    a: T? = mk(1);
+    h = H { f: if i == 0 { null } else { mk(5) } };
+    from_field(a, h);
+    assert(show(a) == show(h.f), "a field: {show(a)}");
+    v = [mk(6)];
+    b: T? = mk(1);
+    from_element(b, v, i);
+    assert(show(b) == if i == 0 { "k:6 [6]" } else { "-" }, "an element: {show(b)}");
+    c: T? = mk(1);
+    from_computed(c, v, i);
+    assert(show(c) == if i == 0 { "k:6 [6]" } else { "-" }, "a computed index: {show(c)}");
+    if b != null { b.v += [9]; }
+    assert("{v[0]!.v}" == "[6]", "a copy of the element: {v[0]!.v}");
+  }
+}
+
+fn same(t: T?) -> T? { t }
+fn own(k: integer) -> T? { if k == 0 { null } else { mk(k) } }
+fn either(t: T?, k: integer) -> T? { if k == 0 { t } else { mk(k) } }
+fn from_same(s: &T?, t: T?) { s = same(t); }
+fn from_own(s: &T?, k: integer) { s = own(k); }
+fn from_either(s: &T?, t: T?, k: integer) { s = either(t, k); }
+fn from_value(s: &T?, t: T?) { f = same; s = f(t); }
+
+fn test_a_call() {
+  for i in 0..4 {
+    t: T? = if i % 2 == 0 { null } else { mk(i) };
+    want = if i % 2 == 0 { "-" } else { "k:{i} [{i}]" };
+    a: T? = mk(8);
+    from_same(a, t);
+    assert(show(a) == want, "its argument: {show(a)}");
+    b: T? = mk(8);
+    from_own(b, i);
+    assert(show(b) == if i == 0 { "-" } else { "k:{i} [{i}]" }, "its own: {show(b)}");
+    c: T? = mk(8);
+    from_either(c, t, i / 2);
+    assert(show(c) == if i < 2 { want } else { "k:1 [1]" }, "either: {show(c)}");
+    d: T? = mk(8);
+    from_value(d, t);
+    assert(show(d) == want, "through a function value: {show(d)}");
+    assert(show(t) == want, "the argument stays: {show(t)}");
+  }
+}
+
+fn from_itself(s: &T?) { s = same(s); }
+
+fn test_a_call_that_answers_the_place() {
+  a: T? = mk(4);
+  from_itself(a);
+  assert(show(a) == "k:4 [4]", "itself: {show(a)}");
+}
+
+fn put_e(s: &E?, t: E?) { if s != null { s = t; } }
+
+fn test_a_variant() {
+  a: E? = A { k: 1 };
+  put_e(a, B { t: "two" });
+  assert("{a}" == "B {{t:\"two\"}}", "a variant: {a}");
+  none: E? = null;
+  put_e(a, none);
+  assert(a == null, "no variant: {a}");
+}
