@@ -1,0 +1,57 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3017, `@FR-B-Scope` crossed with `@FR-Const-Foreign` — A NAME BOUND AGAIN TO READ-ONLY DATA IS
+// READ.  The bind after the name's block ended starts a binding of its own, which is read-only where
+// its value is, whatever the ended one was; one bound to a record of its own is written.
+//
+// Values by hand, over records 1 and 2:
+//   after_a_loop   1 + 2 = 3; then 3*10 + 1 = 31, 31*10 + 2 = 312
+//   in_blocks      5; 5*10 + 2 = 52; 52*10 + (3 + 1) = 524
+//   in_loops       0*10 + 1 = 1, 12; then 121, 1211
+//
+// Axes it MOVES: what the ended binding was (a loop's variable, a number, read-only data); an `if`
+// against a loop; the later bind (read-only data, a record of its own that is written).
+// Axes it HOLDS FIXED: no closure; the producer answers one record of the caller's.
+//
+// @falsified-at: none — a conformance guard: the base of loft#3017's cure reads it right, and a
+//   first cut of that cure refused `after_a_loop` ("'x' is writable, and this value is read-only data").
+//   CHANNEL: the asserts, and a refusal.
+//   ARMED: the leak gate.
+//   HOLDS: every assert and the leak gate on both backends.
+
+struct D { n: integer }
+struct B { defs: vector<D> }
+
+fn def(b: const B, d: integer) -> const D { b.defs[d]! }
+
+fn after_a_loop(b: const B) -> integer {
+  s = 0;
+  for x in b.defs { s += x.n; }
+  for r in 0..2 { x = def(b, r); s = s * 10 + x.n; }
+  s
+}
+
+fn in_blocks(b: const B, c: boolean) -> integer {
+  s = 0;
+  if c { x = 5; s += x; }
+  if c { x = def(b, 1); s = s * 10 + x.n; }
+  if c { x = D { n: 3 }; x.n += 1; s = s * 10 + x.n; }
+  s
+}
+
+fn in_loops(b: const B) -> integer {
+  s = 0;
+  for y in 0..2 { z = def(b, y); s = s * 10 + z.n; }
+  for _k in 0..2 { z = def(b, 0); s = s * 10 + z.n; }
+  s
+}
+
+fn test_the_later_binding_is_read() {
+  b = B { defs: [D { n: 1 }, D { n: 2 }] };
+  assert(after_a_loop(b) == 312, "after a loop: {after_a_loop(b)}");
+  assert(in_blocks(b, true) == 524, "in blocks: {in_blocks(b, true)}");
+  assert(in_blocks(b, false) == 0);
+  assert(in_loops(b) == 1211, "in loops: {in_loops(b)}");
+  assert(b.defs[0]!.n == 1 && b.defs[1]!.n == 2, "the records stay as they were");
+}
