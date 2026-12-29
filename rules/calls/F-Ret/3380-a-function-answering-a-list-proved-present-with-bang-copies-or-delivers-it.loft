@@ -1,0 +1,125 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3380 — `@FR-F-Ret`, `@FR-L-Null`: a function returning a non-null `vector<T>` from a list
+// proved present with `!` (`v!`, `x[0]!`, `s.v!`, `lv!`, `mk_opt(k)!`) delivers an independent
+// copy into the caller's return buffer at the tail, at an explicit or mid-body `return`, and inside
+// `if` and `match` arms.
+//
+// @falsified-at: 6826edec01 — loft-in-loft refused `v!` / `x[0]!` / `s.v!` with "a function returning a vector from this tail: block ncr", `return x[0]!;` with "a `return` with a value of this type: TyVector", `if … { return [9]; } x[0]!` with "a vector `return` before the body's end", and `if … { [9] } else { x[0]! }` with "a vector local that takes the return buffer, bound from a call"
+//   CHANNEL: compile refusal on loft-in-loft; assertions and store-leak checks on both halves and backends.
+//   ARMED: no instrument.
+//   WITNESS: `fn f(v: vector<integer>?) -> vector<integer> { v! }` failed `lil_check.py` with `refused: a function returning a vector from this tail: block ncr`.
+//   HOLDS: all twelve tail, `return`, mid-return, `if`, and `match` shapes pass on both halves and backends with independent stores and zero leaks.
+
+struct BoxV { v: vector<integer>? }
+
+fn mk_opt(k: integer) -> vector<integer>? {
+  if k > 0 { [k, k + 1] } else { null }
+}
+
+fn tail_param(v: vector<integer>?) -> vector<integer> { v! }
+
+fn tail_elem_arg(x: vector<vector<integer>>) -> vector<integer> { x[0]! }
+
+fn tail_field_arg(s: BoxV) -> vector<integer> { s.v! }
+
+fn tail_local_opt(k: integer) -> vector<integer> {
+  lv = mk_opt(k);
+  lv!
+}
+
+fn tail_elem_local(k: integer) -> vector<integer> {
+  lx = [[k, k + 2]];
+  lx[0]!
+}
+
+fn tail_call_bang(k: integer) -> vector<integer> { mk_opt(k)! }
+
+fn ret_elem_arg(x: vector<vector<integer>>) -> vector<integer> { return x[0]!; }
+
+fn ret_param(v: vector<integer>?) -> vector<integer> { return v!; }
+
+fn ret_call_bang(k: integer) -> vector<integer> { return mk_opt(k)!; }
+
+fn mid_ret_bang(x: vector<vector<integer>>) -> vector<integer> {
+  if len(x) > 1 { return x[1]!; }
+  [4]
+}
+
+fn mid_lit_tail_bang(x: vector<vector<integer>>) -> vector<integer> {
+  if len(x) > 1 { return [9]; }
+  x[0]!
+}
+
+fn if_arm_bang(x: vector<vector<integer>>) -> vector<integer> {
+  if len(x) > 1 { [9] } else { x[0]! }
+}
+
+fn match_arm_bang(x: vector<vector<integer>>, v: vector<integer>?, c: integer) -> vector<integer> {
+  match c {
+    0 => [9],
+    1 => x[0]!,
+    _ => v!
+  }
+}
+
+fn test_tails_and_value_independence() {
+  src: vector<integer>? = [1, 2];
+  a = tail_param(src);
+  a += [99];
+  assert("{a} {src}" == "[1,2,99] [1,2]", "tail_param copies independently: {a} {src}");
+
+  grid = [[3, 4], [5, 6]];
+  b = tail_elem_arg(grid);
+  b += [88];
+  assert("{b} {grid}" == "[3,4,88] [[3,4],[5,6]]", "tail_elem_arg copies independently: {b} {grid}");
+
+  bx = BoxV { v: [7, 8] };
+  c = tail_field_arg(bx);
+  c += [77];
+  assert("{c} {bx.v}" == "[7,8,77] [7,8]", "tail_field_arg copies independently: {c} {bx.v}");
+
+  assert("{tail_local_opt(10)}" == "[10,11]", "tail_local_opt");
+  assert("{tail_elem_local(20)}" == "[20,22]", "tail_elem_local");
+  assert("{tail_call_bang(30)}" == "[30,31]", "tail_call_bang");
+}
+
+fn test_explicit_and_mid_returns() {
+  grid = [[10, 20], [30, 40]];
+  r1 = ret_elem_arg(grid);
+  r1 += [50];
+  assert("{r1} {grid[0]}" == "[10,20,50] [10,20]", "ret_elem_arg copies independently: {r1}");
+
+  src: vector<integer>? = [11, 22];
+  r2 = ret_param(src);
+  r2 += [33];
+  assert("{r2} {src}" == "[11,22,33] [11,22]", "ret_param copies independently: {r2}");
+
+  assert("{ret_call_bang(40)}" == "[40,41]", "ret_call_bang");
+
+  assert("{mid_ret_bang(grid)}" == "[30,40]", "mid_ret_bang early branch");
+  assert("{mid_ret_bang([[7]])}" == "[4]", "mid_ret_bang literal tail");
+
+  assert("{mid_lit_tail_bang(grid)}" == "[9]", "mid_lit_tail_bang early literal");
+  m_tail = mid_lit_tail_bang([[7, 8]]);
+  assert("{m_tail}" == "[7,8]", "mid_lit_tail_bang bang tail: {m_tail}");
+}
+
+fn test_if_and_match_arms() {
+  one = [[5, 6]];
+  two = [[1], [2]];
+  assert("{if_arm_bang(two)}" == "[9]", "if_arm_bang then literal");
+  ia = if_arm_bang(one);
+  ia += [7];
+  assert("{ia} {one}" == "[5,6,7] [[5,6]]", "if_arm_bang else bang copies independently");
+
+  vp: vector<integer>? = [42, 43];
+  assert("{match_arm_bang(one, vp, 0)}" == "[9]", "match arm 0 literal");
+  m1 = match_arm_bang(one, vp, 1);
+  m1 += [100];
+  assert("{m1} {one}" == "[5,6,100] [[5,6]]", "match arm 1 x[0]! copies independently");
+  m2 = match_arm_bang(one, vp, 2);
+  m2 += [200];
+  assert("{m2} {vp}" == "[42,43,200] [42,43]", "match arm _ v! copies independently");
+}
