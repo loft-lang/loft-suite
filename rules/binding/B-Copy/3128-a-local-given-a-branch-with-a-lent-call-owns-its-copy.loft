@@ -1,0 +1,95 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// Its rule: `@FR-B-Copy`, crossed with `@FR-O-Complete` and `@FR-H-FreeTwice`.
+// A record local given an `if` or a `match` again owns a copy of what the arm that ran answered:
+// the arm is bound as `ft = <arm>` binds it, whatever stands beside it.
+//
+// Axes it MOVES: an arm (a call that may answer its argument, given a fresh record or a local; a
+//   part of a call's answer, one and two deep; an element of a list; a local; a literal; a call that
+//   answers a record of its own; a block that names the call's answer first); the arm beside it; an
+//   `if` or a `match`; the passes, and which arm runs last.
+// Axes it HOLDS: the record holds a list; the local is bound before the loop.
+//
+// @falsified-at: ba163d5d27 — "a store was freed twice"
+//   CHANNEL: the store checks and the asserts; both backends (`--native` answers right where the
+//     interpreter reads the released record).
+//   WITNESS: the local names a part of a temporary the pass releases, or the copy of a call's answer
+//     has no owner beside a local's arm.
+//   HOLDS: a part of an answer that is named first, beside a call that answers a record of its own.
+// @catches: LOFT_NO_COPIED_ARM_SINK — the arm's copy is taken by a local whose other arm views a temporary.
+
+struct K { n: integer, s: vector<integer> }
+struct Ex { code: K, tp: K }
+struct Ey { e: Ex, z: integer }
+
+fn mk(n: integer) -> K { K { n: n, s: [n] } }
+fn ex(code: K, tp: K) -> Ex { Ex { code: code, tp: tp } }
+fn ey(tp: K) -> Ey { Ey { e: Ex { code: mk(1), tp: tp }, z: 1 } }
+fn may(t: K) -> K { if t.n > 100 { mk(t.n + 1) } else { t } }
+fn show(k: K) -> text { "{k.n} {k.s}" }
+
+#test
+fn test_the_reported_program() {
+  ft = mk(5);
+  for i in 0..2 {
+    ft = if i == 0 { may(mk(5)) } else { ex(mk(5), mk(6)).tp };
+  }
+  assert(show(ft) == "6 [6]", "reported: {show(ft)}");
+}
+
+#test
+fn test_beside_a_part_of_an_answer() {
+  ft = mk(4);
+  for i in 0..4 {
+    ft = if i % 2 == 0 { may(mk(5)) } else { ex(mk(9), mk(6)).tp };
+    assert(show(ft) == if i % 2 == 0 { "5 [5]" } else { "6 [6]" }, "pass {i}: {show(ft)}");
+  }
+  for i in 0..3 {
+    ft = if i % 2 == 0 { may(mk(5)) } else { ey(mk(6)).e.tp };
+  }
+  ft.s += [1];
+  assert(show(ft) == "5 [5,1]", "two deep: {show(ft)}");
+}
+
+#test
+fn test_beside_a_local() {
+  a = mk(5);
+  b = mk(6);
+  ft = mk(4);
+  for i in 0..4 {
+    ft = if i % 2 == 0 { may(a) } else { b };
+    ft.n = 70 + i;
+  }
+  assert(show(ft) == "73 [6]" && show(a) == "5 [5]" && show(b) == "6 [6]", "{show(ft)} {show(a)} {show(b)}");
+}
+
+#test
+fn test_a_match() {
+  a = mk(5);
+  ft = mk(4);
+  for i in 0..6 {
+    ft = match i % 3 { 0 => ex(mk(9), mk(6)).tp, 1 => may(a), _ => K { n: 8, s: [8] } };
+    assert(ft.n == match i % 3 { 0 => 6, 1 => 5, _ => 8 }, "pass {i}: {show(ft)}");
+  }
+  ft.s += [2];
+  assert(show(ft) == "8 [8,2]" && show(a) == "5 [5]", "{show(ft)} {show(a)}");
+}
+
+#test
+fn test_named_first() {
+  ft = mk(4);
+  for i in 0..4 {
+    ft = if i % 2 == 0 { t = ex(mk(9), mk(5)); t.tp } else { u = [mk(6), mk(1)]; u[0]! };
+    assert(show(ft) == if i % 2 == 0 { "5 [5]" } else { "6 [6]" }, "pass {i}: {show(ft)}");
+  }
+}
+
+#test
+fn test_named_first_beside_a_call() {
+  ft = mk(4);
+  for i in 0..3 {
+    ft = if i % 2 == 0 { t = ey(mk(5)); t.e.tp } else { mk(6) };
+  }
+  assert(show(ft) == "5 [5]", "{show(ft)}");
+}
