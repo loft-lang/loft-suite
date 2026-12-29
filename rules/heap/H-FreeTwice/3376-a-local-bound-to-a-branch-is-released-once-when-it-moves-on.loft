@@ -1,0 +1,87 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// Its rule: `@FR-H-FreeTwice`, crossed with `@FR-B-Copy` and `@FR-H-Move`.
+// A local given a branch owns the record of the arm that ran, also where the arm copies the answer of
+// a call that may hand its argument back, and also where an arm is a variant without fields: a later
+// bind releases that record once, and reads what it needs before it does.
+//
+// Axes it MOVES: the arm that copies stands first or last; beside it a construction, a call that makes,
+//   a local or a variant without fields; the bind after it a part of a record, a call or none; an `if`
+//   or a `match`; once, or in a loop that gives the local a part of its own value.
+// Axes it HOLDS: a record local, never captured by a closure.
+//
+// @falsified-at: eb8269ea77 — "a store was freed twice" (`test_then_a_part`), "0 C" for "V" (`test_down_an_enum`)
+//   CHANNEL: the store checks and the asserts; both backends.
+//   WITNESS: the buffer an arm copied into is not reset where the local moves on, or a variant without
+//     fields keeps the branch one value, whose copy overwrites the record the local is read from.
+//   HOLDS: a branch of two constructions.
+// @catches: LOFT_NO_HELD_ARM_BACKING — the copy's buffer still names the record the local released.
+// @catches: LOFT_NO_UNIT_VARIANT_SINK — the variant without fields keeps the branch one value.
+// @caught-by: LOFT_NO_UNIT_VARIANT_SINK — the local keeps its old value: no lifetime is wrong, the assert fails.
+
+struct P { v: integer }
+struct H { u: P }
+enum N { V { n: integer }, C { d: integer, args: vector<N> }, Z }
+
+fn mk(k: integer) -> P { P { v: k } }
+fn may(a: P) -> P { if a.v == 3 { return P { v: 103 }; } a }
+fn id(n: N) -> N { n }
+fn tree() -> N { C { d: 1, args: [C { d: 2, args: [V { n: 5 }] }] } }
+
+fn part_after(h: H, k: integer) -> integer {
+  x = if k > 1 { may(P { v: k }) } else { P { v: k } };
+  if k > 1 { x = h.u; }
+  x.v
+}
+
+fn call_after(k: integer) -> integer {
+  x = if k > 1 { mk(k) } else { may(P { v: k }) };
+  if k != 1 { x = mk(k + 10); }
+  x.v
+}
+
+fn local_beside(o: P, k: integer) -> integer {
+  l = P { v: o.v };
+  x = if k > 1 { may(P { v: k }) } else { l };
+  if k > 2 { x = may(x); }
+  x.v + l.v
+}
+
+fn test_then_a_part() {
+  h = H { u: P { v: 50 } };
+  s = "";
+  for k in 0..4 { s += "{part_after(h, k)} "; }
+  assert(s == "0 1 50 50 ", s);
+  assert(h.u.v == 50, "{h.u.v}");
+}
+
+fn test_then_a_call() {
+  s = "";
+  for k in 0..4 { s += "{call_after(k)} "; }
+  assert(s == "10 1 12 13 ", s);
+}
+
+fn test_beside_a_local() {
+  s = "";
+  for k in 0..4 { s += "{local_beside(P { v: 7 }, k)} "; }
+  assert(s == "14 14 9 110 ", s);
+}
+
+fn test_down_an_enum() {
+  cur = tree();
+  s = "";
+  for _ in 0..3 {
+    cur = match cur { C { d: _, args: a } => id(a[0]!), _ => Z };
+    s += "{cur} ";
+  }
+  assert(s == "C {{d:2,args:[V {{n:5}}]}} V {{n:5}} Z {{}} ", s);
+}
+
+fn test_down_once() {
+  cur = tree();
+  cur = match cur { C { d: _, args: a } => id(a[0]!), _ => Z };
+  assert("{cur}" == "C {{d:2,args:[V {{n:5}}]}}", "{cur}");
+  cur = match cur { V { n: _ } => id(cur), _ => Z };
+  assert("{cur}" == "Z {{}}", "{cur}");
+}

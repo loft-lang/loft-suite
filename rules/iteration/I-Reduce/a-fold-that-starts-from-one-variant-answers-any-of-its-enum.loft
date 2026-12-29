@@ -1,0 +1,63 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-I-Reduce`, `@FR-C-Var` — `src.reduce(a, g)` is `{ acc := a; for x in src { acc := g(acc, x) } acc }`,
+// and a local that starts from a variant literal is of the enum.  So a fold that starts from
+// `Hold { … }` may answer another variant: from an `if`, from a `match`, or from every pass.
+//
+// Hand-computed over [1, 2, 3]: the sum is 6, a fold that stops at 2 answers `Empty` there and
+// goes on from it.
+//
+// @falsified-at: f5688e67f3
+// CHANNEL: build: "Unknown field Hold.q", "expected Hold, got State", where the accumulator is
+// typed as the variant.
+// ARMED: no instrument.
+// WITNESS: each fold's own answer, over a vector, a range of a keyed list, a lambda and a named function.
+// HOLDS: the folds that keep the starting variant.
+enum State { Hold { sum: integer, log: text }, Other { q: integer }, Empty }
+struct Item { v: integer }
+struct Shelf { by_v: sorted<Item[v]> }
+
+fn step(acc: State, e: const Item) -> State {
+  if acc is Hold { Hold { sum: acc.sum + e.v, log: "{acc.log}{e.v}" } } else { Empty }
+}
+
+fn main() {
+  s = [Item { v: 1 }, Item { v: 2 }, Item { v: 3 }];
+
+  a = s.reduce(Hold { sum: 0, log: "s" }, |acc, e| {
+    if acc is Hold { Hold { sum: acc.sum + e.v, log: "{acc.log}:{e.v}" } } else { Empty }
+  });
+  assert(a is Hold && a.sum == 6 && a.log == "s:1:2:3", "both arms");
+
+  b = s.reduce(Hold { sum: 0, log: "s" }, |acc, e| {
+    if e.v == 2 { Other { q: 20 } } else if acc is Other { Other { q: acc.q + e.v } } else { acc }
+  });
+  assert(b is Other && b.q == 23, "another variant is carried on");
+
+  c = s.reduce(Hold { sum: 7, log: "never" }, |acc, e| { if e.v > 0 { Empty } else { acc } });
+  assert(c is Empty, "the last answer is Empty");
+
+  d = s.reduce(Hold { sum: 0, log: "" }, |acc, e| {
+    match e.v { 1 => Other { q: 5 }, 2 => acc, _ => if acc is Other { Hold { sum: acc.q, log: "m" } } else { Empty } }
+  });
+  assert(d is Hold && d.sum == 5 && d.log == "m", "from a match");
+
+  e = s.reduce(Hold { sum: 0, log: "" }, |acc, x| { Empty });
+  assert(e is Empty, "every pass");
+
+  // The walk of a keyed collection, with a lambda and with a named function.
+  sh = Shelf { by_v: [Item { v: 3 }, Item { v: 1 }, Item { v: 2 }] };
+  g = sh.by_v.reduce(Hold { sum: 0, log: "k" }, |acc, x| {
+    if acc is Hold { Hold { sum: acc.sum + x.v, log: "{acc.log}{x.v}" } } else { Empty }
+  });
+  assert(g is Hold && g.sum == 6 && g.log == "k123", "keyed, a lambda");
+  h = sh.by_v.reduce(Hold { sum: 0, log: "n" }, step);
+  assert(h is Hold && h.sum == 6 && h.log == "n123", "keyed, a named function");
+  i = s.reduce(Hold { sum: 0, log: "v" }, step);
+  assert(i is Hold && i.sum == 6 && i.log == "v123", "a vector, a named function");
+
+  none: vector<Item> = [];
+  f = none.reduce(Hold { sum: 9, log: "start" }, |acc, x| { Empty });
+  assert(f is Hold && f.sum == 9 && f.log == "start", "no pass");
+}
