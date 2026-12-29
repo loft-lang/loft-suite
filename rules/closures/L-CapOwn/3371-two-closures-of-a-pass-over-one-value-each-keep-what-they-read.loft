@@ -1,0 +1,121 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// TWO CLOSURES OF A LOOP PASS THAT READ ONE VALUE EACH KEEP IT (`@FR-L-CapOwn`, loft#3371, loft#3364).
+// A name from before the loop keeps one of them past the pass, and which one is read last is a fact of
+// the run.  So the one that is kept has a copy of the value, and the pass, or the frame, releases the
+// value itself.
+//
+// Axes it MOVES: where the value is made (before the loop, in the pass); what it is (a struct, a vector);
+// how one of the two is kept (a choice, on one pass, on every pass, both by two names); where it is read
+// (after the function answered it, behind the loop).
+// Axes it HOLDS FIXED: both closures only read the value, and each answers an integer.
+//
+// @catches: LOFT_NO_LOOP_CAPTURE_COPY
+// @falsified-at: 148edc05cf — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 1 assertion failures -> 0
+// CHANNEL: the answers, and the leak check, on both backends.
+// ARMED: the leak check (`LOFT_LEAK_CHECK=1`, `LOFT_NATIVE_LEAK_CHECK=1`) every suite run sets; `spoil`
+// takes the place of a store released too early.
+// HOLDS: every assertion passes on both backends, and nothing leaks.
+
+struct T { n: integer, m: integer }
+
+fn spoil() -> integer { s = T { n: 50, m: 60 }; w = [70, 80]; s.n + w[0]! }
+
+fn a_choice(n: integer) -> fn() -> integer {
+  a = T { n: 3, m: 4 };
+  s = fn() -> integer { 0 };
+  for i in 0..n {
+    f = fn() -> integer { a.n + i };
+    g = fn() -> integer { a.m + 10 + i };
+    s = if i % 2 == 0 { f } else { g };
+  }
+  s
+}
+
+fn test_a_choice_of_the_two() {
+  one = a_choice(1);
+  two = a_choice(2);
+  assert(spoil() == 120, "spoil");
+  assert(one() == 3, "the first of them: {one()}");
+  assert(two() == 15, "the second of them: {two()}");
+  assert(a_choice(0)() == 0, "no pass");
+}
+
+fn on_one_pass(n: integer) -> fn() -> integer {
+  a = T { n: 3, m: 4 };
+  s = fn() -> integer { 0 };
+  t = 0;
+  for i in 0..n {
+    f = fn() -> integer { a.n + i };
+    g = fn() -> integer { a.m + 10 + i };
+    if i == 0 { s = g; }
+    t += f();
+  }
+  if t == 0 { s = fn() -> integer { 1 }; }
+  s
+}
+
+fn test_kept_on_one_pass() {
+  h = on_one_pass(3);
+  assert(spoil() == 120, "spoil");
+  assert(h() == 14, "of the first pass: {h()}");
+  assert(on_one_pass(0)() == 1, "no pass");
+}
+
+fn a_vector(n: integer) -> fn() -> integer {
+  a = [3, 4];
+  s = fn() -> integer { 0 };
+  for i in 0..n {
+    f = fn() -> integer { a[0]! + i };
+    g = fn() -> integer { a[1]! + 10 + i };
+    s = if i % 2 == 0 { f } else { g };
+  }
+  s
+}
+
+fn test_a_vector_from_before_the_loop() {
+  h = a_vector(2);
+  assert(spoil() == 120, "spoil");
+  assert(h() == 15, "of the last pass: {h()}");
+}
+
+fn of_the_pass(n: integer) -> fn() -> integer {
+  s = fn() -> integer { 0 };
+  for i in 0..n {
+    a = T { n: 3 + i, m: 40 + i };
+    f = fn() -> integer { a.n };
+    g = fn() -> integer { a.m };
+    s = if i % 2 == 0 { f } else { g };
+  }
+  s
+}
+
+fn test_a_value_of_the_pass() {
+  one = of_the_pass(1);
+  two = of_the_pass(2);
+  assert(spoil() == 120, "spoil");
+  assert(one() == 3, "the first of them: {one()}");
+  assert(two() == 41, "the second of them: {two()}");
+}
+
+fn test_two_names_behind_the_loop() {
+  g = fn(q: integer) -> integer { q };
+  k = fn(q: integer) -> integer { q };
+  for i in 0..3 {
+    x = T { n: i, m: 30 + i };
+    g = fn(q: integer) -> integer { q + x.n };
+    if i == 1 { k = fn(q: integer) -> integer { q + x.m }; }
+  }
+  assert(spoil() == 120, "spoil");
+  assert(g(1) == 3, "of the last pass: {g(1)}");
+  assert(k(2) == 33, "of the pass in between: {k(2)}");
+}
+
+fn main() {
+  test_a_choice_of_the_two();
+  test_kept_on_one_pass();
+  test_a_vector_from_before_the_loop();
+  test_a_value_of_the_pass();
+  test_two_names_behind_the_loop();
+}
