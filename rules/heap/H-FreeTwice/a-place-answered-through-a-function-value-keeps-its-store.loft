@@ -1,0 +1,66 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A PLACE ANSWERED THROUGH A FUNCTION VALUE KEEPS ITS STORE (`@FR-H-FreeTwice`,
+// `@FR-B-RefType-Return`): the temporary that holds the place `at(x)` answers owns no store, so
+// binding it again on the next pass of a loop releases nothing.  The place is one of another
+// record on each pass: a copy the loop makes, a parameter, an element.  Each value is computed
+// by hand; the untouched records are asserted too.
+//
+// @falsified-at: `LOFT_C_PLACE_CALL_FREES=1` with `LOFT_STRICT_STORES=1 LOFT_REFREE_FAILS=1`:
+//   native frees the store of the pass before a second time ("a store was freed twice").
+// @catches: LOFT_C_PLACE_CALL_FREES — the C writer releases the store of the pass before, which its record still owns (C only)
+// CHANNEL: the asserts and the refree check.
+// HOLDS: the leak gate and the strict store checks on both backends.
+
+struct I { a: integer }
+struct H { n: integer, inner: I?, m: integer }
+
+fn pin(h: H) -> &I? { h.inner }
+
+// `x` and `v` are copies: the write lands in the copy, and the record it came from keeps its value.
+fn copies(a: H, b: H, at: fn(H) -> &I?) -> text {
+  out = "";
+  for k in 0..4 {
+    x = if k % 2 == 0 { a } else { b };
+    at(x) = null;
+    at(b) = I { a: k };
+    out += "{x.inner == null}{b.inner.a ?? -1};";
+  }
+  out
+}
+
+fn elements(hs: vector<H>, spare: H, at: fn(H) -> &I?) -> text {
+  out = "";
+  for k in 0..3 {
+    v = if k == 0 { spare } else { hs[k - 1] };
+    at(v) = null;
+    built: vector<integer> = [for i in 0..6 { 100 + i }];
+    out += "{v.n}{v.inner == null}{v.m}{built[5]};";
+  }
+  out
+}
+
+// Two parameters in turn: the write reaches the caller.
+fn turns(a: H, b: H, at: fn(H) -> &I?) {
+  for j in 0..4 {
+    if j % 2 == 0 { at(a) = I { a: 10 + j }; } else { at(b) = null; }
+  }
+}
+
+fn main() {
+  h = H { n: 1, inner: I { a: 5 }, m: 3 };
+  g = H { n: 2, inner: I { a: 6 }, m: 4 };
+  got = copies(h, g, pin);
+  assert(got == "true0;true1;true2;true3;", "a copy per pass: {got}");
+  assert((h.inner.a ?? -1) == 5 && (g.inner.a ?? -1) == 3, "after the copies: {h} {g}");
+
+  hs = [h, g];
+  got = elements(hs, g, pin);
+  assert(got == "2true4105;1true3105;2true4105;", "an element per pass: {got}");
+  assert((hs[0].inner.a ?? -1) == 5 && (hs[1].inner.a ?? -1) == 3, "the elements keep theirs");
+
+  turns(h, g, pin);
+  assert((h.inner.a ?? -1) == 12 && g.inner == null, "the parameters: {h} {g}");
+  assert(h.n == 1 && h.m == 3 && g.n == 2 && g.m == 4, "the fields beside it");
+}
