@@ -1,0 +1,236 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// @FR-L-CapOwn, @FR-L-CapName — a call that hands back the closure it was given answers that closure under its own
+// name, and a call through a function value answers one the caller owns (loft#3234, loft#3235).
+//
+// Axes this file MOVES:  the callee (`back` answers its parameter, `say` prints first, `hop` through a local,
+//                        `larger` answers one of two), where the call stands (bound, called at once, an
+//                        argument, a statement of its own, the answer, an arm, a loop, the name it was
+//                        given), what it is given (a local, a call's closure, a parameter, a capture, a
+//                        lambda), a choice whose arm is the name itself (`if`, `else`, `match`, nested),
+//                        and what a function value is called for (its answer bound, called, dropped, returned,
+//                        handed to a call that hands it back).
+// Axes it HOLDS FIXED:   closures of no argument that read one field of a struct.
+//
+// @catches: LOFT_NO_GIVEN_CLOSURE_NAME
+// @catches: LOFT_NO_OWN_ARM_KEEP
+// @catches: LOFT_NO_ANSWER_PER_EXIT
+// @falsified-at: 4f46e552e7 — interpret exit 1 -> 0, native exit 1 -> 0
+//   CHANNEL: the leak check, and the exit status.
+//   ARMED: LOFT_LEAK_CHECK=1.
+//   WITNESS: "stores not freed at program exit"; "a store was freed twice".
+//   HOLDS: a function's answer kept in a name that is called once.
+
+struct P { a: integer }
+fn made(j: integer) -> fn() -> integer { p = P { a: j }; fn() -> integer { p.a } }
+fn four() -> integer { 4 }
+fn back(f: fn() -> integer) -> fn() -> integer { f }
+fn say(f: fn() -> integer) -> fn() -> integer { assert(f() > 0, "called on the way"); f }
+fn hop(f: fn() -> integer) -> fn() -> integer { g = say(f); g }
+fn again(n: integer, f: fn() -> integer) -> fn() -> integer { if n == 0 { f } else { again(n - 1, f) } }
+fn wrap(f: fn() -> integer) -> fn() -> integer { fn() -> integer { f() + 1 } }
+fn run(f: fn() -> integer) -> integer { f() }
+fn larger(a: fn() -> integer, b: fn() -> integer) -> fn() -> integer { if a() > b() { a } else { b } }
+
+fn test_a_name_of_its_own() {
+  c = made(5);
+  d = back(c);
+  assert_eq(d() * 10 + c(), 55, "back");
+  e = say(made(6));
+  f = say(e);
+  assert_eq(f() * 10 + e(), 66, "say");
+  g = hop(c);
+  assert_eq(g() * 10 + c(), 55, "hop");
+  h = again(3, c);
+  assert_eq(h() * 10 + c(), 55, "again");
+}
+
+fn test_no_name() {
+  c = made(5);
+  assert_eq(back(c)() * 100 + say(c)() * 10 + hop(c)(), 555, "called at once");
+  assert_eq(run(back(c)) * 100 + run(say(c)) * 10 + run(hop(c)), 555, "an argument");
+  back(c);
+  say(c);
+  hop(c);
+  assert_eq(c(), 5, "a statement of its own");
+  assert_eq(run(back(made(6))) + run(hop(made(7))), 13, "a call's closure");
+  assert_eq(back(say(hop(c)))(), 5, "one in another");
+}
+
+fn answered(j: integer) -> fn() -> integer { h = made(j); back(h) }
+fn answered_early(j: integer) -> fn() -> integer { h = made(j); if j > 3 { return say(h); } h }
+fn hopped(j: integer) -> fn() -> integer { h = made(j); hop(h) }
+fn test_the_answer() {
+  t = answered(5);
+  u = answered_early(6);
+  v = answered_early(1);
+  w = hopped(7);
+  assert_eq(t() * 1000 + u() * 100 + v() * 10 + w(), 5617, "answered");
+}
+
+fn of_a_parameter(f: fn() -> integer) -> integer { g = back(f); g() + run(hop(f)) }
+fn test_a_parameter_and_a_capture() {
+  c = made(5);
+  assert_eq(of_a_parameter(c), 10, "a parameter");
+  assert_eq(of_a_parameter(made(6)), 12, "of no name");
+  h = fn() -> integer { g = back(c); g() + 1 };
+  assert_eq(h() + c(), 11, "a capture");
+}
+
+fn test_the_name_it_was_given() {
+  c = made(5);
+  c = back(c);
+  assert_eq(c(), 5, "back");
+  for i in 0..3 { c = if i == 1 { hop(c) } else { say(c) }; }
+  assert_eq(c(), 5, "in a loop");
+  c = wrap(back(c));
+  assert_eq(c(), 6, "captured by the next");
+}
+
+fn largest(j: integer) -> fn() -> integer { h = made(j); n = made(4); larger(h, n) }
+fn beside_a_lambda(p: fn() -> integer, i: integer) -> fn() -> integer { larger(fn() -> integer { p() }, made(i)) }
+fn test_one_of_two() {
+  c = made(5);
+  d = made(6);
+  e = larger(c, d);
+  assert_eq(e() * 100 + c() * 10 + d(), 656, "names");
+  t = largest(5);
+  u = largest(1);
+  assert_eq(t() * 10 + u(), 54, "answered");
+  v = beside_a_lambda(c, 1);
+  w = beside_a_lambda(c, 9);
+  assert_eq(v() * 100 + w() * 10 + c(), 595, "a lambda beside a call's");
+}
+
+fn by_if(c: boolean) -> fn() -> integer { h = made(5); n = made(4); if c { h } else { n } }
+fn by_match(c: boolean) -> fn() -> integer { h = made(5); n = made(4); match c { true => h, false => n } }
+fn by_return(c: boolean) -> fn() -> integer { h = made(5); n = made(4); return if c { h } else { n }; }
+fn by_name(c: boolean) -> fn() -> integer { h = made(5); n = made(4); r = if c { h } else { n }; assert_eq(h(), 5, "read"); r }
+fn by_three(c: boolean) -> fn() -> integer { h = made(5); n = made(4); m = made(3); if c { h } else if n() == 4 { n } else { m } }
+fn by_lambda(c: boolean) -> fn() -> integer { h = made(5); k = 4; if c { h } else { fn() -> integer { k } } }
+fn by_plain(c: boolean) -> fn() -> integer { h = made(5); if c { h } else { four } }
+fn by_call(c: boolean) -> fn() -> integer { h = made(5); if c { h } else { made(4) } }
+fn in_a_loop(c: boolean) -> fn() -> integer { h = made(5); n = made(4); for i in 0..3 { if i == 2 { return if c { h } else { n }; } } h }
+fn test_a_choice_as_the_last_value() {
+  for c in [true, false] {
+    want = if c { 5 } else { 4 };
+    assert_eq(by_if(c)(), want, "if");
+    assert_eq(by_match(c)(), want, "match");
+    assert_eq(by_return(c)(), want, "return");
+    assert_eq(by_name(c)(), want, "a name");
+    assert_eq(by_three(c)(), want, "three");
+    assert_eq(by_lambda(c)(), want, "a lambda");
+    assert_eq(by_plain(c)(), want, "one that captures nothing");
+    assert_eq(by_call(c)(), want, "a call");
+    assert_eq(in_a_loop(c)(), want, "in a loop");
+  }
+}
+
+fn kept(k: integer) -> integer { f = made(k); f = if k < 7 { f } else { made(2) }; f() }
+fn kept_after(k: integer) -> integer { f = made(k); f = if k < 7 { made(2) } else { f }; f() }
+fn kept_match(k: integer) -> integer { f = made(k); f = match k { 1 => f, 3 => made(5), _ => made(6) }; f() }
+fn kept_nested(k: integer) -> integer { f = made(k); f = if k < 7 { if k == 1 { f } else { made(5) } } else { made(2) }; f() }
+fn kept_handed(k: integer) -> integer { f = made(k); f = if k < 7 { back(f) } else { made(2) }; f() }
+fn kept_twice(k: integer) -> integer { f = made(k); f = if k < 7 { f } else { made(2) }; f = if k < 7 { made(3) } else { f }; f() }
+fn kept_or_out(k: integer) -> integer { f = made(k); f = if k < 7 { f } else { return 77; }; f() }
+fn kept_captured(k: integer) -> integer { f = made(k); f = if k < 7 { f } else { made(2) }; g = fn() -> integer { f() + 1 }; g() }
+fn kept_loop(k: integer) -> integer { f = made(k); for i in 0..4 { f = if i % 2 == 0 { f } else { made(i * 10 + k) }; } f() }
+fn kept_answered(k: integer) -> fn() -> integer { f = made(k); f = if k < 7 { f } else { made(2) }; f }
+fn test_an_arm_that_is_the_name() {
+  assert_eq("{kept(1)} {kept(8)}", "1 2", "first");
+  assert_eq("{kept_after(1)} {kept_after(8)}", "2 8", "second");
+  assert_eq("{kept_match(1)} {kept_match(3)} {kept_match(8)}", "1 5 6", "a match");
+  assert_eq("{kept_nested(1)} {kept_nested(3)} {kept_nested(8)}", "1 5 2", "nested");
+  assert_eq("{kept_handed(1)} {kept_handed(8)}", "1 2", "handed back");
+  assert_eq("{kept_twice(1)} {kept_twice(8)}", "3 2", "twice");
+  assert_eq("{kept_or_out(1)} {kept_or_out(8)}", "1 77", "an arm that leaves");
+  assert_eq("{kept_captured(1)} {kept_captured(8)}", "2 3", "captured after");
+  assert_eq("{kept_loop(1)} {kept_loop(8)}", "31 38", "in a loop");
+  assert_eq("{kept_answered(1)()} {kept_answered(8)()}", "1 2", "answered");
+}
+
+fn by_value(m: fn(integer) -> fn() -> integer) -> fn() -> integer { m(4) }
+fn maker() -> fn(integer) -> fn() -> integer { made }
+fn wrapped(k: integer) -> fn() -> integer { f = made(k); p = wrap; p(f) }
+fn test_through_a_function_value() {
+  h = made;
+  g = h(4);
+  assert_eq(g(), 4, "bound");
+  assert_eq(h(5)() + run(h(6)), 11, "called, and an argument");
+  h(7);
+  s = 0;
+  for i in 0..3 { g = h(i); s += g(); }
+  assert_eq(s, 3, "in a loop");
+  assert_eq(by_value(made)(), 4, "answered");
+  assert_eq(maker()(4)(), 4, "one of one");
+  w = wrap;
+  v = w(g);
+  assert_eq(v() * 10 + g(), 32, "it captured what it was given");
+  t = wrapped(5);
+  assert_eq(t(), 6, "that left the frame");
+}
+
+fn both_wrap(c: boolean, f: fn() -> integer) -> fn() -> integer { if c { return fn() -> integer { f() }; } fn() -> integer { f() + 1 } }
+fn either_way(c: boolean, k: integer) -> fn() -> integer { f = made(k); both_wrap(c, f) }
+fn test_a_closure_per_exit_over_one_parameter() {
+  f = made(8);
+  f = both_wrap(true, f);
+  assert_eq(f(), 8, "bound again");
+  f = both_wrap(false, f);
+  assert_eq(f(), 9, "and again");
+  assert_eq(either_way(true, 5)() * 10 + either_way(false, 5)(), 56, "answered");
+}
+
+fn holds(j: integer) -> fn() -> fn() -> integer { k = made(j); fn() -> fn() -> integer { fn() -> integer { k() } } }
+fn asked(h: fn() -> fn() -> integer) -> fn() -> integer { h() }
+fn test_a_closure_that_answers_closures() {
+  h = holds(5);
+  g = h();
+  assert_eq(g() * 100 + h()() * 10 + asked(h)(), 555, "of its own");
+}
+
+fn deep(f: fn() -> integer) -> fn() -> integer { back(f) }
+fn left_with(h: fn(integer) -> fn() -> integer) -> fn() -> integer { back(h(4)) }
+fn an_arm(c: boolean) -> integer { h = made; g = if c { back(h(4)) } else { made(5) }; g() }
+fn test_an_answer_of_a_function_value_handed_back() {
+  h = made;
+  assert_eq(back(h(4))(), 4, "called at once");
+  g = back(h(5));
+  assert_eq(g() + g(), 10, "bound");
+  assert_eq(deep(h(6))(), 6, "through two");
+  assert_eq(run(back(h(7))), 7, "an argument");
+  assert_eq(larger(h(8), made(3))() + larger(h(1), h(2))(), 10, "one of two");
+  assert_eq(left_with(made)(), 4, "answered");
+  assert_eq(an_arm(true) * 10 + an_arm(false), 45, "in an arm");
+  s = 0;
+  for i in 0..3 { s += back(h(i))(); }
+  assert_eq(s, 3, "in a loop");
+}
+
+fn main() {
+  test_a_name_of_its_own();
+  test_no_name();
+  test_the_answer();
+  test_a_parameter_and_a_capture();
+  test_the_name_it_was_given();
+  test_one_of_two();
+  test_a_choice_as_the_last_value();
+  test_an_arm_that_is_the_name();
+  test_through_a_function_value();
+  test_a_closure_per_exit_over_one_parameter();
+  test_a_closure_that_answers_closures();
+  test_an_answer_of_a_function_value_handed_back();
+}
+
+// `noise` takes the place of a freed closure, which then cannot answer right by luck.
+fn test_wrapped_and_kept_from_a_loop() {
+  a = made(0);
+  for i in 0..3 { f = made(i + 4); a = wrap(back(f)); }
+  noise = P { a: 77 };
+  assert_eq(a() * 100 + noise.a, 777, "handed back, then wrapped");
+  b = made(0);
+  for i in 0..3 { f = made(i + 4); g = hop(f); if i == 1 { b = wrap(g); } }
+  noise2 = P { a: 78 };
+  assert_eq(b() * 100 + noise2.a, 678, "by a second name");
+}
