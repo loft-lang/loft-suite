@@ -1,0 +1,93 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-B-Copy`, crossed with `@FR-G-Mono` and `@FR-H-FreeTwice` — a member of a tuple that is itself a
+// tuple is bound in a generic as it is outside one: the name reads the member, a list of a written type
+// in it is a copy, and what the type variable stands for keeps the one owner it had.
+//
+// Axes it MOVES: how the member is named (`m = s.0`, `(m, z) = s`, two and three deep, in two steps, in
+//   an arm, off a field); what the type variable is (a number, a text, a record, a list); a member of
+//   a written type beside it; the same binds outside a generic, with a list and a text.
+// Axes it HOLDS: the tuple is a local, two members each, and the bind is no `&` link.
+//
+// @falsified-at: 613347a015 — "a store was freed twice: store #1", in `test_list`
+//   CHANNEL: the count of releases; the values are right there.
+//   ARMED: nothing; `LOFT_POISON=1` stops the same runs at the read.
+//   WITNESS: a build whose copy of the tuple leaves the open member without an owner in its type
+//     releases it beside the argument it views.
+//   HOLDS: every test but `test_list` passes on that build too.
+
+struct R { a: integer, n: text }
+struct B<T> { p: ((T, T), integer) }
+
+fn named<T>(x: T, y: T) -> T { s = ((x, y), 1); m = s.0; m.1 }
+fn taken_apart<T>(x: T, y: T) -> T { s = ((y, x), 1); (m, _) = s; m.0 }
+fn three_deep<T>(x: T, y: T) -> T { s = (((x, y), 1), 2); m = s.0.0; m.1 }
+fn two_steps<T>(x: T, y: T) -> T { s = (((x, y), 1), 2); m = s.0; k = m.0; k.1 }
+fn in_an_arm<T>(x: T, y: T) -> T { s = ((x, y), 1); if len("a") == 1 { m = s.0; m.1 } else { x } }
+fn off_a_field<T>(x: T, y: T) -> T { b = B { p: ((x, y), 1) }; m = b.p.0; m.1 }
+fn beside_a_list<T>(x: T, l: vector<integer>) -> text {
+  s = ((x, l), 1);
+  m = s.0;
+  m.1 += [9];
+  "{s.0.1} {m.1}"
+}
+
+fn test_number() {
+  for _ in 0..2 {
+    assert(named(1, 2) == 2 && taken_apart(1, 2) == 2 && three_deep(1, 2) == 2, "named");
+    assert(two_steps(1, 2) == 2 && in_an_arm(1, 2) == 2 && off_a_field(1, 2) == 2, "in steps");
+  }
+}
+
+fn test_text() {
+  x = "a";
+  y = "b";
+  for _ in 0..2 {
+    assert(named(x, y) == "b" && taken_apart(x, y) == "b" && three_deep(x, y) == "b", "named");
+    assert(two_steps(x, y) == "b" && in_an_arm(x, y) == "b" && off_a_field(x, y) == "b", "in steps");
+  }
+}
+
+fn test_record() {
+  x = R { a: 1, n: "a" };
+  y = R { a: 2, n: "b" };
+  for _ in 0..2 {
+    { r = named(x, y); assert(r.n == "b", "named: {r.n}"); }
+    { r = taken_apart(x, y); assert(r.n == "b", "taken apart: {r.n}"); }
+    { r = three_deep(x, y); assert(r.n == "b", "three deep: {r.n}"); }
+    { r = two_steps(x, y); assert(r.n == "b", "two steps: {r.n}"); }
+    { r = in_an_arm(x, y); assert(r.n == "b", "an arm: {r.n}"); }
+    { r = off_a_field(x, y); assert(r.n == "b", "a field: {r.n}"); }
+  }
+  assert(x.n == "a" && y.n == "b", "the arguments stay");
+}
+
+fn test_list() {
+  x = [1];
+  y = [2, 3];
+  for _ in 0..2 {
+    { r = named(x, y); assert("{r}" == "[2,3]", "named: {r}"); }
+    { r = taken_apart(x, y); assert("{r}" == "[2,3]", "taken apart: {r}"); }
+    { r = three_deep(x, y); assert("{r}" == "[2,3]", "three deep: {r}"); }
+    { r = two_steps(x, y); assert("{r}" == "[2,3]", "two steps: {r}"); }
+    { r = in_an_arm(x, y); assert("{r}" == "[2,3]", "an arm: {r}"); }
+    { r = off_a_field(x, y); assert("{r}" == "[2,3]", "a field: {r}"); }
+  }
+  assert("{x} {y}" == "[1] [2,3]", "the arguments stay");
+}
+
+fn test_a_list_of_a_written_type() {
+  assert(beside_a_list(5, [7]) == "[7] [7,9]", "beside a number: {beside_a_list(5, [7])}");
+  assert(beside_a_list([5], [7]) == "[7] [7,9]", "beside a list: {beside_a_list([5], [7])}");
+  assert(beside_a_list("t", [7]) == "[7] [7,9]", "beside a text: {beside_a_list("t", [7])}");
+}
+
+fn test_outside_a_generic() {
+  s = ((([1], "a"), 1), 2);
+  m = s.0.0;
+  m.0 += [2];
+  m.1 = "b";
+  assert("{s.0.0.0} {s.0.0.1}" == "[1] a", "three deep: {s.0.0.0} {s.0.0.1}");
+  assert("{m.0} {m.1}" == "[1,2] b", "the copy: {m.0} {m.1}");
+}
