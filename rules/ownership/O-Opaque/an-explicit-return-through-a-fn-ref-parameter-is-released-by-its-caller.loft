@@ -1,0 +1,81 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// `@FR-O-Opaque` — AN EXPLICIT RETURN THROUGH A FN-REF PARAMETER IS RELEASED BY ITS CALLER.
+// A call through a function-value PARAMETER answers a store of its own.  `return f(4);` hands it up as it
+// stands, not in the buffer the function was given, and the caller releases what it is handed.
+//
+// The exits: an explicit `return` read inline and bound, one behind an earlier exit, beside another
+// one, beside a record of the function's own, through a second name, through a call of itself, a
+// capturing lambda, and a lambda answering a record it captured — the capture stays as it was.
+// A loop calls each form 3 and 30 times and answers the live-store count inside it: a released
+// answer keeps the two equal.
+//
+// @falsified-at: 5fcb7ee8e9 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 1 assertion failures -> 0
+// CHANNEL: the live-store counts inside the loops, and the values.
+// ARMED: LOFT_LEAK_CHECK=1.
+// HOLDS: the values: only the live-store assertions move.
+
+struct Pt { x: integer, y: integer }
+
+fn mk_pt(n: integer) -> Pt { return Pt { x: n + 7, y: n * 2 }; }
+fn ret_param(f: fn(integer) -> Pt) -> Pt { return f(4); }
+fn mid_param(n: integer, f: fn(integer) -> Pt) -> Pt {
+  if n > 0 { return f(n); }
+  mk_pt(0)
+}
+
+fn either(f: fn(integer) -> Pt, g: fn(integer) -> Pt, c: boolean) -> Pt { if c { return f(4); } return g(4); }
+fn beside_own(f: fn(integer) -> Pt, k: Pt, c: integer) -> Pt {
+  if c == 1 { return f(4); }
+  if c == 2 { return k; }
+  r = Pt { x: 11, y: 0 };
+  r
+}
+fn renamed(f: fn(integer) -> Pt) -> Pt { g = f; return g(4); }
+fn deep(f: fn(integer) -> Pt, n: integer) -> Pt { if n > 0 { return deep(f, n - 1); } return f(4); }
+
+// The `N` of `stores: N live`.
+fn live() -> integer {
+  t = "{store_memory()}";
+  at = t.find("stores: ") ?? 0;
+  rest = t[at + 8..t.size()];
+  rest[0..rest.find(" ") ?? 0] as integer ?? -1
+}
+
+fn passes(n: integer) -> integer {
+  t = 0;
+  for _i in 0..n { t += ret_param(mk_pt).x; }
+  assert(t == 11 * n, "passes: {t}");
+  live()
+}
+
+// Each other exit, once a pass.
+fn exits(n: integer) -> integer {
+  k = Pt { x: 11, y: 0 };
+  t = 0;
+  for i in 0..n {
+    t += either(mk_pt, fn(j: integer) -> Pt { Pt { x: 11, y: j } }, i % 2 == 0).x;
+    t += beside_own(mk_pt, k, i % 3).x;
+    t += renamed(mk_pt).x + deep(mk_pt, 2).x;
+  }
+  assert(t == 44 * n && k.x == 11, "exits: {t} {k.x}");
+  live()
+}
+
+fn main() {
+  // mk_pt(4) = 11/8.
+  assert(ret_param(mk_pt).x == 11, "inline {ret_param(mk_pt).x}");
+  q = ret_param(mk_pt);
+  assert(q.y == 8, "bound {q.y}");
+  // mk_pt(3) = 10/6 through the exit; mk_pt(0) = 7/0 at the tail.
+  assert(mid_param(3, mk_pt).x == 10 && mid_param(0, mk_pt).x == 7, "mid {mid_param(3, mk_pt).x}");
+  c = 5;
+  assert(ret_param(fn(i: integer) -> Pt { Pt { x: c, y: i } }).x == 5, "a capture");
+  p = Pt { x: 41, y: 42 };
+  r = ret_param(fn(i: integer) -> Pt { p });
+  r.x = 1;
+  assert(p.x == 41 && r.x == 1 && r.y == 42, "a captured record is copied: {p.x} {r.x}");
+  assert(passes(3) == passes(30), "the live stores grow with the passes: {passes(3)} {passes(30)}");
+  assert(exits(3) == exits(30), "the live stores grow with the exits: {exits(3)} {exits(30)}");
+  println("ok");
+}
