@@ -1,0 +1,112 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// @catches: LOFT_NO_CAPREBIND_MINT
+//
+// loft#3416 — `@FR-E-Asgn`, `@FR-R-InPlaceLiteral`: a value is computed before it is stored, so a
+// lambda in it that captured the record or list being replaced reads what that held.
+//
+// Axes it MOVES: what is replaced (a whole record, one list field, a field below another, an element
+// that is a list, an append), what the lambda reads (the list, a plain field, a text), how it is
+// written (long, short, in another lambda, bound before) and who calls it (a function answering one
+// number, one answering a list, a comprehension).  HELD: the lambda captures one scalar beside the
+// record.  Values hand-computed: over `[5, 6]` the lambda answers 2 * 100 + 5 + its argument + 7.
+//
+// Cross-backend; `main` runs every cell so the leak gate reads the file.
+//
+// @falsified-at: eb8269ea77 — interpret exit 1 -> 0, native exit 1 -> 0.
+// CHANNEL: the assertions (the first one stops the run: a list item reads null), then the store
+//   gate: with LOFT_NO_CAPREBIND_MINT=1 every value is right and `in_a_plain_field` frees twice.
+// ARMED: nothing.
+// WITNESS: every function but `in_a_plain_field` answers null or a number read off the new record.
+// HOLDS: `bound before` in `how_it_is_written` and `one_field`, which needs the closure handed to a
+//   call to count as a reader.
+
+struct P { k: integer, b: vector<integer>, t: text }
+struct O { p: P }
+struct I { n: integer }
+struct Q { k: integer, r: vector<I> }
+
+fn once(f: fn(integer) -> integer) -> integer { f(1) }
+fn both(f: fn(integer) -> integer) -> vector<integer> { [f(1), f(2)] }
+fn made() -> P { P { k: 2, b: [5, 6], t: "uvw" } }
+
+fn whole(q: integer) {
+  x = made();
+  x = P { k: 3, b: [once(fn(a: integer) -> integer { len(x.b) * 100 + x.b[0] + a + q })], t: "w" };
+  assert(x.k == 3 && len(x.b) == 1 && x.b[0] == 213, "a list item: {x}");
+  y = made();
+  y = P { k: 3, b: both(fn(a: integer) -> integer { len(y.b) * 100 + y.b[0] + a + q }), t: "w" };
+  assert("{y.b}" == "[213,214]", "a call's list: {y.b}");
+  z = made();
+  z = P { k: 3, b: [for i in 0..2 { once(fn(a: integer) -> integer { len(z.b) * 100 + z.b[0] + a + q }) + i }], t: "w" };
+  assert("{z.b}" == "[213,214]", "a comprehension: {z.b}");
+}
+
+fn what_is_read(q: integer) {
+  x = made();
+  x = P { k: 3, b: [once(fn(a: integer) -> integer { x.k * 10 + a + q })], t: "w" };
+  assert(x.b[0] == 28, "a plain field: {x.b}");
+  y = made();
+  y = P { k: 3, b: [once(fn(a: integer) -> integer { len(y.t) * 10 + a + q })], t: "w" };
+  assert(y.b[0] == 38, "a text: {y.b}");
+  r = Q { k: 1, r: [I { n: 5 }, I { n: 6 }] };
+  r = Q { k: 4, r: [I { n: once(fn(a: integer) -> integer { len(r.r) * 100 + (r.r[0]?.n ?? 0) + a + q }) }] };
+  assert(len(r.r) == 1 && (r.r[0]?.n ?? 0) == 213, "a list of records: {r}");
+}
+
+fn how_it_is_written(q: integer) {
+  x = made();
+  x = P { k: 3, b: [once(|a| { x.b[1] * 10 + a + q })], t: "w" };
+  assert(x.b[0] == 68, "short: {x.b}");
+  y = made();
+  y = P { k: 3, b: [once(fn(a: integer) -> integer { once(fn(c: integer) -> integer { y.k * 10 + c + a + q }) })], t: "w" };
+  assert(y.b[0] == 29, "in another lambda: {y.b}");
+  z = made();
+  f = fn(a: integer) -> integer { len(z.b) * 100 + z.b[0] + a + q };
+  z = P { k: 3, b: [once(f)], t: "w" };
+  assert(z.b[0] == 213, "bound before: {z.b}");
+}
+
+fn one_field(q: integer) {
+  x = made();
+  x.b = [once(fn(a: integer) -> integer { len(x.b) * 100 + x.b[0] + a + q })];
+  assert("{x.b}" == "[213]", "a field: {x.b}");
+  y = made();
+  f = fn(a: integer) -> integer { len(y.b) * 100 + y.b[0] + a + q };
+  y.b = [1, once(f)];
+  assert("{y.b}" == "[1,213]", "a field, bound before: {y.b}");
+  z = made();
+  z.b += [1, once(fn(a: integer) -> integer { len(z.b) * 100 + z.b[0] + a + q })];
+  assert("{z.b}" == "[5,6,1,213]", "an append: {z.b}");
+  o = O { p: made() };
+  o.p.b = [once(fn(a: integer) -> integer { len(o.p.b) * 100 + o.p.b[0] + a + q })];
+  assert("{o.p.b}" == "[213]", "a field below another: {o.p.b}");
+  c = made();
+  c.b = [for i in 0..2 { once(fn(a: integer) -> integer { len(c.b) * 100 + c.b[0] + a + q }) + i }];
+  assert("{c.b}" == "[213,214]", "a field, a comprehension: {c.b}");
+  v = [[5, 6]];
+  v[0] = [once(fn(a: integer) -> integer { len(v[0] ?? []) * 100 + ((v[0] ?? [])[0] ?? 0) + a + q })];
+  assert("{v}" == "[[213]]", "an element: {v}");
+}
+
+// `@FR-L-CapRebind`: the lambda holds the record it captured, so the local moves to a fresh one.
+fn in_a_plain_field(q: integer) {
+  x = made();
+  x = P { k: once(fn(a: integer) -> integer { x.k * 10 + a + q }), b: [1], t: "w" };
+  assert(x.k == 28 && "{x.b}" == "[1]", "a plain field: {x}");
+  y = made();
+  y = P { k: once(fn(a: integer) -> integer { y.k * 10 + a + q }), b: [once(fn(a: integer) -> integer { len(y.b) * 10 + a + q })], t: "w" };
+  assert(y.k == 28 && y.b[0] == 28, "two fields: {y}");
+  o = O { p: made() };
+  o = O { p: P { k: once(fn(a: integer) -> integer { o.p.k * 10 + a + q }), b: [o.p.k], t: "w" } };
+  assert(o.p.k == 28 && o.p.b[0] == 2, "a field of a record in it: {o}");
+}
+
+fn main() {
+  whole(7);
+  in_a_plain_field(7);
+  what_is_read(7);
+  how_it_is_written(7);
+  one_field(7);
+}
