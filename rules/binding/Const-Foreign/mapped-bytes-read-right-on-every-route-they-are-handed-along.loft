@@ -1,0 +1,71 @@
+// @FR-Const-Foreign / @FR-Slice-Value / @FR-B-Copy — a mapped file's bytes read right on every
+// route a program can hand them along: a slice and a slice of it, a generic instance that copies
+// by element size, a record that holds them and is handed on, a list of those, a tuple, a variant,
+// a closure, a comparison and a text.  The C runtime tests for a mapped record only where it reads
+// a collection's header, its element base or one byte; a route on which a wider read met such a
+// record would read beside the mapping, and a checking build (`LOFT_STRICT_STORES=1`) stops there.
+// The file holds "hello, mapped" = 104 101 108 108 111 44 32 109 97 112 112 101 100, sum 1239.
+// @falsified-at: none — no build had the fault; the control is the runtime with one site moved to
+//   the untested accessor (loft_get_byte, loft_elem_base or loft_u32, one at a time).
+// CHANNEL: native — each of the three ends in a segmentation fault, and under
+//   LOFT_STRICT_STORES=1 in "a mapped file was read as a record of the program's own".
+// ARMED: LOFT_STRICT_STORES=1 for the message; the plain build crashes by itself.
+// WITNESS: the three controls above, against exit 0 on the runtime as it stands.
+// HOLDS: the interpreter, which reads through one accessor, answers the same on both.
+// Axes moved: the route (14); held: one file of 13 bytes, one element type.
+struct Held { id: integer, bytes: vector<u8>, tail: integer }
+struct Deep { a: integer, h: Held, z: single }
+enum Load { None, Some { n: integer, bytes: vector<u8> } }
+
+fn total(v: const vector<u8>) -> integer { s = 0; for b in v { s += b; } s }
+fn second<T>(v: const vector<T>) -> T? { v[1] }
+fn copied<T>(v: const vector<T>) -> vector<T> { r: vector<T> = []; r += v; r }
+fn middle<T>(v: const vector<T>) -> vector<T> { r = v[2..5]; r }
+fn handed(h: Held) -> integer { h.id * 100000 + total(h.bytes) * 10 + h.tail }
+fn twice(d: Deep) -> integer { handed(d.h) + d.a + (d.z as integer) }
+fn load(p: text) -> Load { Load::Some { n: 7, bytes: file_map(p) ?? [] } }
+
+fn main() {
+  p = "loft_own_{now()}_{ticks()}.tmp";
+  src: vector<u8> = [104, 101, 108, 108, 111, 44, 32, 109, 97, 112, 112, 101, 100];
+  assert(write_bytes(p, src), "write");
+  m = file_map(p) ?? [];
+  assert(len(m) == 13 && total(m) == 1239, "whole {len(m)} {total(m)}");
+
+  s = m[2..9];
+  t = s[1..4];
+  assert(len(s) == 7 && total(s) == 609, "slice {len(s)} {total(s)}");
+  assert(len(t) == 3 && t[0] == 108 && t[2] == 44 && total(t) == 263, "slice of a slice {t}");
+
+  assert(second(m) == 101 && second(s) == 108, "generic read {second(m)} {second(s)}");
+  c = copied(m);
+  c[0] = 1;
+  assert(total(c) == 1136 && m[0] == 104, "generic copy {total(c)} {m[0]}");
+  assert("{middle(m)}" == "[108,108,111]" && "{middle(s)}" == "[111,44,32]", "generic slice {middle(m)} {middle(s)}");
+
+  h = Held { id: 3, bytes: m, tail: 9 };
+  assert(handed(h) == 312399, "record {handed(h)}");
+  k = Held { id: 4, bytes: s, tail: 1 };
+  d = Deep { a: 5, h: k, z: 2.0 as single };
+  assert(twice(d) == 406091 + 7, "record in a record {twice(d)}");
+  hs: vector<Held> = [];
+  hs += [h];
+  hs += [k];
+  assert(handed(hs[0]!) == 312399 && handed(hs[1]!) == 406091, "records in a list {hs}");
+
+  l = load(p);
+  got = match l { Some { n, bytes } => n * 10000 + total(bytes), None => 0 };
+  assert(got == 71239, "a field of a variant {got}");
+
+  two = m[0..2];
+  tp = (two, 77);
+  assert(total(tp.0) == 205 && tp.1 == 77, "tuple {tp.1}");
+
+  f = fn(i: integer) -> integer { total(m) + i };
+  assert(f(1) == 1240, "closure {f(1)}");
+
+  assert(m == src && s != src, "compare");
+  assert("{t}" == "[108,111,44]", "shown {t}");
+  assert(text_from_bytes(m) == "hello, mapped", "text {text_from_bytes(m)}");
+  assert(delete(p) , "delete");
+}
