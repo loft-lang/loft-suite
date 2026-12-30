@@ -1,0 +1,70 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-E-Place` — a write through a `-> &T` call that counts its calls, where the key or index does not
+// move the list the record lies in: the write lands, and the call runs once.  The twins that do move it
+// are refused (the cell beside this one).
+//
+// Axes this file MOVES:  what the key does (only reads, grows another list of the same holder, grows a list
+//                        inside the record, by its path or through a loop's name, is a function value, was taken first); what is written (an
+//                        element, a field of a record, a removal by key).
+// Axes it HOLDS FIXED:   the list is a field of the call's first argument.
+// Also the two paths whose place CAN be addressed again after the list has moved: a link call without an
+// effect, and the path written out.
+//
+// @falsified-at: 8653e6f52e — on both backends the writes through the called link are lost
+//   CHANNEL: the VALUES (hand-computed).
+//   WITNESS: `l[0]` reads 50 where 9 was written.
+//   HOLDS: none of the tests.
+
+struct R { a: integer, l: integer }
+struct D { h: hash<R[a]>, l: vector<integer> }
+struct E { ds: vector<D>, log: vector<integer>, hits: integer }
+fn d(k: integer) -> D { D { h: [R { a: 1, l: k }, R { a: 2, l: k + 1 }], l: [k, k + 1] } }
+fn mk() -> E { E { ds: [d(50), d(60)], log: [], hits: 0 } }
+fn pick(e: E, i: integer) -> &D { e.hits += 1; e.ds[i]! }
+fn look(e: E, i: integer) -> &D { e.ds[i]! }
+fn grow(e: E, i: integer) -> integer { for q in 0..40 { e.ds += [d(q)]; } i }
+fn note(e: E, i: integer) -> integer { e.log += [i]; i }
+fn key(e: E, i: integer) -> integer { if len(e.ds) > 0 { i } else { 0 } }
+fn inner(e: E, i: integer) -> integer { for q in 0..40 { e.ds[0]!.l += [q]; } i }
+
+fn each(e: E, i: integer) -> integer { for d in e.ds { d.l += [i]; } i }
+
+fn test_a_key_that_only_reads() {
+  e = mk();
+  pick(e, 0).l[key(e, 0)] = 9;
+  pick(e, 0).h[key(e, 1)]!.l = 8;
+  assert(e.ds[0]!.l[0] == 9 && e.ds[0]!.h[1]?.l == 8, "{e.ds[0]}");
+  assert(e.hits == 2, "calls {e.hits}");
+  pick(e, 0).h[key(e, 1)] = null;
+  assert(e.ds[0]!.h[1] == null && len(e.ds[0]!.h) == 1, "removed {e.ds[0]}");
+}
+
+fn test_a_key_that_grows_another_list() {
+  e = mk();
+  pick(e, 0).l[note(e, 0)] = 9;
+  assert(e.ds[0]!.l[0] == 9 && len(e.log) == 1 && e.hits == 1, "{e}");
+  pick(e, 0).l[inner(e, 1)] = 7;
+  assert(e.ds[0]!.l[1] == 7 && len(e.ds[0]!.l) == 42 && e.hits == 2, "{e.ds[0]!.l[1]}");
+  pick(e, 1).l[each(e, 0)] = 6;
+  assert(e.ds[1]!.l == [6, 61, 0] && e.hits == 3, "{e.ds[1]!.l}");
+}
+
+fn test_a_function_value_and_a_key_taken_first() {
+  e = mk();
+  g = fn(i: integer) -> integer { i };
+  pick(e, 0).l[g(0)] = 9;
+  k = grow(e, 1);
+  pick(e, 0).l[k] = 8;
+  assert(e.ds[0]!.l[0] == 9 && e.ds[0]!.l[1] == 8 && e.hits == 2, "{e.ds[0]}");
+}
+
+fn test_a_place_that_is_addressed_after_the_move() {
+  e = mk();
+  look(e, 0).l[grow(e, 0)] = 9;
+  look(e, 0).h[grow(e, 1)] = null;
+  e.ds[0]!.l[grow(e, 1)] = 8;
+  assert(e.ds[0]!.l[0] == 9 && e.ds[0]!.l[1] == 8, "{e.ds[0]}");
+  assert(e.ds[0]!.h[1] == null && len(e.ds) == 122, "removed {e.ds[0]}");
+}
