@@ -1,0 +1,101 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// A record written out in an arm, checked by `!` or `?? return` and given a name, is released once:
+// the name owns it (`@FR-H-FreeTwice`, `@FR-H-Move`, loft#3525).
+//
+// AXES MOVED: the discharge (`!`, `?? return`, `?? continue`, one in another); the arms beside the
+//   literal (null, a call, a second literal, a list in the record); once and in a loop; the name
+//   read, written, kept in a list, captured, answered, a member of a tuple; no name at all.
+// AXES HELD: a struct or an enum whose variants hold fields; the literal has text.
+//
+// @falsified-at: 8653e6f52e — interpret and native: every function stops with "a store was freed
+//   twice".
+// CHANNEL: the stop of a second release, and the leak check; the assertions hold the values.
+// ARMED: a record is made after each use, so one released early would be written over.
+// WITNESS: `a_call_beside_it` runs the call's arm and the literal's arm in one loop.
+// HOLDS: `LOFT_NO_DISCHARGED_LITERAL_MOVE=1` brings the second release back.
+// @catches: LOFT_NO_DISCHARGED_LITERAL_MOVE
+
+struct R { id: integer, s: text }
+struct L { xs: vector<integer>, id: integer }
+enum E { A { id: integer }, B { t: text } }
+
+fn mk(i: integer) -> R { R { id: i, s: "made" } }
+
+fn or_return(i: integer) -> integer {
+  y = (if i > 2 { R { id: i, s: "k{i}" } } else { null }) ?? return 9;
+  z = R { id: 70, s: "later" };
+  y.id + z.id
+}
+
+fn checked(i: integer) -> text {
+  y = (match i { 0 => null, 1 => R { id: 1, s: "one" }, _ => R { id: i, s: "k{i}" } })!;
+  y.s += "!";
+  "{y.id}{y.s}"
+}
+
+fn a_variant(i: integer) -> integer {
+  y = (if i > 0 { A { id: i } } else { null })!;
+  match y { A { id } => id, B { t } => len(t) }
+}
+
+fn a_list_inside(i: integer) -> integer {
+  y = (if i > 0 { L { xs: [i, 2], id: i } } else { null })!;
+  y.xs += [5];
+  y.xs[0]! * 10 + len(y.xs)
+}
+
+fn a_call_beside_it(n: integer) -> integer {
+  total = 0;
+  for j in 0..n {
+    y = (if j % 2 == 0 { mk(j) } else if j < 5 { R { id: j * 10, s: "l" } } else { null }) ?? continue;
+    total += y.id;
+  }
+  total
+}
+
+fn kept(i: integer) -> vector<R> {
+  l: vector<R> = [];
+  for j in 0..3 {
+    y = (if j < 9 { R { id: i + j, s: "e{j}" } } else { null })!;
+    l += [y];
+  }
+  l
+}
+
+fn captured(i: integer) -> fn() -> integer {
+  y = (if i > 0 { R { id: i, s: "c" } } else { null })!;
+  fn() -> integer { y.id }
+}
+
+fn one_in_another(i: integer) -> integer {
+  ((if i > 2 { R { id: i, s: "n" } } else { null }) ?? return 9)!.id
+}
+
+fn in_a_tuple(i: integer) -> integer {
+  y = ((if i > 0 { R { id: i, s: "t" } } else { null })!, 3);
+  y.0.id * 10 + y.1
+}
+
+fn test_a_name_owns_what_the_discharge_hands_on() {
+  assert(or_return(3) == 73, "present");
+  assert(or_return(1) == 9, "absent");
+  assert(checked(1) == "1one!", "the first arm");
+  assert(checked(5) == "5k5!", "the last arm");
+  assert(a_variant(4) == 4, "a variant");
+  assert(a_list_inside(6) == 63, "its list has three elements");
+}
+
+fn test_beside_a_call_and_in_a_loop() {
+  assert(a_call_beside_it(6) == 46, "0 + 10 + 2 + 30 + 4");
+  l = kept(5);
+  assert(len(l) == 3 && l[0]!.id == 5 && l[2]!.s == "e2", "three records of their own");
+}
+
+fn test_captured_and_without_a_name() {
+  h = captured(8);
+  other = mk(1);
+  assert(h() == 8 && other.id == 1, "the closure holds it");
+  assert(one_in_another(4) == 4 && one_in_another(1) == 9, "used in place");
+  assert(in_a_tuple(5) == 53, "a member of a tuple");
+}
