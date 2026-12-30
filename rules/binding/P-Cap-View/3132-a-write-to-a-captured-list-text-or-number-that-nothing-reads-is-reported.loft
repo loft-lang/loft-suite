@@ -1,0 +1,84 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3132 — `@FR-P-Cap-View`: A WRITE TO A CAPTURE THAT NO PATH READS, AND THAT DOES NOT REACH THE
+// SUBJECT, IS REPORTED (`lost-write`), AN APPEND AS WELL AS A STORE.
+//
+// After `e = Off` a captured list, hash or text is the value it matched, so `xs += [2]` is lost with
+// it.  A captured number is a value from the start, so `n += 1` never reaches the subject.  Nothing is
+// said where a path reads the capture afterwards, where the place kept its value, or where only some
+// paths replaced it and the write reaches the subject on the others.
+//
+// @falsified-at: 0a1dcdde88 — both backends: the expected warnings are not given
+//   CHANNEL: diagnostic (the expected warnings), and value (the asserts).
+//   ARMED: nothing to arm.
+//   WITNESS: `xs += [2]` after `e = Off` compiles without a word.
+//   HOLDS: `xs[0] = 5`, a store, was reported.
+
+struct Row { n: integer }
+enum Ev { On { xs: vector<integer>, t: text, n: integer, rows: hash<Row[n]> }, Off }
+struct Rec { n: integer, t: text, xs: vector<integer> }
+
+fn on() -> Ev { On { xs: [1], t: "a", n: 1, rows: [Row { n: 1 }] } }
+fn is_off(e: Ev) -> boolean { match e { Off => true, _ => false } }
+
+fn test_a_list() {
+  e = on();
+  // @EXPECT_WARNING: 'xs' keeps the value it matched, and nothing reads it after this write
+  match e { On { xs } => { e = Off; xs += [2]; }, _ => {} }
+  assert(is_off(e), "the new value");
+}
+fn test_a_list_cleared() {
+  e = on();
+  // @EXPECT_WARNING: 'xs' keeps the value it matched, and nothing reads it after this write
+  match e { On { xs } => { e = Off; xs.clear(); }, _ => {} }
+  assert(is_off(e), "the new value");
+}
+fn test_a_hash() {
+  e = on();
+  // @EXPECT_WARNING: 'rows' keeps the value it matched, and nothing reads it after this write
+  match e { On { rows } => { e = Off; rows += [Row { n: 2 }]; }, _ => {} }
+  assert(is_off(e), "the new value");
+}
+fn test_a_text() {
+  e = on();
+  // @EXPECT_WARNING: 't' keeps the value it matched, and nothing reads it after this write
+  match e { On { t } => { e = Off; t += "b"; }, _ => {} }
+  assert(is_off(e), "the new value");
+}
+fn test_a_number() {
+  e = on();
+  // @EXPECT_WARNING: 'n' keeps the value it matched, and nothing reads it after this write
+  match e { On { n } => { n += 1; }, _ => {} }
+  assert(match e { On { n: m } => m, _ => 0 } == 1, "the subject keeps its number");
+}
+fn test_a_number_read_in_front() {
+  r = Rec { n: 1, t: "a", xs: [1] };
+  got = 0;
+  // @EXPECT_WARNING: 'n' keeps the value it matched, and nothing reads it after this write
+  match r { Rec { n } => { got = n; n += 1; } }
+  assert(got == 1 && r.n == 1, "the subject keeps its number: {got} {r.n}");
+}
+fn test_read_afterwards() {
+  e = on();
+  got = "";
+  match e { On { xs, t, n } => { e = Off; xs += [2]; t += "b"; n += 1; got = "{xs} {t} {n}"; }, _ => {} }
+  assert(got == "[1,2] ab 2" && is_off(e), "read: {got}");
+}
+fn test_the_place_keeps_its_value() {
+  e = on();
+  match e { On { xs, t } => { xs += [2]; t += "b"; }, _ => {} }
+  assert(match e { On { xs: x, t: s } => len(x) == 2 && s == "ab", _ => false }, "both reach the subject");
+}
+fn test_some_paths_replace() {
+  c = is_off(on());
+  e = on();
+  match e { On { xs, t } => { if c { e = Off; } xs += [2]; t += "b"; }, _ => {} }
+  assert(match e { On { xs: x, t: s } => len(x) == 2 && s == "ab", _ => false }, "both reach the subject");
+}
+fn test_a_loop_reads_what_it_wrote() {
+  e = on();
+  rounds = 0;
+  match e { On { n } => { for i in 0..9 { rounds += 1; n += i; if n > 3 { break; } } }, _ => {} }
+  assert(rounds == 3, "rounds: {rounds}");
+}
