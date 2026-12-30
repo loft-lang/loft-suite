@@ -1,0 +1,100 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// @FR-O-Buffer @FR-F-Ret — a generic function whose exit hands on a call that answers a list
+// builds that list in its caller's buffer.  It built it in a buffer of its own, released that
+// buffer on the way out and handed the list up all the same: the list was freed twice
+// (loft#3511).
+//
+// Values hand-computed: `lst(n)` is `[n, n + 1]`, `absent(n)` is null below 0 and `lst(n)` else.
+//   tail(4) = [4, 5];  early(4) = [4, 5], early(1) = [7];  literal(4) = [7], literal(2) = [2, 3];
+//   own(4) = [4, 5], own(1) = the record's own [3];  maybe(4) = [4, 5], maybe(-2) = null;
+//   chained("s", 1) = [1, 2];  texts(2) = ["t2", "u"].
+//
+// @falsified-at: 8653e6f52e — interpret exit 1 -> 0, native exit 1 -> 0
+// CHANNEL: the double free the run reports, and the asserts.
+// ARMED: no instrument.
+// WITNESS: each assert's message names the exit.
+// @catches: LOFT_NO_TEMPLATE_DELIVERY — the template hands its own filled buffer up.
+// HOLDS: `bound`, whose list goes through a local, was right before.
+
+struct Held<T> {
+  v: T,
+  n: integer = 4,
+  own: vector<integer> = []
+}
+
+fn lst(n: integer) -> vector<integer> { [n, n + 1] }
+
+fn absent(n: integer) -> vector<integer>? {
+  if n < 0 {
+    return null;
+  }
+  [n, n + 1]
+}
+
+fn texts_of(n: integer) -> vector<text> { ["t{n}", "u"] }
+
+fn tail<T>(h: Held<T>) -> vector<integer> { lst(h.n) }
+
+fn early<T>(h: Held<T>) -> vector<integer> {
+  if h.n > 3 {
+    return lst(h.n);
+  }
+  [7]
+}
+
+fn literal<T>(h: Held<T>) -> vector<integer> {
+  if h.n > 3 {
+    return [7];
+  }
+  lst(h.n)
+}
+
+fn own<T>(h: Held<T>) -> vector<integer> {
+  if h.n > 3 {
+    return lst(h.n);
+  }
+  h.own
+}
+
+fn maybe<T>(h: Held<T>) -> vector<integer>? { absent(h.n) }
+
+fn chained<T>(h: Held<T>) -> vector<integer> { tail(h) }
+
+fn texts<T>(h: Held<T>) -> vector<text> { texts_of(h.n) }
+
+fn bound<T>(h: Held<T>) -> vector<integer> {
+  q = lst(h.n);
+  q
+}
+
+#test
+fn every_exit_answers_the_callers_buffer() {
+  t = tail(Held { v: 1 });
+  t += [9];
+  assert_eq(t, [4, 5, 9], "a call at the tail, grown by its caller");
+  assert_eq(early(Held { v: 1 }), [4, 5], "a call at an early return");
+  assert_eq(early(Held { v: 1, n: 1 }), [7], "the literal tail behind it");
+  assert_eq(literal(Held { v: 1 }), [7], "a literal at an early return");
+  assert_eq(literal(Held { v: 1, n: 2 }), [2, 3], "the call behind it");
+  assert_eq(chained(Held { v: "s", n: 1 }), [1, 2], "a generic call at the tail");
+  assert_eq(texts(Held { v: 1, n: 2 }), ["t2", "u"], "a list of texts");
+  assert_eq(bound(Held { v: 1 }), [4, 5], "a list bound first");
+}
+
+#test
+fn a_field_beside_a_call_is_copied() {
+  h = Held { v: "k", n: 1, own: [3] };
+  o = own(h);
+  o += [1];
+  assert_eq(o, [3, 1], "the record's own list, grown by the caller");
+  assert_eq(h.own, [3], "the record keeps its list");
+  assert_eq(own(Held { v: "k" }), [4, 5], "the call beside it");
+}
+
+#test
+fn an_absent_list_stays_absent() {
+  assert_eq(maybe(Held { v: 1 }) ?? [0], [4, 5], "a list that is there");
+  assert(maybe(Held { v: 1, n: -2 }) == null, "a list that is not");
+}

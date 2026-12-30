@@ -1,0 +1,105 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// @FR-H-FreeTwice @FR-F-Recv @FR-O-Buffer — a method written once per variant answers its list in
+// the caller's buffer, as any function does, also where the call is made on the enum: the
+// function the compiler writes to choose the variant hands that buffer on.  Its answer read as a
+// store of its own, so a caller that used the list in place released the buffer and the answer,
+// which are one store (loft#3431).
+//
+// Values hand-computed: `box(n)` is a Box of n and `dot(n)` a Dot of n, each owning `[n]`.
+//   steps: Box n -> [n, 1], Dot n -> [n];  own_of: the record's own [n] / a fresh [n];
+//   some: Box n -> [n] above 5 else null, Dot n -> [n];  names: Box n -> ["b<n>"], Dot -> ["d", "e"];
+//   both: Box n -> [box(n)], Dot n -> [dot(n), box(1)].
+//
+// @falsified-at: 8653e6f52e — interpret exit 1 -> 0, native exit 1 -> 0
+// CHANNEL: the double free the run reports, and the asserts.
+// ARMED: no instrument.
+// WITNESS: each assert's message names the use.
+// @catches: LOFT_NO_DISPATCH_DELIVERY — the dispatcher's answer read as a store of its own.
+// HOLDS: the method on a receiver whose variant the call's line names was right before.
+
+enum S {
+  Dot { d: integer, own: vector<integer> },
+  Box { b: integer, own: vector<integer> }
+}
+
+fn box(n: integer) -> S { Box { b: n, own: [n] } }
+
+fn dot(n: integer) -> S { Dot { d: n, own: [n] } }
+
+fn steps(self: Box) -> vector<integer> { [self.b, 1] }
+
+fn steps(self: Dot) -> vector<integer> { [self.d] }
+
+fn own_of(self: Box) -> vector<integer> { self.own }
+
+fn own_of(self: Dot) -> vector<integer> { [self.d] }
+
+fn some(self: Box) -> vector<integer>? {
+  if self.b <= 5 {
+    return null;
+  }
+  [self.b]
+}
+
+fn some(self: Dot) -> vector<integer>? { [self.d] }
+
+fn names(self: Box) -> vector<text> { ["b{self.b}"] }
+
+fn names(self: Dot) -> vector<text> {
+  r = ["d"];
+  r += ["e"];
+  r
+}
+
+fn both(self: Box) -> vector<S> { [box(self.b)] }
+
+fn both(self: Dot) -> vector<S> { [dot(self.d), box(1)] }
+
+fn handed_on(s: S) -> vector<integer> { s.steps() }
+
+#test
+fn a_list_used_in_place() {
+  a = box(3);
+  c = dot(2);
+  assert_eq("{a.steps()} {steps(c)}", "[3,1] [2]", "formatted, in both spellings");
+  assert_eq(len(a.steps()) + len(c.steps()), 3, "counted");
+  n = 0;
+  for x in a.steps() {
+    n += x;
+  }
+  assert_eq(n, 4, "walked");
+  assert_eq("{handed_on(a)} {handed_on(c)}", "[3,1] [2]", "handed on by a function");
+}
+
+#test
+fn a_list_kept_is_the_callers() {
+  a = box(3);
+  r = a.own_of();
+  r += [7];
+  assert_eq(r, [3, 7], "a local, grown");
+  assert_eq(a.own_of(), [3], "the record keeps its own list");
+  l = [9];
+  for n in 0..3 {
+    l = dot(n).steps();
+  }
+  assert_eq(l, [2], "bound again on each pass");
+  l += a.steps();
+  assert_eq(l, [2, 3, 1], "added to a list");
+}
+
+#test
+fn an_absent_list_stays_absent() {
+  assert(box(3).some() == null, "no list");
+  assert_eq("{box(3).some()} {box(6).some()}", "null [6]", "formatted");
+  assert_eq(box(3).some() ?? [0], [0], "the value beside it");
+  assert_eq(dot(4).some() ?? [0], [4], "the list that is there");
+}
+
+#test
+fn a_list_of_texts_or_records() {
+  assert_eq("{box(3).names()} {dot(2).names()}", "[\"b3\"] [\"d\",\"e\"]", "texts");
+  assert_eq(len(box(3).both()) + len(dot(2).both()), 3, "records, counted");
+  assert_eq("{dot(2).both()[1]}", "Box {{b:1,own:[1]}}", "one of its records");
+}
