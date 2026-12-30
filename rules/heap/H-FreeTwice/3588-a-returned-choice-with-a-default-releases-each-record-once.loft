@@ -1,0 +1,106 @@
+// @FR-H-FreeTwice, @FR-H-Move, @FR-H-FreeAll: a function answers a choice behind `??`, from
+// inside a loop, behind an earlier answer, or both.  Whichever arm ran, its record has one owner, the
+// caller, and what the other arms would have built is released by nobody, for it was never built.
+// @falsified-at: 0a1dcdde88 — "a store was freed twice" in the first test, one or two stores leaked in `…makes_the_record`, `…a_parameter_in_an_arm…` and `test_calls…`, on both backends; at 175f602ffe `test_behind_an_earlier_choice` is freed twice on the interpreter
+// @catches: LOFT_NO_ARM_TAKES — the arm leaves the store it hands up in the temp, and the exit releases it.
+// @catches: LOFT_NO_CHOSEN_HAND_UP — the return copies the copy an arm made of a parameter, which nobody releases.
+// @catches: LOFT_NO_DECLINED_BUFFER_FREE — a buffer its adopter declines on is reset, and its record is left behind.
+// @catches: LOFT_NO_LIFT_VIEW_MOVE — the name bound to the choice only views the copy the arm's call answered.
+// @catches: LOFT_NO_ARM_COPY_RELEASE — the exit releases a copy of the return buffer only one arm builds.
+//   CHANNEL: the store checks and the asserts; both backends.
+//   ARMED: the re-free check, on by default, and `LOFT_LEAK_CHECK=1` for the leaks.
+//   WITNESS: the arm's temp and the caller each release the record, or the copy of an arm has no release.
+//   HOLDS: `test_calls_in_an_arm_and_the_default` at 175f602ffe, one return and no loop.
+struct V { x: integer, t: text }
+
+fn ident(v: V) -> V { v }
+fn made(n: integer) -> V { V { x: n, t: "m{n}" } }
+
+fn call_with_a_literal(i: integer, p: V) -> V {
+  for k in 0..5 {
+    if k == i { return (if k > 1 { ident(V { x: k, t: "k" }) } else { V { x: 100, t: "h" } }) ?? p; }
+  }
+  p
+}
+
+fn test_in_a_loop_an_arm_calls_with_a_literal() {
+  p = V { x: 50, t: "p" };
+  a = call_with_a_literal(1, p);
+  b = call_with_a_literal(3, p);
+  c = call_with_a_literal(9, p);
+  d = V { x: 77, t: "d" };
+  assert(a.x == 100 && b.x == 3 && c.x == 50 && p.x == 50 && d.x == 77, "{a.x} {b.x} {c.x} {p.x} {d.x}");
+  assert(a.t == "h" && b.t == "k" && c.t == "p", "{a.t} {b.t} {c.t}");
+}
+
+fn made_record(i: integer, p: V) -> V {
+  for k in 0..5 {
+    w = made(k);
+    if k == i { return (if k > 1 { made(k) } else { V { x: 100, t: "h" } }) ?? p; }
+    if w.x == 3 { return w; }
+  }
+  p
+}
+
+fn test_in_a_loop_an_arm_makes_the_record() {
+  p = V { x: 50, t: "p" };
+  a = made_record(1, p);
+  b = made_record(2, p);
+  c = made_record(9, p);
+  d = V { x: 77, t: "d" };
+  assert(a.x == 100 && b.x == 2 && c.x == 3 && d.x == 77, "{a.x} {b.x} {c.x} {d.x}");
+  assert(a.t == "h" && b.t == "m2" && c.t == "m3", "{a.t} {b.t} {c.t}");
+}
+
+fn behind_an_answer(i: integer, p: V) -> V {
+  w = made(i);
+  if i == 1 { return (if i > 7 { made(i) } else { V { x: 100, t: "h" } }) ?? p; }
+  if w.x == 3 { return (if i > 7 { made(i) } else { w }) ?? ident(w); }
+  p
+}
+
+fn test_behind_an_earlier_choice() {
+  p = V { x: 50, t: "p" };
+  a = behind_an_answer(1, p);
+  b = behind_an_answer(3, p);
+  c = behind_an_answer(9, p);
+  d = V { x: 77, t: "d" };
+  assert(a.x == 100 && b.x == 3 && c.x == 50 && d.x == 77, "{a.x} {b.x} {c.x} {d.x}");
+  assert(a.t == "h" && b.t == "m3" && c.t == "p", "{a.t} {b.t} {c.t}");
+}
+
+fn parameter_in_an_arm(i: integer, p: V) -> V {
+  return (if i > 5 { made(i) } else { p }) ?? ident(V { x: 8, t: "d" });
+}
+
+fn parameter_beside_an_absence(i: integer, p: V) -> V {
+  for k in 0..5 {
+    if k == 2 { return (if i > 5 { null } else { p }) ?? ident(V { x: 8, t: "d" }); }
+  }
+  p
+}
+
+fn test_a_parameter_in_an_arm_is_answered_as_a_copy() {
+  p = V { x: 50, t: "p" };
+  a = parameter_in_an_arm(1, p);
+  b = parameter_in_an_arm(7, p);
+  c = parameter_beside_an_absence(1, p);
+  d = parameter_beside_an_absence(7, p);
+  a.x = 1;
+  c.x = 2;
+  assert(a.x == 1 && b.x == 7 && c.x == 2 && d.x == 8 && p.x == 50, "{a.x} {b.x} {c.x} {d.x} {p.x}");
+  assert(a.t == "p" && b.t == "m7" && c.t == "p" && d.t == "d", "{a.t} {b.t} {c.t} {d.t}");
+}
+
+fn calls_in_an_arm_and_the_default(i: integer) -> V {
+  return (if i > 5 { made(i) } else { ident(V { x: 3, t: "l" }) }) ?? ident(V { x: 9, t: "d" });
+}
+
+fn test_calls_in_an_arm_and_the_default() {
+  a = calls_in_an_arm_and_the_default(1);
+  b = calls_in_an_arm_and_the_default(7);
+  c = calls_in_an_arm_and_the_default(2);
+  d = V { x: 77, t: "d" };
+  assert(a.x == 3 && b.x == 7 && c.x == 3 && d.x == 77, "{a.x} {b.x} {c.x} {d.x}");
+  assert(a.t == "l" && b.t == "m7" && c.t == "l", "{a.t} {b.t} {c.t}");
+}
