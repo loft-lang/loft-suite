@@ -1,0 +1,87 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3514, `@FR-B-View`, `@FR-G-Mono` — A PART READ OUT OF A RECORD NO VARIABLE NAMES, IN A GENERIC,
+// VIEWS A RECORD THE FUNCTION HOLDS, as the same code written for one type does.  The record that `!`
+// unwraps, or that a choice makes, is held until the function ends, so a part of a part and a name
+// that outlives the block of the read still have it, and it is released once.
+//
+// Axes it MOVES: what makes the record (`!` over a call, a choice of two calls), how many steps the
+// part lies below it, the part (a list, a record, a number, a value of the type), where the name lives
+// (the block of the read, a wider one, every pass of a loop), a second bind of the name.
+//
+// @falsified-at: 0e1f841fb1 — "a store was freed twice", all five tests, on both backends
+// @catches: LOFT_NO_TEMP_MEMBER_HOLD — no name holds the record, so the block of the `!` releases what the part reads.
+//   CHANNEL: the store checks and the asserts; both backends.
+//   ARMED: `LOFT_LEAK_CHECK=1` and `LOFT_NATIVE_LEAK_CHECK=1`.
+//   WITNESS: `maybe(x, i)!.p.xs` is freed with the record of the `!` and again by its own name.
+//   HOLDS: `mk(x).xs`, one call with no `!` and no choice.
+
+struct Part<T> { xs: vector<T>, m: integer }
+struct Whole<T> { xs: vector<T>, p: Part<T>, v: T }
+struct Item { n: integer }
+
+fn made<T>(x: T, m: integer) -> Whole<T> { Whole { xs: [x], p: Part { xs: [x, x], m: m }, v: x } }
+fn maybe<T>(x: T, m: integer) -> Whole<T>? { if m > 0 { made(x, m) } else { null } }
+
+fn two_steps<T>(x: T) -> text {
+  s = "";
+  for i in 1..4 { l = maybe(x, i)!.p.xs; n = maybe(x, i)!.p.m; s += "{len(l)}{n} "; }
+  s
+}
+#test
+fn test_two_steps() {
+  assert(two_steps(7) == "21 22 23 ", "a number: {two_steps(7)}");
+  assert(two_steps("ab") == "21 22 23 ", "a text: {two_steps("ab")}");
+  assert(two_steps(Item { n: 1 }) == "21 22 23 ", "a record");
+  assert(two_steps([1, 2]) == "21 22 23 ", "a list");
+}
+
+fn outlives<T>(x: T, c: boolean) -> vector<T> { w = [x, x, x]; if c { w = maybe(x, 1)!.xs; } w += [x]; w }
+#test
+fn test_the_name_outlives_the_block() {
+  assert("{outlives(7, true)} {outlives(7, false)}" == "[7,7] [7,7,7,7]", "{outlives(7, true)}");
+  assert("{outlives(Item { n: 2 }, true)}" == "[{{n:2}},{{n:2}}]", "{outlives(Item { n: 2 }, true)}");
+}
+
+fn bound_again<T>(x: T, y: T, c: boolean) -> vector<T> {
+  w = maybe(x, 1)!.xs;
+  for _ in 0..3 { if c { w = maybe(y, 2)!.p.xs; } }
+  w
+}
+fn chosen_again<T>(x: T, y: T, c: boolean) -> vector<T> {
+  w = (if c { made(x, 1) } else { made(y, 2) }).xs;
+  for _ in 0..3 { w = (if c { made(y, 1) } else { maybe(x, 2)! }).xs; }
+  w
+}
+#test
+fn test_bound_again() {
+  assert("{bound_again(1, 2, true)}{bound_again(1, 2, false)}" == "[2,2][1]", "{bound_again(1, 2, true)}");
+  assert("{chosen_again(1, 2, true)}{chosen_again(1, 2, false)}" == "[2][1]", "{chosen_again(1, 2, true)}");
+  assert("{bound_again("a", "b", true)}{chosen_again("a", "b", false)}" == "[\"b\",\"b\"][\"a\"]", "texts");
+}
+
+fn the_record<T>(x: T, y: T) -> text {
+  p = maybe(x, 5)!.p; first = "{p.m}{len(p.xs)}";
+  if len(first) == 2 { p = maybe(y, 6)!.p; }
+  "{first} {p.m}{len(p.xs)}"
+}
+#test
+fn test_a_record() {
+  assert(the_record(1, 2) == "52 62", "{the_record(1, 2)}");
+  assert(the_record([1], [2]) == "52 62", "{the_record([1], [2])}");
+}
+
+// The type is a list itself: the name bound twice owns one, and the argument keeps its own.
+fn the_value<T>(x: T, y: T, c: boolean) -> vector<T> {
+  w = (if c { made(x, 1) } else { made(y, 1) }).v;
+  for _ in 0..2 { u = maybe(y, 3)!.v; if c { w = u; } }
+  [w]
+}
+#test
+fn test_a_value_of_the_type() {
+  a = [1, 2]; b = [3];
+  assert("{the_value(a, b, true)}{the_value(b, a, false)}" == "[[3]][[1,2]]", "{the_value(a, b, true)}");
+  assert("{a}{b}" == "[1,2][3]", "the arguments: {a}{b}");
+  assert("{the_value(Item { n: 1 }, Item { n: 2 }, true)}" == "[{{n:2}}]", "a record");
+}
