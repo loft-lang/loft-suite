@@ -1,0 +1,149 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// THE RECEIVER OF A RECORD WRITE RUNS ONCE, BEFORE THE INDEX AND THE VALUE (`@FR-E-Asgn`,
+// `@FR-E-Left`, `@FR-E-Asgn-Compound`).
+//
+// `mh(c).l[at(c, "i", 1)] = made(c)` runs `mh`, then the index, then `made`, whatever is written: a
+// record, one that may be absent, a tuple, a variant.  The receiver is a call, a field of its answer,
+// a choice or a call through a link; where that link is written the program keeps the value.  An
+// append of a literal, `rs(c) += [made(c)]`, runs the receiver once.  The log holds a letter for each.
+//
+// @falsified-at: loft main 0a1dcdde88, both backends: `element jSi`, `choice ji [1,4]`, `tuple ijSS` and `call SSj`.
+// HOLDS: test_a_text_and_a_list
+// CHANNEL: the assertions and the leak gate.
+
+struct In { n: integer }
+struct R { n: integer, r: In }
+enum E { A { n: integer }, B }
+struct H {
+  l: vector<R>, r: R, q: vector<R?>, o: R?, e: vector<E>, f: E, t: text, k: vector<integer>,
+  u: vector<(integer, integer)>
+}
+struct C { log: text, h: H, k: vector<R> }
+
+fn rec(n: integer) -> R { R { n: n, r: In { n: n } } }
+fn hold() -> H {
+  H {
+    l: [rec(1), rec(2)], r: rec(1), q: [rec(1), rec(2)], o: rec(1), e: [A { n: 1 }, B], f: B, t: "a", k: [1, 2],
+    u: [(1, 1), (2, 2)]
+  }
+}
+fn fresh() -> C { C { log: "", h: hold(), k: [rec(1), rec(2)] } }
+fn at(c: C, s: text, n: integer) -> integer { c.log += s; n }
+fn made(c: C) -> R { c.log += "j"; rec(4) }
+fn maybe(c: C) -> R? { c.log += "j"; if len(c.log) > 0 { rec(4) } else { null } }
+fn inner(c: C) -> In { c.log += "j"; In { n: 4 } }
+fn variant(c: C) -> E { c.log += "j"; A { n: 4 } }
+fn pair(c: C) -> (integer, integer) { c.log += "j"; (4, 4) }
+fn lists(c: C) -> vector<(integer, vector<integer>)> { c.log += "S"; [(1, [1]), (2, [2])] }
+fn word(c: C) -> text { c.log += "j"; "w{len(c.log)}" }
+fn list(c: C) -> vector<integer> { c.log += "j"; [4] }
+fn rs(c: C) -> vector<R> { c.log += "S"; [rec(1), rec(2)] }
+fn mh(c: C) -> H { c.log += "S"; hold() }
+fn pick(c: C) -> &H { c.log += "S"; c.h }
+fn pickl(c: C) -> &vector<R> { c.log += "S"; c.k }
+fn one(c: C) -> &R { c.log += "S"; c.k[0]! }
+
+#test
+fn test_a_record() {
+  c = fresh();
+  rs(c)[at(c, "i", 1)] = made(c);
+  assert(c.log == "Sij", "element {c.log}");
+  c = fresh();
+  rs(c)[0] = made(c);
+  assert(c.log == "Sj", "first {c.log}");
+  c = fresh();
+  rs(c)[at(c, "i", 1)]!.r = inner(c);
+  assert(c.log == "Sij", "field of an element {c.log}");
+  c = fresh();
+  mh(c).r = made(c);
+  assert(c.log == "Sj", "field {c.log}");
+  c = fresh();
+  mh(c).l[at(c, "i", 1)] = made(c);
+  assert(c.log == "Sij", "element of a field {c.log}");
+  c = fresh();
+  mh(c).l[at(c, "i", 1)] = R { n: at(c, "j", 7), r: In { n: 1 } };
+  assert(c.log == "Sij", "literal {c.log}");
+}
+
+#test
+fn test_a_record_through_a_link() {
+  c = fresh();
+  pick(c).l[at(c, "i", 1)] = made(c);
+  assert(c.log == "Sij" && c.h.l[1]!.n == 4, "element {c.log} {c.h.l}");
+  c = fresh();
+  pick(c).r = made(c);
+  assert(c.log == "Sj" && c.h.r.n == 4, "field {c.log} {c.h.r}");
+  c = fresh();
+  pickl(c)[at(c, "i", 1)] = made(c);
+  assert(c.log == "Sij" && c.k[1]!.n == 4, "list {c.log} {c.k}");
+  c = fresh();
+  one(c) = made(c);
+  assert(c.log == "Sj" && c.k[0]!.n == 4, "record {c.log} {c.k}");
+}
+
+#test
+fn test_a_choice() {
+  c = fresh();
+  (if c.log == "" { rs(c) } else { c.k })[at(c, "i", 1)] = made(c);
+  assert(c.log == "Sij" && c.k[1]!.n == 2, "choice {c.log} {c.k}");
+}
+
+#test
+fn test_a_slot_that_may_be_absent() {
+  c = fresh();
+  mh(c).q[at(c, "i", 1)] = maybe(c);
+  assert(c.log == "Sij", "element {c.log}");
+  c = fresh();
+  mh(c).o = maybe(c);
+  assert(c.log == "Sj", "field {c.log}");
+  c = fresh();
+  pick(c).q[at(c, "i", 1)] = made(c);
+  assert(c.log == "Sij" && c.h.q[1]?.n == 4, "linked element {c.log} {c.h.q}");
+  c = fresh();
+  pick(c).o = maybe(c);
+  assert(c.log == "Sj" && c.h.o?.n == 4, "linked field {c.log} {c.h.o}");
+}
+
+#test
+fn test_a_tuple_and_a_variant() {
+  c = fresh();
+  mh(c).u[at(c, "i", 1)] = pair(c);
+  assert(c.log == "Sij", "tuple {c.log}");
+  c = fresh();
+  pick(c).u[at(c, "i", 1)] = pair(c);
+  assert(c.log == "Sij" && c.h.u[1]!.0 == 4, "linked tuple {c.log} {c.h.u[1]!.0}");
+  c = fresh();
+  pick(c).e[at(c, "i", 1)] = variant(c);
+  assert(c.log == "Sij" && "{c.h.e}" == "[A {{n:1}},A {{n:4}}]", "variant {c.log} {c.h.e}");
+  c = fresh();
+  pick(c).f = variant(c);
+  assert(c.log == "Sj" && "{c.h.f}" == "A {{n:4}}", "variant field {c.log} {c.h.f}");
+}
+
+#test
+fn test_a_text_and_a_list() {
+  c = fresh();
+  pick(c).t = word(c);
+  assert(c.log == "Sj" && c.h.t == "w2", "text {c.log} {c.h.t}");
+  c = fresh();
+  pick(c).k = list(c);
+  assert(c.log == "Sj" && "{c.h.k}" == "[4]", "list {c.log} {c.h.k}");
+}
+
+#test
+fn test_an_append_runs_its_receiver_once() {
+  c = fresh();
+  rs(c) += [made(c)];
+  assert(c.log == "Sj", "call {c.log}");
+  c = fresh();
+  rs(c) += [R { n: at(c, "j", 2), r: In { n: 1 } }, made(c)];
+  assert(c.log == "Sjj", "literals {c.log}");
+  c = fresh();
+  lists(c)[1]!.1 += [at(c, "j", 9)];
+  assert(c.log == "Sj", "tuple member {c.log}");
+  c = fresh();
+  pickl(c) += [made(c)];
+  assert(c.log == "Sj" && len(c.k) == 3 && c.k[2]!.n == 4, "link {c.log} {c.k}");
+}
