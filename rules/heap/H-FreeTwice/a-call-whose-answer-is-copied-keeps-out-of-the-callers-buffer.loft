@@ -1,0 +1,105 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-H-FreeTwice`, `@FR-O-Buffer` — a function whose tail is a call that may answer a part of
+// a local of its own copies that answer into the buffer its caller gave it.  The call builds its
+// answer in a store of the function's own, which it releases after the copy: the caller's buffer
+// is released by the caller alone.
+//
+// Axes this file MOVES:  the answer (a new record, a part of the local, absent), the return
+//                        (`N`, `N?`), the element handed in (a leaf, a nested record), depth of
+//                        the call's circle, backends.
+// Axes it HOLDS FIXED:   the callee stands above its caller and calls a function below it; the
+//                        answer is a struct enum.
+//
+// @falsified-at: 0a1dcdde88 — both backends: "a store was freed twice" in `write`
+//   CHANNEL: the exit.
+//   ARMED: no instrument.
+//   WITNESS: the first record `write` builds.
+//   HOLDS: an absent answer releases nothing twice on both builds.
+
+enum N { Leaf { v: integer }, Wrap { items: vector<N> } }
+
+struct G { ops: vector<N>, k: integer }
+
+fn show(n: N) -> text {
+  match n { Leaf { v } => "L{v}", Wrap { items } => "W{len(items)}({show(items[0]!)})", _ => "-" }
+}
+
+fn begin(c: N, k: integer) -> G? {
+  if k < 0 { return null; }
+  G { ops: [c, Leaf { v: k }], k: k }
+}
+
+fn finish(g: G, k: integer) -> N {
+  if k > 90 { return again(g, k - 50); }
+  ops = g.ops + [Leaf { v: k }];
+  if k > 5 { ops += [Leaf { v: 0 }]; }
+  Wrap { items: ops }
+}
+
+fn write(c: N, k: integer) -> N? {
+  g = begin(c, k);
+  if g == null { return null; }
+  f = g!.k;
+  finish(g!, k + f)
+}
+
+fn write_dense(c: N, k: integer) -> N {
+  g = begin(c, k) ?? G { ops: [Leaf { v: 1 }], k: 0 };
+  finish(g, k + g.k)
+}
+
+fn again(g: G, k: integer) -> N {
+  if k > 90 { return finish(g, k - 50); }
+  g.ops[0]!
+}
+
+// Two records are made after the call, so a store given back too early is taken by one of them.
+fn use_it(c: N, k: integer) -> text {
+  if k < 1000 {
+    w = write(c, k);
+    if w != null {
+      q = Wrap { items: [Leaf { v: 9 }] };
+      r = Leaf { v: 77 };
+      return "{show(w!)} {show(q)} {show(r)}";
+    }
+  }
+  "none"
+}
+
+fn use_dense(c: N, k: integer) -> text {
+  w = write_dense(c, k);
+  q = Wrap { items: [Leaf { v: 9 }] };
+  "{show(w)} {show(q)}"
+}
+
+fn test_the_answer_that_may_be_absent() {
+  leaf = Leaf { v: 3 };
+  nested = Wrap { items: [Leaf { v: 5 }] };
+  for i in 0..3 {
+    assert(use_it(leaf, -1) == "none", "absent {i}");
+    assert(use_it(leaf, 2) == "W3(L3) W1(L9) L77", "new: {use_it(leaf, 2)}");
+    assert(use_it(nested, 7) == "W4(W1(L5)) W1(L9) L77", "new, longer: {use_it(nested, 7)}");
+    assert(use_it(leaf, 50) == "L3 W1(L9) L77", "a part: {use_it(leaf, 50)}");
+    assert(use_it(nested, 50) == "W1(L5) W1(L9) L77", "a nested part: {use_it(nested, 50)}");
+    assert(use_it(nested, 75) == "W4(W1(L5)) W1(L9) L77", "two turns of the circle: {use_it(nested, 75)}");
+    assert(use_it(nested, 120) == "W1(L5) W1(L9) L77", "three turns: {use_it(nested, 120)}");
+  }
+  assert("{show(leaf)} {show(nested)}" == "L3 W1(L5)", "the arguments: {show(leaf)} {show(nested)}");
+}
+
+fn test_the_dense_answer() {
+  leaf = Leaf { v: 3 };
+  for i in 0..3 {
+    assert(use_dense(leaf, -1) == "W2(L1) W1(L9)", "the default {i}: {use_dense(leaf, -1)}");
+    assert(use_dense(leaf, 2) == "W3(L3) W1(L9)", "new: {use_dense(leaf, 2)}");
+    assert(use_dense(leaf, 50) == "L3 W1(L9)", "a part: {use_dense(leaf, 50)}");
+  }
+  assert(show(leaf) == "L3", "the argument: {show(leaf)}");
+}
+
+fn main() {
+  test_the_answer_that_may_be_absent();
+  test_the_dense_answer();
+}
