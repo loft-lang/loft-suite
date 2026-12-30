@@ -1,0 +1,94 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// Its rule: `@FR-P-Cap-View`.
+// Where only some paths of an arm give the captured text's place a new value, a write to the capture after
+// them reaches the subject on the other paths, and the capture alone on those.
+//
+// Axes it MOVES: where the branch stands (an `if`, its `else`, a loop's pass, one inside another, a `match`);
+//   the subject (a local, a field, an element, a parameter); one write or several; the write in a branch
+//   of its own; two captures, one of them a list.
+// Axes it HOLDS: the text of an enum's payload.
+//
+// @falsified-at: eb8269ea77 — "an if: " (`test_an_if`)
+//   CHANNEL: the asserts on the subject and on the capture; both backends.
+//   ARMED: each program runs with the branch taken and not, so a write that always lands fails too.
+//   WITNESS: the write after the branch reached the subject on no path.
+//   HOLDS: the write ahead of the branch; a place every path replaces.
+// @catches: LOFT_NO_TEXT_CAPTURE_PLACE — the write back is dropped on every path.
+// @caught-by: LOFT_NO_TEXT_CAPTURE_PLACE — a value: the subject misses the write, and no lifetime is wrong.
+
+enum E { A { l: vector<integer>, t: text }, B }
+struct O { e: E, n: integer }
+
+fn mk() -> E { A { l: [1], t: "x" } }
+fn show(e: E) -> text { match e { A { l, t } => "{l}{t}", B => "B" } }
+
+fn in_an_if(c: boolean) -> text {
+  e = mk(); g = "";
+  match e { A { l, t } => { if c { e = B; } t += "y"; l += [2]; g = "{l}{t}"; }, B => {} }
+  "{g} {show(e)}"
+}
+fn test_an_if() {
+  assert(in_an_if(false) == "[1,2]xy [1,2]xy", "an if: {in_an_if(false)}");
+  assert(in_an_if(true) == "[1,2]xy B", "an if, taken: {in_an_if(true)}");
+}
+
+fn in_an_else(k: integer) -> text {
+  e = mk(); g = "";
+  match e {
+    A { l: _, t } => {
+      if k == 0 { t += "p"; } else { if k == 2 { e = A { l: [], t: "q" }; } }
+      t += "y"; t += "z"; g = t;
+    },
+    B => {}
+  }
+  "{g} {show(e)}"
+}
+fn test_an_else() {
+  s = "{in_an_else(0)} {in_an_else(1)} {in_an_else(2)}";
+  assert(s == "xpyz [1]xpyz xyz [1]xyz xyz []q", "an else: {s}");
+}
+
+fn in_a_loop(n: integer) -> text {
+  e = mk(); g = "";
+  match e { A { l: _, t } => { for i in 0..4 { if i == n { e = B; } t += "{i}"; } g = t; }, B => {} }
+  "{g} {show(e)}"
+}
+fn test_a_loop() {
+  s = "{in_a_loop(2)} {in_a_loop(9)}";
+  assert(s == "x0123 B x0123 [1]x0123", "a loop: {s}");
+}
+
+fn in_a_match(k: integer) -> text {
+  e = mk(); g = "";
+  match e { A { l: _, t } => { match k { 1 => { e = B; }, _ => {} } if k < 5 { t += "y"; } g = t; }, B => {} }
+  "{g} {show(e)}"
+}
+fn test_a_match() {
+  s = "{in_a_match(0)} {in_a_match(1)} {in_a_match(7)}";
+  assert(s == "xy [1]xy xy B x [1]x", "a match: {s}");
+}
+
+fn of_a_parameter(o: O, c: boolean) -> text {
+  g = "";
+  match o.e { A { l: _, t } => { if c { o.e = A { l: [], t: "n" }; } t += "y"; g = t; }, B => {} }
+  g
+}
+fn test_a_field_of_a_parameter() {
+  o = O { e: mk(), n: 1 };
+  s = of_a_parameter(o, false);
+  s += " {show(o.e)} ";
+  s += of_a_parameter(o, true);
+  assert("{s} {show(o.e)}" == "xy [1]xy xyy []n", "a field: {s} {show(o.e)}");
+}
+
+fn test_an_element() {
+  s = "";
+  for c in 0..2 {
+    w = [mk(), mk()];
+    match w[0]! { A { l: _, t } => { if c == 1 { w[0] = B; } t += "y"; s += "{t} "; }, B => {} }
+    s += "{show(w[0]!)} {show(w[1]!)} ";
+  }
+  assert(s == "xy [1]xy [1]x xy B [1]x ", "an element: {s}");
+}

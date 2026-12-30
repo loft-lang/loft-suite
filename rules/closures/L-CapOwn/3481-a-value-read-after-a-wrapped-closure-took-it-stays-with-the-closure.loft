@@ -1,0 +1,221 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// @FR-L-CapOwn — the record of a closure owns the store it captured, also where the loop pass reads that
+// value again after a call made another closure over the first (loft#3481).  The kept closure read a
+// store the next pass had released: `null` for 6, and nothing said so.
+//
+// Axes this file MOVES:  what the pass does with the value later (reads it, writes it, grows it, prints it,
+//                        hands or lends it to a function, names it, loops over it, leaves the loop on it), where it
+//                        does so (after the call, before it), how the closure is written (named, inside the
+//                        call), how deep it is wrapped, on which paths, what is captured (a record, a list,
+//                        a list of records, a record that holds a list and a text).
+// Axes it HOLDS FIXED:   the value is made by the pass; one closure captures it; the call names its function.
+//
+// @falsified-at: 8653e6f52e — interpret exit 1 -> 0, native exit 1 -> 0, native 1 assertion failures -> 0
+// @catches: LOFT_NO_READ_BESIDE_WRAPPER
+// CHANNEL: the answer of the kept closure, and the read of a released store.
+// ARMED: the strict stores, the leak check.
+// WITNESS: the kept closure called after the loop, when `told` has taken the released stores.
+// HOLDS: `unread`, where the pass reads nothing of the value after the build.
+
+struct P { a: integer }
+struct N { t: text, v: vector<integer> }
+
+fn made(j: integer) -> fn() -> integer { p = P { a: j }; fn() -> integer { p.a } }
+fn wrap(f: fn() -> integer) -> fn() -> integer { fn() -> integer { f() } }
+fn dbl(p: P) -> integer { p.a * 2 }
+
+// The kept closure's answer behind what the passes added up, after other stores were made.
+fn told(a: fn() -> integer, s: integer) -> integer {
+  q = P { a: 700 };
+  r = P { a: 77 };
+  q.a + r.a - 777 + a() * 1000 + s
+}
+
+fn unread() -> integer {
+  a = made(0); s = 0;
+  for i in 0..3 { p = P { a: i + 4 }; f = fn() -> integer { p.a }; a = wrap(f); s += i + 4; }
+  told(a, s)
+}
+
+fn after() -> integer {
+  a = made(0); s = 0;
+  for i in 0..3 { p = P { a: i + 4 }; f = fn() -> integer { p.a }; a = wrap(f); s += p.a; }
+  told(a, s)
+}
+
+fn between() -> integer {
+  a = made(0); s = 0;
+  for i in 0..3 { p = P { a: i + 4 }; f = fn() -> integer { p.a }; s += p.a; a = wrap(f); }
+  told(a, s)
+}
+
+fn inside() -> integer {
+  a = made(0); s = 0;
+  for i in 0..3 { p = P { a: i + 4 }; a = wrap(fn() -> integer { p.a }); s += p.a; }
+  told(a, s)
+}
+
+fn written() -> integer {
+  a = made(0); s = 0;
+  for i in 0..3 { p = P { a: i + 4 }; f = fn() -> integer { p.a }; a = wrap(f); p.a = i + 9; s += p.a - i - 4; }
+  told(a, s)
+}
+
+fn deep() -> integer {
+  a = made(0); s = 0;
+  for i in 0..3 { p = P { a: i + 4 }; f = fn() -> integer { p.a }; a = wrap(wrap(f)); s += p.a; }
+  told(a, s)
+}
+
+fn on_one_pass() -> integer {
+  a = made(0); s = 0;
+  for i in 0..3 { p = P { a: i + 4 }; f = fn() -> integer { p.a }; if i == 1 { a = wrap(f); } s += p.a; }
+  told(a, s)
+}
+
+fn built_on_one_pass() -> integer {
+  a = made(0); s = 0;
+  for i in 0..3 { p = P { a: i + 4 }; if i == 1 { f = fn() -> integer { p.a }; a = wrap(f); } s += p.a; }
+  told(a, s)
+}
+
+fn replaced() -> integer {
+  a = made(0); s = 0;
+  for i in 0..3 {
+    p = P { a: i + 4 };
+    a = wrap(fn() -> integer { p.a });
+    s += a();
+    a = made(1);
+    s += p.a;
+  }
+  told(a, s)
+}
+
+fn left() -> integer {
+  a = made(0); s = 0;
+  for i in 0..3 {
+    p = P { a: i + 4 };
+    f = fn() -> integer { p.a };
+    a = wrap(f);
+    if p.a == 5 { break; }
+    s += p.a;
+  }
+  told(a, s)
+}
+
+fn handed() -> integer {
+  a = made(0); s = 0;
+  for i in 0..3 { p = P { a: i + 4 }; f = fn() -> integer { p.a }; a = wrap(f); s += dbl(p); }
+  told(a, s)
+}
+
+fn printed() -> integer {
+  a = made(0); s = 0;
+  for i in 0..3 { p = P { a: i + 4 }; f = fn() -> integer { p.a }; a = wrap(f); t = "{p}"; s += len(t); }
+  told(a, s)
+}
+
+fn named_again() -> integer {
+  a = made(0); s = 0;
+  for i in 0..3 { p = P { a: i + 4 }; f = fn() -> integer { p.a }; a = wrap(f); k = p; k.a = 8; s += k.a; }
+  told(a, s)
+}
+
+fn a_list() -> integer {
+  a = made(0); s = 0;
+  for i in 0..3 { p = [i + 4, 1]; f = fn() -> integer { p[0]! }; a = wrap(f); for e in p { s += e; } }
+  told(a, s)
+}
+
+fn a_list_that_grows() -> integer {
+  a = made(0); s = 0;
+  for i in 0..3 { p = [i + 4, 1]; f = fn() -> integer { len(p) }; a = wrap(f); p += [2]; s += len(p); }
+  told(a, s)
+}
+
+fn a_list_of_records() -> integer {
+  a = made(0); s = 0;
+  for i in 0..3 {
+    p = [P { a: i + 4 }];
+    f = fn() -> integer { len(p) };
+    a = wrap(f);
+    p += [P { a: 1 }];
+    s += p[0]!.a;
+    for e in p { if e.a == 1 { s += 2; } }
+  }
+  told(a, s)
+}
+
+fn a_record_with_both() -> integer {
+  a = made(0); s = 0;
+  for i in 0..3 {
+    n = N { t: "ab", v: [i + 4] };
+    f = fn() -> integer { n.v[0]! };
+    a = wrap(f);
+    t = n.t;
+    s += len(t);
+  }
+  told(a, s)
+}
+
+fn plus(p: P) -> P { P { a: p.a + 1 } }
+fn same(p: P) -> P { p }
+fn head(v: vector<P>) -> P { v[0]! }
+fn nine(p: &P) { p.a = 9; }
+
+fn answered() -> integer {
+  a = made(0); s = 0;
+  for i in 0..3 { p = P { a: i + 4 }; f = fn() -> integer { p.a }; a = wrap(f); k = plus(p); s += k.a; }
+  told(a, s)
+}
+
+fn answered_itself() -> integer {
+  a = made(0); s = 0;
+  for i in 0..3 { p = P { a: i + 4 }; f = fn() -> integer { p.a }; a = wrap(f); k = same(p); s += k.a; }
+  told(a, s)
+}
+
+fn answered_a_part() -> integer {
+  a = made(0); s = 0;
+  for i in 0..3 {
+    p = [P { a: i + 4 }];
+    f = fn() -> integer { p[0]!.a };
+    a = wrap(f);
+    k = head(p);
+    k.a = 3;
+    s += k.a;
+  }
+  told(a, s)
+}
+
+fn lent() -> integer {
+  a = made(0); s = 0;
+  for i in 0..3 { p = P { a: i + 4 }; f = fn() -> integer { p.a }; a = wrap(f); s += p.a; nine(p); }
+  told(a, s)
+}
+
+fn main() {
+  assert_eq(unread(), 6015, "nothing read later");
+  assert_eq(after(), 6015, "read after the call");
+  assert_eq(between(), 6015, "read between the closure and the call");
+  assert_eq(inside(), 6015, "the closure written in the call");
+  assert_eq(written(), 11015, "written after the call");
+  assert_eq(deep(), 6015, "wrapped twice");
+  assert_eq(on_one_pass(), 5015, "wrapped on one pass");
+  assert_eq(built_on_one_pass(), 5015, "built on one pass");
+  assert_eq(replaced(), 1030, "the kept closure replaced before the read");
+  assert_eq(left(), 5004, "the loop left on it");
+  assert_eq(handed(), 6030, "handed to a function");
+  assert_eq(printed(), 6015, "printed");
+  assert_eq(named_again(), 6024, "a second name is a copy");
+  assert_eq(a_list(), 6018, "a list looped over");
+  assert_eq(a_list_that_grows(), 3009, "a list that grows");
+  assert_eq(a_list_of_records(), 2021, "a list of records");
+  assert_eq(a_record_with_both(), 6006, "a record with a list and a text");
+  assert_eq(answered(), 6018, "handed to a function that answers a record");
+  assert_eq(answered_itself(), 6015, "a function that answers what it was handed");
+  assert_eq(answered_a_part(), 6009, "a function that answers a part of it");
+  assert_eq(lent(), 9015, "lent to a `&` parameter");
+}

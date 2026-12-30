@@ -1,0 +1,96 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-E-Asgn-Compound`, `@FR-E-Place` — A PLACE WHOSE PATH RUNS A `-> &T` CALL WITH AN EFFECT CALLS
+// IT ONCE.
+//
+// `e.ds` may move while the right side runs, so a place is addressed where it is used, over
+// indices evaluated ahead.  A called link that only answers its place may stand at every use.  One
+// that counts, or that runs through a function value, may not: an append writes through its place
+// once per item, and the call ran again for each.
+//
+// The cases vary how the call counts (its own record, another record, a `&` parameter, a function
+// value), what follows the call (a field, an index, a second link by method), what is written (one
+// item, two, a named list, a comprehension) and the operator; the controls are a plain element
+// and a link that has no effect.
+//
+// CHANNEL: assertion failures, both backends.
+// @falsified-at: bebbbba8b57302bd5cdd49bcfe3bd0fe0a50bd72 — interpret exit 1 -> 0, interpret 4 assertion failures -> 0, native exit 1 -> 0, native 4 assertion failures -> 0
+// HOLDS: every count and every value passes on both backends in this build, and nothing leaks.
+
+struct R { a: integer, l: vector<integer> }
+struct D { n: integer, l: vector<integer>, vv: vector<vector<integer>>, rs: vector<R> }
+struct E { ds: vector<D>, hits: integer }
+struct C { hits: integer }
+
+fn d(k: integer) -> D { D { n: k, l: [k], vv: [[k], [k, k]], rs: [R { a: k, l: [k] }] } }
+fn mk() -> E { E { ds: [d(5), d(6)], hits: 0 } }
+fn own(e: E, i: integer) -> &D { e.hits += 1; e.ds[i]! }
+fn other(e: E, c: C, i: integer) -> &D { c.hits += 1; e.ds[i]! }
+fn linked(e: E, c: &integer, i: integer) -> &D { c += 1; e.ds[i]! }
+fn quiet(e: E, i: integer) -> &D { e.ds[i]! }
+fn list(self: D) -> &vector<integer> { self.l }
+fn lists(self: D) -> &vector<vector<integer>> { self.vv }
+fn at(c: C, i: integer) -> integer { c.hits += 1; i }
+fn check(name: text, calls: integer, e: E, want: text) {
+  x = e.ds[0]!;
+  got = "{x.n} {x.l} {x.vv} {x.rs}";
+  assert(calls == 1 && got == want && "{e.ds[1]!}" == "{d(6)}", "{name}: {calls} calls, {got}, want {want}");
+}
+
+#test
+fn test_a_list_of_the_place() {
+  e = mk(); own(e, 0).l += [3, 4];
+  check("own", e.hits, e, "5 [5,3,4] [[5],[5,5]] [{{a:5,l:[5]}}]");
+  e = mk(); c = C { hits: 0 }; other(e, c, 0).l += [3, 4];
+  check("other", c.hits, e, "5 [5,3,4] [[5],[5,5]] [{{a:5,l:[5]}}]");
+  e = mk(); n = 0; linked(e, n, 0).l += [3, 4];
+  check("linked", n, e, "5 [5,3,4] [[5],[5,5]] [{{a:5,l:[5]}}]");
+  e = mk(); own(e, 0).n += 3;
+  check("a number", e.hits, e, "8 [5] [[5],[5,5]] [{{a:5,l:[5]}}]");
+}
+
+#test
+fn test_an_element_of_a_list_of_the_place() {
+  w = [7, 8];
+  e = mk(); own(e, 0).vv[0] += [3, 4];
+  check("two items", e.hits, e, "5 [5] [[5,3,4],[5,5]] [{{a:5,l:[5]}}]");
+  e = mk(); own(e, 0).vv[1] += w;
+  check("a named list", e.hits, e, "5 [5] [[5],[5,5,7,8]] [{{a:5,l:[5]}}]");
+  e = mk(); own(e, 0).vv[0] += [for q in 0..2 { q }];
+  check("a comprehension", e.hits, e, "5 [5] [[5,0,1],[5,5]] [{{a:5,l:[5]}}]");
+  e = mk(); own(e, 0).vv[0] = [8, 9];
+  check("written whole", e.hits, e, "5 [5] [[8,9],[5,5]] [{{a:5,l:[5]}}]");
+  e = mk(); own(e, 0).rs[0].l += [3, 4];
+  check("a list of a record", e.hits, e, "5 [5] [[5],[5,5]] [{{a:5,l:[5,3,4]}}]");
+  assert(len(w) == 2, "the list that was added is as it was: {w}");
+}
+
+#test
+fn test_a_link_behind_the_link() {
+  e = mk(); own(e, 0).list() += [3, 4];
+  check("by method", e.hits, e, "5 [5,3,4] [[5],[5,5]] [{{a:5,l:[5]}}]");
+  e = mk(); own(e, 0).list() = [3, 4];
+  check("written whole", e.hits, e, "5 [3,4] [[5],[5,5]] [{{a:5,l:[5]}}]");
+  e = mk(); own(e, 0).lists()[0] += [3, 4];
+  check("an element of it", e.hits, e, "5 [5] [[5,3,4],[5,5]] [{{a:5,l:[5]}}]");
+}
+
+#test
+fn test_a_function_value() {
+  pick = fn(e: E, c: &integer) -> &D { c += 1; e.ds[0]! };
+  e = mk(); n = 0; pick(e, n).list() += [3, 4];
+  check("append", n, e, "5 [5,3,4] [[5],[5,5]] [{{a:5,l:[5]}}]");
+  e = mk(); n = 0; pick(e, n).list() = [3, 4];
+  check("written whole", n, e, "5 [3,4] [[5],[5,5]] [{{a:5,l:[5]}}]");
+}
+
+#test
+fn test_an_index_beside_a_quiet_link() {
+  c = C { hits: 0 };
+  e = mk(); quiet(e, at(c, 0)).vv[0] += [3, 4];
+  check("the call's argument", c.hits, e, "5 [5] [[5,3,4],[5,5]] [{{a:5,l:[5]}}]");
+  c.hits = 0;
+  e = mk(); quiet(e, 0).vv[at(c, 0)] += [3, 4];
+  check("the index behind it", c.hits, e, "5 [5] [[5,3,4],[5,5]] [{{a:5,l:[5]}}]");
+}
