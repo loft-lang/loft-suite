@@ -1,0 +1,63 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3562 — `@FR-Col-Group`, `@FR-Col-Group-Dup`: `[x; n]` of a record type that a hash somewhere holds makes `n`
+// records, each its own; in a list of a group each copy enters the other members, the last one under
+// the key they share.
+//
+// Axes this file MOVES:  the place (a local, a field alone, a member of a group, through a `&` link, a
+//   variant's member); the count (0, 1, more, read at run time); what the element owns (nothing, a
+//   text, a list); the write (`=`, `+=`, a record literal); what is done with the copies after.
+// Axes it HOLDS FIXED:   the element type is held by a hash of one key.
+//
+// @falsified-at: 0a1dcdde88 — `test_a_local` stopped on a corrupt reference; `--native` refused the file.
+//   CHANNEL: a stop, and the asserts.  ARMED: no instrument.
+//   WITNESS: every test.
+
+struct P { n: integer, t: text, v: vector<integer> }
+struct G { h: hash<P[n]>, p: vector<P> }
+struct Two { p: vector<P>, h: hash<P[n]>, q: vector<P> }
+struct Q { n: integer, t: text }
+struct Keyed { h: hash<Q[n]> }
+struct Alone { q: vector<Q>, k: integer }
+enum V { V1 { h: hash<P[n]>, p: vector<P> }, V2 { z: integer } }
+
+fn mk(n: integer) -> P { P { n: n, t: "t{n}", v: [n] } }
+fn texts(p: vector<P>) -> text { [for r in p { r.t }].join(",") }
+fn check(got: text, expected: text) { assert(got == expected, "{got}, not {expected}"); }
+
+fn test_a_local() {
+  l = [mk(3); 3]; l[0]!.t = "x"; l[1]!.v += [8];
+  check("{texts(l)} {l[0]!.v} {l[1]!.v} {l[2]!.v}", "x,t3,t3 [3] [3,8] [3]");
+  l = [mk(3); 0]; assert(len(l) == 0, "a count of 0 left {len(l)}");
+  l = [mk(3); 1]; l += [mk(4)]; check(texts(l), "t3,t4");
+  n = 2; l += [mk(5); n]; check(texts(l), "t3,t4,t5,t5");
+  l.remove(2); l.insert(0, mk(1)); check(texts(l), "t1,t3,t4,t5");
+}
+
+fn test_a_field_of_no_group() {
+  r = Alone { q: [Q { n: 1, t: "a" }; 2], k: 1 }; r.q += [Q { n: 2, t: "b" }; 2];
+  check("{r.q}", "[{{n:1,t:\"a\"}},{{n:1,t:\"a\"}},{{n:2,t:\"b\"}},{{n:2,t:\"b\"}}]");
+  r.q = [r.q[0]!; len(r.q) - 1]; assert(len(r.q) == 3, "{len(r.q)}, not 3");
+}
+
+fn test_a_member_of_a_group() {
+  r = G { p: [mk(4); 3] }; r.h[4]!.t = "x"; check("{texts(r.p)} {len(r.h)}", "t4,t4,x 1");
+  r.p += [mk(5); 2]; r.h[5]!.t = "y"; check("{texts(r.p)} {len(r.h)}", "t4,t4,x,t5,y 2");
+  r.p = [mk(6); 2]; check("{texts(r.p)} {len(r.h)} {r.h[4] == null}", "t6,t6 1 true");
+}
+
+fn test_a_second_list() {
+  r = Two { p: [mk(1)] }; r.q += [mk(4); 3]; r.h[4]!.t = "x";
+  check("{texts(r.p)} {texts(r.q)} {len(r.h)}", "t1,t4,t4,x t1,t4,t4,x 2");
+}
+
+fn test_through_a_link() {
+  r = G { p: [mk(4)] }; b = &r.p; b += [mk(5); 2]; r.h[5]!.t = "x";
+  check("{texts(r.p)} {len(r.h)}", "t4,t5,x 2");
+}
+
+fn test_a_variant() {
+  u = V1 { p: [mk(4); 3] }; u.h[4]!.t = "x"; check(texts(u.p), "t4,t4,x");
+  u.p += [mk(6); len(u.p)]; check("{texts(u.p)} {len(u.h)}", "t4,t4,x,t6,t6,t6 2");
+}
