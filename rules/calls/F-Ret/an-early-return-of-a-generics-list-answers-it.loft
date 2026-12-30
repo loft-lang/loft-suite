@@ -1,0 +1,156 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// Its rule: `@FR-F-Ret`, crossed with `@FR-O-Buffer`.
+// A named function that answers a list may leave before its end with `return g(mk, n);`, where `g` is a
+// generic that answers a list in a store of its own — whether the tail calls `g` again, leaves with
+// `return g(mk, n);`, builds a literal, calls a buffered function, answers a local, branches through
+// `match` or `if`, answers `vector<T>?`, or calls a generic declared below it.
+//
+// @falsified-at: b51abce517 — loft in loft refused `return g(mk, 0);` and `return g_below(mk, 0);`
+//   ("a vector `return` before the body's end", "a return with a value of this type: TyVector",
+//   "a function returning a vector from this tail: return / block scalar_match / if").
+//   CHANNEL: the asserts and the store checks; both backends and both halves.
+//   ARMED: `LOFT_POISON=1`, `LOFT_LEAK_CHECK=1` and `LOFT_NATIVE_LEAK_CHECK=1`, with callers standing
+//   both above and below the generic and its wrapper.
+//   WITNESS: each exit shape was refused by the port's return delivery while Rust compiled and ran it,
+//   or refused when a `match` or `if` arm answered `g(mk, 7)` or `{ return g(mk, 1); }`.
+//   HOLDS: a plain tail call `g(mk, n)` with no earlier `return` already passed both halves.
+
+struct Pair { id: integer }
+
+fn mk(id: integer) -> Pair { Pair { id: id } }
+
+fn g<T>(make: fn(integer) -> T, n: integer) -> vector<T> {
+  if n < 0 { return []; }
+  [make(n), make(n + 1)]
+}
+
+fn maybe<T>(make: fn(integer) -> T, n: integer) -> vector<T>? {
+  if n < 0 { return null; }
+  [make(n), make(n + 1)]
+}
+
+fn plain(n: integer) -> vector<Pair> { [mk(n), mk(n + 1)] }
+
+fn call_match_above(n: integer) -> vector<Pair> { early_in_match(n) }
+fn call_if_above(n: integer) -> vector<Pair> { early_in_if(n) }
+
+fn early_then_generic(n: integer) -> vector<Pair> {
+  if n > 1 { return g(mk, 0); }
+  g(mk, n)
+}
+
+fn early_then_return_generic(n: integer) -> vector<Pair> {
+  if n > 1 { return g(mk, 0); }
+  return g(mk, n);
+}
+
+fn only_return_generic(n: integer) -> vector<Pair> {
+  return g(mk, n);
+}
+
+fn early_then_literal(n: integer) -> vector<Pair> {
+  if n > 1 { return g(mk, 0); }
+  [mk(n), mk(n + 1)]
+}
+
+fn early_then_plain(n: integer) -> vector<Pair> {
+  if n > 0 { return g(mk, 5); }
+  plain(n)
+}
+
+fn early_then_local(n: integer) -> vector<Pair> {
+  if n > 1 { return g(mk, 0); }
+  x = g(mk, n);
+  x
+}
+
+fn early_in_match(n: integer) -> vector<Pair> {
+  match n {
+    0 => plain(7),
+    1 => { return g(mk, 1); },
+    _ => maybe(mk, n)!,
+  }
+}
+
+fn early_in_if(n: integer) -> vector<Pair> {
+  if n == 0 {
+    g(mk, 7)
+  } else if n == 1 {
+    return g(mk, 1);
+  } else {
+    [mk(n), mk(n + 1)]
+  }
+}
+
+fn early_generic_opt(n: integer) -> vector<Pair>? {
+  if n < 0 { return null; }
+  if n > 1 { return g(mk, 0); }
+  g(mk, n)
+}
+
+fn early_opt_return_generic(n: integer) -> vector<Pair>? {
+  if n < 0 { return null; }
+  if n > 1 { return g(mk, 0); }
+  return g(mk, n);
+}
+
+fn early_below(n: integer) -> vector<Pair> {
+  if n > 1 { return g_below(mk, 0); }
+  g_below(mk, n)
+}
+
+fn g_below<T>(make: fn(integer) -> T, n: integer) -> vector<T> {
+  [make(n), make(n + 1)]
+}
+
+fn ids(xs: vector<Pair>) -> text {
+  out = "";
+  for x in xs {
+    if out != "" { out += ","; }
+    out += "{x.id}";
+  }
+  out
+}
+
+fn test_early_return_beside_generic_and_plain_tails() {
+  assert(ids(early_then_generic(0)) == "0,1");
+  assert(ids(early_then_generic(1)) == "1,2");
+  assert(ids(early_then_generic(2)) == "0,1");
+
+  assert(ids(early_then_return_generic(1)) == "1,2");
+  assert(ids(early_then_return_generic(3)) == "0,1");
+
+  assert(ids(only_return_generic(4)) == "4,5");
+
+  assert(ids(early_then_literal(1)) == "1,2");
+  assert(ids(early_then_literal(2)) == "0,1");
+
+  assert(ids(early_then_plain(0)) == "0,1");
+  assert(ids(early_then_plain(2)) == "5,6");
+
+  assert(ids(early_then_local(1)) == "1,2");
+  assert(ids(early_then_local(2)) == "0,1");
+
+  assert(ids(early_below(1)) == "1,2");
+  assert(ids(early_below(2)) == "0,1");
+}
+
+fn test_early_return_in_branches_and_nullable_lists() {
+  assert(ids(call_match_above(0)) == "7,8");
+  assert(ids(call_match_above(1)) == "1,2");
+  assert(ids(call_match_above(3)) == "3,4");
+
+  assert(ids(call_if_above(0)) == "7,8");
+  assert(ids(call_if_above(1)) == "1,2");
+  assert(ids(call_if_above(4)) == "4,5");
+
+  assert(early_generic_opt(-1) == null);
+  assert(ids(early_generic_opt(1)!) == "1,2");
+  assert(ids(early_generic_opt(2)!) == "0,1");
+
+  assert(early_opt_return_generic(-1) == null);
+  assert(ids(early_opt_return_generic(1)!) == "1,2");
+  assert(ids(early_opt_return_generic(2)!) == "0,1");
+}
