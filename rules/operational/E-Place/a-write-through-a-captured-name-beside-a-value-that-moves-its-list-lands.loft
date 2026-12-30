@@ -1,0 +1,71 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-E-Place` with `@FR-P-Cap-View` — `if e.ds[0]!.s is Box { c } { c[0]!.l = grow(e, 9) }`: `c` names the
+// list where the pattern found it, in the record `grow` moves.  The element is found first, then `grow`
+// runs, and the write lands in it.
+//
+// Axes it MOVES: what is captured (a list, a record in an inner list, a list in a nested arm of a `match`), what is
+// written (a field, a compound, an element, through a function), and what moves the outer list (a function,
+// a call inside a call, the index itself).
+// Axes it HOLDS FIXED: the outer list is a field of one record, and only the captured place is written.
+//
+// @falsified-at: c83f552fa6 — on both backends `c[0]` is null after `grow`, and the program stops
+//   CHANNEL: a panic, and the VALUES (hand-computed).
+//   WITNESS: "c[0] is null"; a whole record keeps the `l` it had.
+//   HOLDS: the captured record, the index that moves the list, and `test_a_value_that_moves_nothing`.
+
+struct R { a: integer, l: integer }
+enum Shape { Dot, Box { c: vector<R> }, One { r: R }, Deep { inner: Shape2 } }
+enum Shape2 { Flat, Full { rs: vector<R> } }
+struct D { id: integer, s: Shape, ss: vector<Shape> }
+struct E { ds: vector<D> }
+fn box(k: integer) -> D { D { id: k, s: Box { c: [R { a: 1, l: k }, R { a: 2, l: k }] }, ss: [] } }
+fn one(k: integer) -> D { D { id: k, s: Dot, ss: [One { r: R { a: 1, l: k } }] } }
+fn deep(k: integer) -> D { D { id: k, s: Deep { inner: Full { rs: [R { a: 1, l: k }, R { a: 2, l: k }] } }, ss: [] } }
+fn grow(e: E, i: integer) -> integer { for q in 0..40 { e.ds += [box(q)]; } i }
+fn twice(i: integer) -> integer { i * 2 }
+fn bump(r: R, by: integer) { r.l = by; }
+fn lists(e: E) -> text { if e.ds[0]!.s is Box { c } { "{c}" } else { "no box" } }
+
+fn test_a_captured_list() {
+  e = E { ds: [box(5), box(6)] };
+  if e.ds[0]!.s is Box { c } { c[0]!.l = grow(e, 9); }
+  assert(lists(e) == "[{{a:1,l:9}},{{a:2,l:5}}]", "a field {lists(e)}");
+  if e.ds[0]!.s is Box { c } { c[1]!.l += twice(grow(e, 4)); }
+  assert(lists(e) == "[{{a:1,l:9}},{{a:2,l:13}}]", "a compound {lists(e)}");
+  if e.ds[0]!.s is Box { c } { c[0] = R { a: 3, l: grow(e, 7) }; }
+  assert(lists(e) == "[{{a:3,l:7}},{{a:2,l:13}}]", "an element {lists(e)}");
+  if e.ds[0]!.s is Box { c } { bump(c[1]!, grow(e, 8)); }
+  assert(lists(e) == "[{{a:3,l:7}},{{a:2,l:8}}]", "a function {lists(e)}");
+  assert(len(e.ds) == 162, "{len(e.ds)}");
+}
+
+fn test_an_index_that_moves_the_list() {
+  e = E { ds: [box(5), box(6)] };
+  if e.ds[0]!.s is Box { c } { c[{ e.ds += [box(3)]; 1 }]!.l = 9; }
+  assert(lists(e) == "[{{a:1,l:5}},{{a:2,l:9}}]" && len(e.ds) == 3, "{lists(e)}");
+}
+
+fn test_a_captured_record() {
+  e = E { ds: [one(5), one(6)] };
+  if e.ds[0]!.ss[0]! is One { r } { r.l = grow(e, 9); }
+  got = if e.ds[0]!.ss[0]! is One { r } { "{r}" } else { "" };
+  assert(got == "{{a:1,l:9}}", "a record {got}");
+}
+
+fn test_a_nested_arm() {
+  e = E { ds: [deep(5), deep(6)] };
+  match e.ds[0]!.s {
+    Deep { inner } => match inner { Full { rs } => { rs[0]!.l = grow(e, 9); }, Flat => {} },
+    _ => {}
+  }
+  got = match e.ds[0]!.s { Deep { inner } => match inner { Full { rs } => "{rs}", Flat => "" }, _ => "" };
+  assert(got == "[{{a:1,l:9}},{{a:2,l:5}}]", "nested {got}");
+}
+
+fn test_a_value_that_moves_nothing() {
+  e = E { ds: [box(5)] };
+  if e.ds[0]!.s is Box { c } { c[0]!.l = twice(c[1]!.l); }
+  assert(lists(e) == "[{{a:1,l:10}},{{a:2,l:5}}]", "{lists(e)}");
+}
