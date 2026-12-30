@@ -1,0 +1,98 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// THE RECEIVER OF AN ELEMENT WRITE RUNS ONCE, BEFORE THE INDEX AND THE VALUE (`@FR-E-Left`, `@FR-E-Asgn`).
+//
+// `mk(c)[at(c, "i", 1)] = at(c, "j", 7)` runs `mk`, then the index, then the value, whatever those two
+// write: a text of the record they are handed, or a list, which makes the place be found after them.
+// The receiver is a call, a literal, a comprehension, a slice, a choice, a call through a link, and one
+// whose answer owns a record.  The log holds one letter for each part.
+//
+// @falsified-at: loft main 0a1dcdde88, both backends: `call ijS`, `loop ijSjSijSjS` and `choice [1,2,3,5] [4,7,6]`.
+// HOLDS: test_a_value_that_writes_a_text, test_a_link_whose_value_moves_no_list
+// CHANNEL: the assertions and the leak gate.
+
+struct R { n: integer, l: vector<integer> }
+struct T { rs: vector<R> }
+struct C { log: text, rs: vector<R>, ks: vector<integer>, ms: vector<integer> }
+
+fn fresh() -> C {
+  C { log: "", rs: [R { n: 1, l: [1, 2] }, R { n: 2, l: [3, 4] }], ks: [1, 2, 3], ms: [4, 5, 6] }
+}
+fn at(c: C, s: text, n: integer) -> integer { c.log += s; n }
+fn grow(c: C, n: integer) -> integer {
+  c.log += "j";
+  c.rs += [R { n: 5, l: [] }];
+  c.ks += [5];
+  n
+}
+fn mk(c: C) -> vector<integer> { c.log += "S"; [1, 2, 3] }
+fn one(c: C) -> R { c.log += "S"; R { n: 1, l: [1, 2, 3] } }
+fn nest(c: C) -> T { c.log += "S"; T { rs: [R { n: 1, l: [1, 2] }, R { n: 2, l: [3, 4] }] } }
+fn pick(c: C) -> &R { c.log += "S"; c.rs[0]! }
+fn pickl(c: C) -> &vector<integer> { c.log += "S"; c.ks }
+fn same(c: C, v: vector<integer>) -> vector<integer> { c.log += "S"; v }
+
+#test
+fn test_a_value_that_writes_a_text() {
+  c = fresh();
+  mk(c)[at(c, "i", 1)] = at(c, "j", 7);
+  assert(c.log == "Sij", "call {c.log}");
+  c = fresh();
+  [at(c, "S", 1), 2][at(c, "i", 1)] = at(c, "j", 7);
+  assert(c.log == "Sij", "literal {c.log}");
+  c = fresh();
+  [for x in 0..2 { at(c, "S", x) }][at(c, "i", 1)] = at(c, "j", 7);
+  assert(c.log == "SSij", "comprehension {c.log}");
+  c = fresh();
+  mk(c)[0..2][at(c, "i", 1)] = at(c, "j", 7);
+  assert(c.log == "Sij", "slice {c.log}");
+  c = fresh();
+  nest(c).rs[at(c, "i", 1)]!.l[at(c, "k", 0)] = at(c, "j", 7);
+  assert(c.log == "Sikj", "nested {c.log}");
+}
+
+#test
+fn test_a_value_that_lengthens_a_list() {
+  c = fresh();
+  mk(c)[at(c, "i", 1)] = grow(c, 7);
+  assert(c.log == "Sij", "call {c.log}");
+  c = fresh();
+  one(c).l[at(c, "i", 1)] = grow(c, 7);
+  assert(c.log == "Sij", "field {c.log}");
+  c = fresh();
+  nest(c).rs[at(c, "i", 1)]!.l[at(c, "k", 0)] = grow(c, 7);
+  assert(c.log == "Sikj", "nested {c.log}");
+  c = fresh();
+  same(c, c.ks)[at(c, "i", 1)] = grow(c, 7);
+  assert(c.log == "Sij" && "{c.ks}" == "[1,2,3,5]", "handed on {c.log} {c.ks}");
+}
+
+#test
+fn test_a_receiver_in_a_loop() {
+  c = fresh();
+  for i in 0..3 {
+    if i == 2 { break; }
+    nest(c).rs[i]!.l[at(c, "i", 1)] = grow(c, i);
+    mk(c)[i] = grow(c, i);
+  }
+  assert(c.log == "SijSjSijSj", "loop {c.log}");
+  assert(len(c.ks) == 7, "grown {len(c.ks)}");
+}
+
+#test
+fn test_a_choice_is_made_before_the_index() {
+  c = fresh();
+  (if c.log == "" { c.ks } else { c.ms })[at(c, "i", 1)] = grow(c, 7);
+  assert("{c.ks} {c.ms}" == "[1,7,3,5] [4,5,6]", "choice {c.ks} {c.ms}");
+}
+
+#test
+fn test_a_link_whose_value_moves_no_list() {
+  c = fresh();
+  pick(c).l[at(c, "i", 1)] = at(c, "j", 7);
+  assert(c.log == "Sij" && "{c.rs[0]!.l}" == "[1,7]", "record {c.log} {c.rs[0]!.l}");
+  c = fresh();
+  pickl(c)[at(c, "i", 1)] = at(c, "j", 7);
+  assert(c.log == "Sij" && "{c.ks}" == "[1,7,3]", "list {c.log} {c.ks}");
+}
