@@ -1,0 +1,106 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3554 — `@FR-H-Drop`, `(H-DropOnce)`, `(H-FreeTwice)`, `(O-Owner)`: the list a generic answers runs each hook
+// once, where the value's owner ends, as the list of a plain function does.
+//
+// Axes this file MOVES:  where the answer goes (a local, one bound again, in a loop, an arm, a tuple, a tuple pattern,
+//                        an argument, an element read, an element of a list), what stands around the call (nothing,
+//                        `!`, `??`), who hands it on (a function, two in a row, a lambda, the arms of a `match`).
+// Axes it HOLDS FIXED:   the callee is a generic that answers a list literal of two elements.
+//
+// @catches: LOFT_NO_OWNED_LIST
+// @falsified-at: 0a1dcdde88 — interpret exit 1 -> 0, native exit 1 -> 0
+// CHANNEL: the asserts, on the trace the hooks leave; the strict stores.
+// ARMED: the leak check, the strict stores.
+// WITNESS: `bound: n2`: the hooks never run; for `a_pattern`, a store freed twice.
+// HOLDS: every `n` in a trace, the length read, is equal on both trees.
+
+struct Res { id: integer }
+
+fn trace_path() -> text { return "loft_3554_trace.tmp"; }
+
+fn note(s: text) {
+  f = file(trace_path());
+  had = if f.exists() { f.content() } else { "" };
+  f.write(if had == "" { s } else { had + "," + s });
+}
+
+operator drop(self: Res) { note("d{self.id}"); }
+
+fn traced(what: text, want: text) {
+  got = file(trace_path()).content();
+  delete(trace_path());
+  assert(got == want, "{what}: {got}");
+}
+
+fn mk(n: integer) -> Res { Res { id: n } }
+fn name(n: integer) -> text { "t{n}" }
+fn g<T>(f: fn(integer) -> T, n: integer) -> vector<T> { [f(n), f(n + 1)] }
+fn maybe<T>(f: fn(integer) -> T, n: integer) -> vector<T>? { if n < 0 { return null; } [f(n), f(n + 1)] }
+fn handed(n: integer) -> vector<Res> { g(mk, n) }
+fn handed_twice(n: integer) -> vector<Res> { handed(n) }
+fn by_match(n: integer) -> vector<Res> { match n { 1 => g(mk, n), _ => handed(n) } }
+fn generic_arms(n: integer) -> vector<Res> { if n == 1 { g(mk, n) } else { g(mk, n + 10) } }
+fn count(v: vector<Res>) -> integer { len(v) }
+
+fn test_a_local() {
+  delete(trace_path());
+  { r = g(mk, 1); note("n{len(r)}"); }
+  traced("bound", "n2,d1,d2");
+  { r = g(mk, 1); r = g(mk, 5); note("n{len(r)}"); }
+  traced("rebound", "d1,d2,n2,d5,d6");
+  { r = g(mk, 1); for i in 1..3 { r = g(mk, i * 10); note("n{len(r)}"); } note("e"); }
+  traced("rebound in a loop", "d1,d2,n2,d10,d11,n2,e,d20,d21");
+}
+
+fn test_a_choice() {
+  delete(trace_path());
+  for i in 0..2 { r = if i == 0 { [mk(7)] } else { g(mk, 1) }; note("n{len(r)}"); }
+  traced("an arm", "n1,d7,n2,d1,d2");
+  { r = maybe(mk, 1)!; note("n{len(r)}"); }
+  traced("checked", "n2,d1,d2");
+  for i in 0..2 { r = maybe(mk, i - 1) ?? [mk(7)]; note("n{len(r)}"); }
+  traced("a default", "n1,d7,n2,d0,d1");
+}
+
+fn test_read_where_it_stands() {
+  delete(trace_path());
+  note("n{count(g(mk, 1))}");
+  traced("an argument", "n2,d1,d2");
+  { x = g(mk, 1)[0]!.id; note("n{x}"); }
+  traced("an element", "d1,d2,n1");
+  { x = maybe(mk, 1)![0]!.id; note("n{x}"); }
+  traced("an element of a checked one", "d1,d2,n1");
+}
+
+fn test_held_in_another_value() {
+  delete(trace_path());
+  { t = (g(mk, 1), 4); note("n{len(t.0)}"); }
+  traced("a tuple", "n2,d1,d2");
+  { v = [g(mk, 1), g(mk, 5)]; note("n{len(v)}"); }
+  traced("a list of lists", "n2,d1,d2,d5,d6");
+}
+
+fn test_handed_on() {
+  delete(trace_path());
+  { r = handed(1); r = handed(5); note("n{len(r)}"); }
+  traced("by a function", "d1,d2,n2,d5,d6");
+  for i in 0..2 { r = handed_twice(i); note("n{len(r)}"); }
+  traced("by two", "n2,d0,d1,n2,d1,d2");
+  { f = fn(n: integer) -> vector<Res> { g(mk, n) }; r = f(1); note("n{len(r)}"); }
+  traced("by a lambda", "n2,d1,d2");
+  { r = by_match(1); note("n{len(r)}"); r = by_match(5); note("n{len(r)}"); }
+  traced("by the arms of a match", "n2,d1,d2,n2,d5,d6");
+  { r = generic_arms(1); note("n{len(r)}"); r = generic_arms(5); note("n{len(r)}"); }
+  traced("by two calls of a generic", "n2,d1,d2,n2,d15,d16");
+}
+
+fn test_a_pattern() {
+  (a, c) = (g(name, 1), g(name, 5));
+  assert_eq(a, ["t1", "t2"], "the first list");
+  assert_eq(c, ["t5", "t6"], "the second");
+  (b, n) = (g(name, 3), 4);
+  assert_eq(b, ["t3", "t4"], "a list beside a number");
+  assert_eq(n, 4, "the number");
+}
