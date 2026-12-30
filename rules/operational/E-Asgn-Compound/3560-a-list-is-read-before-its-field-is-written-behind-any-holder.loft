@@ -1,0 +1,82 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3560 — `@FR-E-Asgn-Compound`: the value written to a list is made from what the list held, whatever holds
+// the list and by whatever name the value reads it.
+//
+// Axes this file MOVES:  the holder (a variant's record, a tuple member at one and two levels, an
+//   element read with `!`, an element by a variable index, a loop variable, a captured variant); the
+//   value (a joined list, an item, a `[for …]`, a chain); the write (`=`, `+=`); the element type (an
+//   integer, a text, a record, a list).
+// Axes it HOLDS FIXED:   the list is present; nothing else writes it while the value is made.
+//
+// @falsified-at: 0a1dcdde88 — `test_a_variant` got `[9,9]`: the list was emptied before it was read.
+//   CHANNEL: the asserts.  ARMED: no instrument.
+//   WITNESS: every test but the ones under HOLDS.
+//   HOLDS: `test_a_struct` (a plain field was read first already), `test_a_captured_variant`.
+
+struct P { n: integer }
+struct R { w: vector<integer>, k: integer }
+struct Q { rs: vector<R> }
+enum U {
+  F1 { w: vector<integer>, t: vector<text>, p: vector<P>, ww: vector<vector<integer>> },
+  H1 { y: integer }
+}
+
+fn mu() -> U {
+  F1 { w: [1, 2, 3], t: ["a", "b"], p: [P { n: 1 }, P { n: 2 }], ww: [[1], [2, 3]] }
+}
+fn mq() -> Q { Q { rs: [R { w: [1, 2], k: 5 }] } }
+fn check(got: text, expected: text) { assert(got == expected, "{got}, not {expected}"); }
+
+fn test_a_struct() {
+  r = R { w: [1, 2, 3], k: 5 };
+  r.w = [9] + r.w; check("{r.w}", "[9,1,2,3]");
+  r.w = [len(r.w), 4]; check("{r.w}", "[4,4]");
+}
+
+fn test_a_variant() {
+  u = mu(); u.w = [9] + u.w; check("{u.w}", "[9,1,2,3]");
+  u = mu(); u.w = [len(u.w), 4]; check("{u.w}", "[3,4]");
+  u = mu(); u.w = [for x in u.w { x + 1 }]; check("{u.w}", "[2,3,4]");
+  u = mu(); u.w += [for x in u.w { x + 1 }]; check("{u.w}", "[1,2,3,2,3,4]");
+  u = mu(); u.w += [len(u.w), len(u.w)]; check("{u.w}", "[1,2,3,3,3]");
+}
+
+fn test_a_variant_of_other_elements() {
+  u = mu(); u.t = [u.t[1]!, "x{len(u.t)}"]; check("{u.t}", "[\"b\",\"x2\"]");
+  u = mu(); u.t = ["z"] + u.t; check("{u.t}", "[\"z\",\"a\",\"b\"]");
+  u = mu(); u.p = [P { n: 9 }] + u.p; check("{u.p}", "[{{n:9}},{{n:1}},{{n:2}}]");
+  u = mu(); u.p = [P { n: len(u.p) }, u.p[0]!]; check("{u.p}", "[{{n:2}},{{n:1}}]");
+  u = mu(); u.p = [for x in u.p { P { n: x.n + 1 } }]; check("{u.p}", "[{{n:2}},{{n:3}}]");
+  u = mu(); u.ww = [[9]] + u.ww; check("{u.ww}", "[[9],[1],[2,3]]");
+  u = mu(); u.ww = [u.ww[1]!, [len(u.ww)]]; check("{u.ww}", "[[2,3],[2]]");
+}
+
+fn test_a_captured_variant() {
+  u = mu();
+  put = || { u.w = [len(u.w)] + u.w; };
+  put(); check("{u.w}", "[3,1,2,3]");
+}
+
+fn test_an_element() {
+  q = mq(); q.rs[0]!.w = [9] + q.rs[0]!.w; check("{q.rs[0]!.w}", "[9,1,2]");
+  q = mq(); i = 0; q.rs[i]!.w = [9] + q.rs[0]!.w; check("{q.rs[0]!.w}", "[9,1,2]");
+  q = mq(); for e in q.rs { e.w = [9] + q.rs[0]!.w; } check("{q.rs[0]!.w}", "[9,1,2]");
+  q = mq(); h = q.rs[0]!; h.w = [9] + q.rs[0]!.w; check("{h.w}{q.rs[0]!.w}", "[9,1,2][1,2]");
+}
+
+fn test_a_tuple_member() {
+  t = (R { w: [1, 2], k: 1 }, 1); t.0.w = [9] + t.0.w; check("{t.0.w}", "[9,1,2]");
+  t = (R { w: [1, 2], k: 1 }, 1); t.0.w = [len(t.0.w), 4]; check("{t.0.w}", "[2,4]");
+  m = (["a", "b"], 1); m.0 += [m.0[1]!, "{len(m.0)}"]; check("{m.0}", "[\"a\",\"b\",\"b\",\"2\"]");
+  g = ([P { n: 1 }, P { n: 2 }], 1); g.0 += [P { n: len(g.0) }, P { n: len(g.0) }];
+  check("{g.0}", "[{{n:1}},{{n:2}},{{n:2}},{{n:2}}]");
+  l = ([[1], [2, 3]], 1); l.0 += [l.0[1]!, [len(l.0)]]; check("{l.0}", "[[1],[2,3],[2,3],[2]]");
+  j = ([1, 2], 1); j.0 += [1, len(j.0)] + j.0; check("{j.0}", "[1,2,1,2,1,2]");
+}
+
+fn test_a_member_two_levels_down() {
+  t = (([1, 2, 3], 5), 1); t.0.0 += [len(t.0.0), len(t.0.0)]; check("{t.0.0}", "[1,2,3,3,3]");
+  t = (([1, 2, 3], 5), 1); t.0.0 = [9] + t.0.0; check("{t.0.0}", "[9,1,2,3]");
+}

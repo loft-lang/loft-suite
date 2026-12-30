@@ -1,0 +1,75 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @catches: LOFT_NO_BLOCK_TAIL_DELIVERY — the block's local keeps its store and nobody releases it.
+// The rule this cell guards: `@FR-F-Ret`, with `@FR-L-Null` and `@FR-O-Owner`.
+//
+// A FUNCTION ANSWERING `vector<T>?` HANDS ITS LIST TO THE CALLER, OR `null`, ALSO WHERE THE ANSWER
+// STANDS IN A BLOCK THE PROGRAM WROTE AROUND IT, `{ { …; v } }`.  The list is the caller's, who
+// releases it once.
+//
+// Axes this file MOVES:  the depth of the block (one, two, a `return` of one, one arm of an `if`,
+//                        a later statement of the body); what it answers (a local that may be
+//                        absent, a dense one, a parameter, a copy of one, a field of a record that
+//                        ends with the block, a branch); present and absent; the element.
+// Axes it HOLDS FIXED:   the result is `vector<T>?` and the function is no generic.
+//
+// @falsified-at: 04a72c26b8 — "stores not freed" (`test_the_blocks_own_local`), on both backends
+//   CHANNEL: the leak gate; loft-in-loft refused the functions, "from this tail: block block".
+//   ARMED: no instrument.  HOLDS: the values are right on that build too.
+struct H { l: vector<integer>? }
+fn one(k: integer) -> vector<integer>? { { v: vector<integer>? = null; if k > 0 { v = [k]; } v } }
+fn two(k: integer) -> vector<integer>? { { { v: vector<integer>? = null; if k > 0 { v = [k]; } v } } }
+fn early(k: integer) -> vector<integer>? { return { v: vector<integer>? = null; if k > 0 { v = [k]; } v }; }
+fn arm(k: integer, p: vector<integer>?) -> vector<integer>? {
+  if k > 1 { { v: vector<integer>? = null; if k > 2 { v = [k]; } v } } else { p }
+}
+fn after(k: integer) -> vector<integer>? {
+  a = [9];
+  a += [k];
+  { v: vector<integer>? = null; if k > 0 { v = a; } v }
+}
+fn dense(k: integer) -> vector<integer>? { { v = [k]; v += [8]; v } }
+fn given(p: vector<integer>?) -> vector<integer>? { { p } }
+fn copied(p: vector<integer>?) -> vector<integer>? { { v = p; v } }
+fn field(k: integer) -> vector<integer>? { { h = H { l: null }; if k > 0 { h.l = [k]; } h.l } }
+fn branch(k: integer) -> vector<integer>? { { v = if k > 0 { [k] } else { null }; v } }
+fn nested(k: integer) -> vector<vector<text>>? {
+  { v: vector<vector<text>>? = null; if k > 0 { v = [["{k}"], []]; } v }
+}
+
+#test
+fn test_the_blocks_own_local() {
+  got = "";
+  for i in 0..3 { got += "{one(i)} {two(i)} {early(i)};"; }
+  assert(got == "null null null;[1] [1] [1];[2] [2] [2];", "got {got}");
+}
+
+#test
+fn test_a_block_beside_other_code() {
+  p = [6];
+  got = "";
+  for i in 1..4 { got += "{arm(i, p)} {arm(i, null)};"; }
+  assert(got == "[6] null;null null;[3] [3];", "an arm {got}");
+  assert("{after(0)} {after(4)}" == "null [9,4]", "a later statement {after(0)} {after(4)}");
+}
+
+#test
+fn test_what_the_block_answers() {
+  p = [6];
+  assert("{dense(0)} {dense(3)}" == "[0,8] [3,8]", "dense {dense(3)}");
+  assert("{given(p)} {given(null)} {copied(p)} {copied(null)}" == "[6] null [6] null", "a parameter");
+  assert("{field(0)} {field(5)}" == "null [5]", "a field {field(0)} {field(5)}");
+  assert("{branch(0)} {branch(5)}" == "null [5]", "a branch {branch(0)} {branch(5)}");
+  assert("{nested(0)} {nested(7)}" == "null [[\"7\"],[]]", "lists {nested(0)} {nested(7)}");
+}
+
+#test
+fn test_the_answer_is_the_callers() {
+  p = [6];
+  a = copied(p)!;
+  a += [7];
+  b = one(1)!;
+  b += [2];
+  c = one(1)!;
+  assert("{p} {a} {b} {c}" == "[6] [6,7] [1,2] [1]", "got {p} {a} {b} {c}");
+}

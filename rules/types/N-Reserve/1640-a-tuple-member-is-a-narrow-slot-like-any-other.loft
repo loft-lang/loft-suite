@@ -1,41 +1,21 @@
 // Copyright (c) 2026 Jurjen Stellingwerff
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //
-// A TUPLE MEMBER of a narrow type is bounded by its declared range, exactly as a local, a
-// field and an element are.  `formal/types.md` `(N-Reserve)` names "a local, a field, an
-// element, a parameter and a return alike" and does not name a member — not because a member
-// is different but because nobody had asked; `layout.md` `(L-Tuple)` makes it a field.
+// `@FR-N-Reserve` — a tuple's member of a narrow type is bounded by its declared range, as a local, a field and
+// an element are (`layout.md`, L-Tuple, makes a member a field).
 //
-// Before loft#1640 it was unbounded on the PLAIN assignment, on both backends:
+// A plain write of a value that may not fit asks for a fallback (`t.0 = n ?? 0`, `@FR-I-Narrow`), a compound step
+// takes the type's default, and a nullable member keeps its null.  What is refused stands in
+// `closures/L-FnAbsent/102-expected-errors`; what is accepted stands here.
 //
-//   t: (u8, u8) = (250, 7);  t.0 = 300          stored 300
-//   t.0 >= 0 and t.0 <= 255                     read FALSE, for a value the type was holding
-//   vs: vector<(u8, u8)> = [t];  vs[0].0        read 44 — the low byte, silently
-//   v: (i8, i8);  v.0 = 5000                    stored 5000
-//   w: (u16, u16); w.0 = 999999                 stored 999999
+// Axes it MOVES:  the member's type (`u8`, `u16`, `i8`, a range without zero, nullable); the write (`=`, `+=`,
+//                 with a fallback, through a tuple in a tuple); the slot, a member beside a local and a field.
+// Axes it HOLDS:  the tuple is a local.
 //
-// while the same write into the three slots the rule DOES name was refused with "cannot
-// implicitly narrow integer to u8".  The tuple local reading 300 and the vector element built
-// from it reading 44 is the pair that makes it silent-wrong rather than merely unchecked.
-//
-// WHERE.  The compound path was already right — `t.0 += 10` from 250 answers `0`, because
-// loft#1228 routed tuple members through the one seam `guard_compound_range` sits at.  The
-// gap was the PLAIN assignment: `t.0 = …` is handled on its own branch that returns before
-// the general assign path, so it reached neither the narrowing refusal nor loft#984's range
-// guard.  That branch already carried the same repair for a different question — loft#1284
-// had to reach into it for `(N-Store)` — so the refusal now lives in ONE method
-// (`Parser::narrow_store_checks`) that both sites call, rather than being copied a third
-// time.
-//
-// The REFUSAL cells cannot live in this file, which must compile: they are in
-// `tests/scripts/102-expected-errors.loft`.  What is here is everything that must still be
-// TRUE once the refusal exists, and the cells that catch a cure reaching too far.
-//
-// @falsified-at: a5d8cdd26 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 1 assertion failures -> 0
-// @falsified-by: tests/falsified/1640-a-tuple-member-is-a-narrow-slot-like-any-other.patch — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 1 assertion failures -> 0
-// HOLDS: leak, panic and free-refusal are clean on both trees and both backends.
-//
-// CHANNEL: the assertions.
+// @falsified-at: 3b2169b8e0 — on both backends refused: a fallback written to a member counts for nothing
+//   CHANNEL: the program is accepted, and the VALUES (hand-computed).
+//   WITNESS: `r.0 = n ?? 0` gives "cannot implicitly narrow integer to u8".
+//   HOLDS: leak and panic are equal on both trees; the program does not start on the control, so no test passes there.
 
 type Hi = integer limit(1000, 1100) size(1);
 struct F { a: u8 }
@@ -76,6 +56,35 @@ fn test_a_runtime_value_takes_the_range_guard() {
   r.0 = n ?? 0;
   assert(r.0 == 0, "300 does not fit, so the slot takes its default: {r.0}");
   assert(r.1 == 7, "the sibling is untouched");
+}
+
+#test
+fn test_a_fallback_is_taken_as_in_a_local_and_a_field() {
+  n: integer = 300;
+  l: u8 = n ?? 9;
+  f = F { a: 1 };
+  f.a = n ?? 9;
+  r: (u8, u8) = (1, 7);
+  r.0 = n ?? 9;
+  assert("{l} {f.a} {r.0} {r.1}" == "9 9 9 7", "{l} {f.a} {r.0} {r.1}");
+  r.1 = (n - 100) ?? 9;
+  assert("{r.0} {r.1}" == "9 200", "{r.0} {r.1}");
+  d: ((u8, integer), integer) = ((1, 2), 3);
+  d.0.0 = n ?? 9;
+  assert("{d.0.0} {d.0.1} {d.1}" == "9 2 3", "{d.0.0} {d.0.1} {d.1}");
+  h: (Hi, u8) = (1050, 7);
+  h.0 = n ?? 1001;
+  assert("{h.0} {h.1}" == "1001 7", "{h.0} {h.1}");
+}
+
+#test
+fn test_a_nullable_member_reads_null_where_the_value_does_not_fit() {
+  n: integer = 300;
+  q: (u8?, u8) = (5, 7);
+  q.0 = n;
+  assert("{q.0} {q.1}" == "null 7", "{q.0} {q.1}");
+  q.0 = n - 100;
+  assert("{q.0} {q.1}" == "200 7", "{q.0} {q.1}");
 }
 
 #test

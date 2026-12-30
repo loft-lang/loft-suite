@@ -1,0 +1,190 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// @FR-L-CapOwn — a function that gives its `&` closure parameter another closure on some paths only, or in
+// two parameters, releases the closure the caller's name held at the write, and leaves it where it does not
+// write (loft#3443).
+//
+// Axes this file MOVES:  when the write happens (on some paths, on every path, one of two arms, before an
+//                        early return, in a loop of the callee, in a callee of the callee, in a recursion),
+//                        how many parameters are written (one, two, three), what is written (a call's
+//                        answer, a closure made there, one made from the old one's answer), where the call
+//                        is (the body, a loop), what the name held (a call's closure, a plain function, one
+//                        an earlier call wrote), what becomes of it (called, answered, captured, given
+//                        another one).
+// Axes it HOLDS FIXED:   the name alone holds its closure when the call is made.
+//
+// @catches: LOFT_NO_WRITTEN_RELEASE
+// @falsified-at: 8653e6f52e — interpret exit 1 -> 0, native exit 1 -> 0
+// CHANNEL: the leak check, and the hooks of the captured values.
+// ARMED: the leak check, the strict stores.
+// WITNESS: the closure a name held before the call, whose hook is counted.
+// HOLDS: a second name for the closure, one made in the caller, one that calls another closure.
+
+struct P { a: integer }
+fn made(j: integer) -> fn() -> integer { p = P { a: j }; fn() -> integer { p.a } }
+
+fn some(l: &fn() -> integer, j: integer, c: boolean) { if c { l = made(j); } }
+fn some_here(l: &fn() -> integer, j: integer, c: boolean) { if c { p = P { a: j }; l = fn() -> integer { p.a }; } }
+fn both(l: &fn() -> integer, m: &fn() -> integer, j: integer) { l = made(j); m = made(j + 1); }
+fn all(l: &fn() -> integer, m: &fn() -> integer, o: &fn() -> integer, c: boolean) {
+  if c { l = made(5); }
+  m = made(6);
+  if !c { o = made(8); } else { o = made(7); }
+}
+fn arms(l: &fn() -> integer, j: integer) { if j > 5 { l = made(3); } else { l = fn() -> integer { 4 }; } }
+fn early(l: &fn() -> integer, j: integer, c: boolean) {
+  if !c { return; }
+  l = made(j);
+  if j > 5 { return; }
+  l = made(0);
+}
+fn many(l: &fn() -> integer, n: integer) { for i in 0..n { l = made(i); } }
+fn outer(l: &fn() -> integer, j: integer, c: boolean) { some(l, j, c); }
+fn down(l: &fn() -> integer, n: integer) { if n > 0 { l = made(n); down(l, n - 1); } }
+fn ping(l: &fn() -> integer, n: integer) { if n > 0 { l = made(n); pong(l, n - 1); } }
+fn pong(l: &fn() -> integer, n: integer) { if n > 0 { l = made(n + 1); ping(l, n - 1); } }
+fn onward(l: &fn() -> integer, c: boolean) { if c { l = made(l() + 4); } }
+fn give() -> fn() -> integer { a = made(1); some(a, 8, true); a }
+
+fn test_on_some_paths() {
+  a = made(1);
+  some(a, 7, true);
+  assert_eq(a(), 7, "written");
+  some(a, 9, false);
+  assert_eq(a(), 7, "left as it was");
+}
+
+fn test_two_parameters() {
+  a = made(1); b = made(2);
+  both(a, b, 5);
+  assert_eq(a() * 10 + b(), 56, "both written");
+  some(a, 7, true);
+  assert_eq(a() * 10 + b(), 76, "one of them again");
+}
+
+fn test_three_parameters() {
+  a = made(1); b = made(2); d = made(3);
+  all(a, b, d, true);
+  all(a, b, d, true);
+  assert_eq(a() * 100 + b() * 10 + d(), 567, "written on some and on every path");
+}
+
+fn test_in_a_loop() {
+  a = made(1); s = 0;
+  for i in 0..6 { some(a, i, i % 2 == 0); s += a(); }
+  for i in 0..6 { some_here(a, i, i % 2 == 0); s += a(); }
+  assert_eq(s, 24, "0 0 2 2 4 4, twice");
+  b = made(2); s = 0;
+  for i in 0..3 { both(a, b, i); s += a() + b(); }
+  assert_eq(s, 9, "0 1, 1 2, 2 3");
+}
+
+fn test_one_of_two_arms() {
+  a = made(1);
+  arms(a, 7);
+  x = a();
+  arms(a, 1);
+  assert_eq(x * 10 + a(), 34, "one arm, then the other");
+}
+
+fn test_an_early_return() {
+  a = made(1);
+  early(a, 7, true);
+  early(a, 9, false);
+  assert_eq(a(), 7, "the first write stays");
+  early(a, 2, true);
+  assert_eq(a(), 0, "the second write");
+}
+
+fn test_a_loop_of_the_callee() {
+  a = made(1);
+  many(a, 4);
+  assert_eq(a(), 3, "the last pass");
+  many(a, 0);
+  assert_eq(a(), 3, "no pass at all");
+}
+
+fn test_handed_on() {
+  a = made(1);
+  outer(a, 7, true);
+  outer(a, 9, false);
+  assert_eq(a(), 7, "a callee of the callee");
+  down(a, 3);
+  assert_eq(a(), 1, "a recursion");
+  ping(a, 4);
+  assert_eq(a(), 2, "two that call each other");
+}
+
+fn test_made_from_the_old_one() {
+  a = made(1);
+  onward(a, true);
+  onward(a, true);
+  assert_eq(a(), 9, "1, 5, 9");
+  onward(a, false);
+  assert_eq(a(), 9, "left as it was");
+}
+
+fn test_a_plain_function_before() {
+  a = fn() -> integer { 3 };
+  some(a, 7, true);
+  some(a, 8, true);
+  assert_eq(a(), 8, "a function that captured nothing, then two that did");
+}
+
+fn test_what_becomes_of_it() {
+  b = give();
+  assert_eq(b(), 8, "answered");
+  a = made(1);
+  some(a, 8, true);
+  h = fn() -> integer { a() + 100 };
+  assert_eq(h(), 108, "captured");
+  c = made(1);
+  some(c, 9, true);
+  x = c();
+  c = made(5);
+  some(c, 9, false);
+  assert_eq(x * 10 + c(), 95, "given another one");
+}
+
+// The hooks of what the closures captured: each runs once, at the write or where the name ends.
+struct D { a: integer }
+operator drop(self: D) { note("D{self.a}"); }
+fn hooked(j: integer) -> fn() -> integer { p = D { a: j }; fn() -> integer { p.a } }
+fn some_hooked(l: &fn() -> integer, j: integer, c: boolean) { if c { l = hooked(j); } }
+
+fn trace_path() -> text { return "loft_3443_hooks_trace.tmp"; }
+
+fn note(s: text) {
+  cur = file(trace_path()).content() ?? "";
+  if cur != "" { cur += ","; }
+  cur += s;
+  written(cur);
+}
+
+fn written(s: text) {
+  bytes: vector<u8> = [];
+  for c in s { bytes += [c as u8 ?? 0]; }
+  assert(write_bytes(trace_path(), bytes), "the trace is written");
+}
+
+fn drain() -> text {
+  cur = file(trace_path()).content() ?? "";
+  written("");
+  cur
+}
+
+fn replaced_twice() {
+  a = hooked(1);
+  some_hooked(a, 7, true);
+  note("w{a()}");
+  some_hooked(a, 9, false);
+  note("k{a()}");
+  for i in 2..4 { some_hooked(a, i, true); note("l{a()}"); }
+}
+
+fn test_the_hooks_run_once() {
+  written("");
+  replaced_twice();
+  assert_eq(drain(), "D1,w7,k7,D7,l2,D2,l3,D3", "each hook at the write that replaces its closure");
+}

@@ -1,0 +1,121 @@
+// @FR-H-FreeTwice, @FR-H-Move, @FR-O-Complete: a choice stands in front of `??` and an arm of it is a
+// call that may hand its argument back (`ident(V { … })`).  What the arm answers is a copy the frame
+// made, or the record the call was given, and either way it has one owner behind the `??`: the name
+// bound to it, or the caller of the function that answers it.
+// @falsified-at: 8653e6f52e — "a store was freed twice" in three tests on both backends, two stores leaked in `test_the_answered_name`, `1 3 1 50` for `7 3 1 50` and `7 9 9` for `7 8 9`; `test_every_pass_releases_its_record` holds
+//   CHANNEL: the store checks and the asserts; both backends.
+//   ARMED: the re-free check, on by default, and `LOFT_LEAK_CHECK=1` for `test_the_answered_name`.
+//   WITNESS: the name, the arm's buffer and the call's copy each release the one record.
+//   HOLDS: a name bound once, in a loop.
+struct V { x: integer }
+struct W { x: integer, y: text, z: integer = 4 }
+
+fn ident(v: V) -> V { v }
+fn made(n: integer) -> V { V { x: n } }
+
+fn bound_again(i: integer) -> integer {
+  t = V { x: 1 };
+  n = t.x;
+  t = (if i > 5 { ident(V { x: i }) } else { made(3) }) ?? V { x: 9 };
+  t.x * n
+}
+
+fn test_a_name_bound_again() {
+  assert(bound_again(7) == 7, "the call's copy: {bound_again(7)}");
+  assert(bound_again(2) == 3, "the made record: {bound_again(2)}");
+}
+
+fn both_call(i: integer) -> integer {
+  t = V { x: 1 };
+  n = t.x;
+  t = (if i > 5 { ident(V { x: i }) } else { null }) ?? ident(V { x: 9 });
+  t.x * n
+}
+
+fn test_the_default_is_such_a_call_too() {
+  assert(both_call(7) == 7, "the arm: {both_call(7)}");
+  assert(both_call(2) == 9, "the default: {both_call(2)}");
+}
+
+fn in_a_loop(n: integer) -> integer {
+  got = 0;
+  for i in 0..n {
+    t = (if i > 1 { ident(V { x: i }) } else { V { x: 30 } }) ?? ident(V { x: 9 });
+    got += t.x;
+  }
+  got
+}
+
+fn test_every_pass_releases_its_record() {
+  assert(in_a_loop(4) == 65, "30 + 30 + 2 + 3: {in_a_loop(4)}");
+}
+
+fn answered(i: integer) -> V {
+  t = V { x: 1 };
+  n = t.x;
+  t = (if i > 5 { ident(V { x: i * n }) } else { V { x: 3 } }) ?? ident(V { x: 9 });
+  t
+}
+
+fn test_the_answered_name() {
+  a = answered(7);
+  b = answered(2);
+  c = V { x: 50 };
+  assert(a.x == 7 && b.x == 3 && c.x == 50, "{a.x} {b.x} {c.x}");
+}
+
+fn below_a_return(i: integer) -> V {
+  if i == 2 { return V { x: 1 }; }
+  return (if i > 5 { ident(V { x: i }) } else { V { x: 3 } }) ?? ident(V { x: 9 });
+}
+
+fn test_an_answer_below_an_earlier_return() {
+  a = below_a_return(7);
+  b = below_a_return(3);
+  c = below_a_return(2);
+  d = V { x: 50 };
+  assert(a.x == 7 && b.x == 3 && c.x == 1 && d.x == 50, "{a.x} {b.x} {c.x} {d.x}");
+}
+
+// The literal that names no field is one of them.
+fn empty_literal(i: integer, p: W) -> W { t = (if i > 5 { W { } } else { W { x: 3 } }) ?? p; t }
+
+fn test_a_literal_with_no_field() {
+  w = W { x: 1, y: "w" };
+  a = empty_literal(7, w);
+  b = empty_literal(3, w);
+  assert(a.x == 0 && b.x == 3 && w.x == 1, "{a} {b} {w}");
+}
+
+fn parameter_default(i: integer, p: W) -> W {
+  t = (if i > 5 { W { x: i, y: "a{i}" } } else { W { x: 3, y: "b" } }) ?? p;
+  t
+}
+
+fn test_literals_with_a_parameter_for_default() {
+  p = W { x: 50, y: "p" };
+  a = parameter_default(7, p);
+  b = parameter_default(3, p);
+  assert(a.x == 7 && a.y == "a7" && b.x == 3 && b.y == "b", "{a} {b}");
+  assert(p.x == 50 && p.y == "p" && p.z == 4, "the caller keeps its own: {p}");
+}
+
+fn parameter_answered(i: integer, p: V) -> V {
+  return (if i > 5 { ident(V { x: i }) } else { null }) ?? p;
+}
+
+fn parameter_handed_back(i: integer, p: V) -> V {
+  if i == 2 { V { x: 1 } } else { (if i > 5 { ident(V { x: i }) } else { null }) ?? ident(p) }
+}
+
+fn test_a_parameter_answered_stays_the_callers() {
+  p = V { x: 50 };
+  a = parameter_answered(7, p);
+  b = parameter_answered(3, p);
+  c = parameter_handed_back(3, p);
+  b.x = 8;
+  c.x = 9;
+  z = V { x: 77 };
+  assert(a.x == 7 && b.x == 8 && c.x == 9, "{a.x} {b.x} {c.x}");
+  assert(p.x == 50 && z.x == 77, "{p.x} {z.x}");
+}

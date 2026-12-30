@@ -1,0 +1,114 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-L-CapOwn`, `(H-FreeTwice)` — a closure a function builds for its `&` parameter and replaces in the same
+// body ends once: at the later write, or with the function where the later text still reads what it captured
+// (loft#3443).
+//
+// Axes this file MOVES:  how many writes follow (one, two), when each runs (always, on some paths, after an early
+//                        return), what stands between them (nothing, a call of the closure, `null`), what is
+//                        written (a closure built there, a call's answer), whether the closures share a capture,
+//                        what the name held before (a call's closure, a plain function).
+// Axes it HOLDS FIXED:   the call stands in a loop of two passes, and the name alone holds its closure.
+//
+// @catches: LOFT_NO_WRITTEN_RELEASE
+// @falsified-at: 0a1dcdde88 — interpret exit 1 -> 0, native exit 1 -> 0
+// CHANNEL: the trace the hooks of the captured values leave; the leak check; the strict stores.
+// ARMED: the leak check, the strict stores.
+// WITNESS: `two writes: d1,g2,…`: the closure the name held is never released; where the later write and the
+//          function both release the replaced one, a store freed twice.
+// HOLDS: what the caller's name answers after each call.
+
+struct Res { id: integer }
+
+fn trace_path() -> text { return "loft_3443c_trace.tmp"; }
+
+fn note(s: text) {
+  f = file(trace_path());
+  had = if f.exists() { f.content() } else { "" };
+  f.write(if had == "" { s } else { had + "," + s });
+}
+
+operator drop(self: Res) { note("d{self.id}"); }
+
+fn traced(what: text, want: text) {
+  got = file(trace_path()).content();
+  delete(trace_path());
+  assert(got == want, "{what}: {got}");
+}
+
+fn made(n: integer) -> fn() -> integer { r = Res { id: n }; fn() -> integer { r.id } }
+fn plain() -> integer { 0 }
+
+fn two(out: &fn() -> integer) {
+  d = Res { id: 1 }; out = fn() -> integer { d.id };
+  e = Res { id: 2 }; out = fn() -> integer { e.id };
+}
+fn three(out: &fn() -> integer) {
+  d = Res { id: 1 }; out = fn() -> integer { d.id };
+  e = Res { id: 2 }; out = fn() -> integer { e.id };
+  f = Res { id: 3 }; out = fn() -> integer { f.id };
+}
+fn called_between(out: &fn() -> integer) {
+  d = Res { id: 1 }; out = fn() -> integer { d.id };
+  note("r{out()}");
+  e = Res { id: 2 }; out = fn() -> integer { e.id };
+}
+fn a_calls_after(out: &fn() -> integer) { d = Res { id: 1 }; out = fn() -> integer { d.id }; out = made(2); }
+fn a_calls_before(out: &fn() -> integer) { out = made(1); d = Res { id: 2 }; out = fn() -> integer { d.id }; }
+fn on_two_paths(out: &fn() -> integer, c: boolean) {
+  if c { d = Res { id: 1 }; out = fn() -> integer { d.id }; } else { e = Res { id: 2 }; out = fn() -> integer { e.id }; }
+}
+fn first_on_some(out: &fn() -> integer, c: boolean) {
+  if c { d = Res { id: 1 }; out = fn() -> integer { d.id }; }
+  e = Res { id: 2 }; out = fn() -> integer { e.id };
+}
+fn left_between(out: &fn() -> integer, c: boolean) {
+  d = Res { id: 1 }; out = fn() -> integer { d.id };
+  if c { return; }
+  e = Res { id: 2 }; out = fn() -> integer { e.id };
+}
+fn over_one_value(out: &fn() -> integer) {
+  d = Res { id: 1 }; out = fn() -> integer { d.id }; out = fn() -> integer { d.id + 1 };
+}
+fn read_afterwards(out: &fn() -> integer) {
+  d = Res { id: 1 }; out = fn() -> integer { d.id }; out = made(2); note("m{d.id}");
+}
+
+fn test_every_write_runs() {
+  delete(trace_path());
+  for _ in 0..2 { g = made(9); two(g); note("g{g()}"); }
+  traced("two writes", "d9,d1,g2,d2,d9,d1,g2,d2");
+  for _ in 0..2 { g = made(9); three(g); note("g{g()}"); }
+  traced("three writes", "d9,d1,d2,g3,d3,d9,d1,d2,g3,d3");
+  for _ in 0..2 { g: fn() -> integer = plain; two(g); note("g{g()}"); }
+  traced("over a plain function", "d1,g2,d2,d1,g2,d2");
+  for _ in 0..2 { g = made(9); called_between(g); note("g{g()}"); }
+  traced("called between", "d9,r1,d1,g2,d2,d9,r1,d1,g2,d2");
+}
+
+fn test_a_calls_answer_beside_a_build() {
+  delete(trace_path());
+  for _ in 0..2 { g = made(9); a_calls_after(g); note("g{g()}"); }
+  traced("a build, then a call", "d9,d1,g2,d2,d9,d1,g2,d2");
+  for _ in 0..2 { g = made(9); a_calls_before(g); note("g{g()}"); }
+  traced("a call, then a build", "d9,d1,g2,d2,d9,d1,g2,d2");
+}
+
+fn test_a_write_on_some_paths() {
+  delete(trace_path());
+  for t in 0..2 { g = made(9); on_two_paths(g, t == 0); note("g{g()}"); }
+  traced("one of two arms", "d9,g1,d1,d9,g2,d2");
+  for t in 0..2 { g = made(9); first_on_some(g, t == 0); note("g{g()}"); }
+  traced("the first on some paths", "d9,d1,g2,d2,d9,g2,d2");
+  for t in 0..2 { g = made(9); left_between(g, t == 0); note("g{g()}"); }
+  traced("a return between", "d9,g1,d1,d9,d1,g2,d2");
+}
+
+fn test_a_capture_the_later_text_names() {
+  delete(trace_path());
+  for _ in 0..2 { g: fn() -> integer = plain; over_one_value(g); note("g{g()}"); }
+  traced("two closures over one value", "g2,d1,g2,d1");
+  for _ in 0..2 { g: fn() -> integer = plain; read_afterwards(g); note("g{g()}"); }
+  traced("the capture read afterwards", "m1,d1,g2,d2,m1,d1,g2,d2");
+}
