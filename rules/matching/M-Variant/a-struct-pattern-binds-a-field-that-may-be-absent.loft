@@ -1,0 +1,140 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A STRUCT PATTERN ON A FIELD THAT MAY BE ABSENT (`@FR-M-Variant` crossed with `@FR-P-Point`
+// and `@FR-N-Shape`).  A struct pattern — over an enum's variant (`match p { P { t: q } => … }`)
+// or a plain struct — binds a field declared with `?` (`t: text?`, a scalar, a plain or struct
+// enum, a nested struct, a vector or a keyed collection) at its nullable type, preserving an
+// absent `null` distinct from an empty `""` or `0` and releasing owned text copies cleanly.
+// The same nullable fields bind in `if p is P { t, … }` and project through `[(P { t })*]`.
+//
+// Cross-backend; `main` runs every cell so the leak gate reads the file.
+//
+// @falsified-at: none — conformance guard for nullable field bindings in struct patterns.
+// CHANNEL: the asserts.
+// ARMED: no instrument.
+
+enum Color { Red, Blue }
+enum Inner { Dot { r: integer }, Blank }
+struct Boxed { x: integer }
+struct KeyRow { id: integer }
+
+enum Entry {
+  P { t: text? },
+  Full {
+    t: text?,
+    n: integer?,
+    b: boolean?,
+    e: Color?,
+    sh: Inner?,
+    bx: Boxed?,
+    vs: vector<text>?,
+    kh: hash<KeyRow[id]>?,
+  },
+  Empty,
+}
+
+struct PlainP {
+  t: text?,
+}
+
+fn describe_entry(p: Entry) -> text {
+  match p {
+    P { t: q } => if q == null { "<null>" } else { "<{q!}>" },
+    Full { t: qt, n: qn, b: qb, e: qe, sh: qsh, bx: qbx, vs: qv, kh: qh } => {
+      bxn = if qbx == null { -1 } else { qbx!.x };
+      vn = if qv == null { -1 } else { len(qv!) };
+      hn = if qh == null { -1 } else { len(qh!) };
+      "{qt ?? "-"}|{qn ?? -1}|{qb ?? false}|{qe != null}|{qsh != null}|{bxn}|{vn}|{hn}"
+    },
+    Empty => "empty",
+  }
+}
+
+fn describe_shorthand(p: Entry) -> text {
+  match p {
+    P { t } => t ?? "absent",
+    _ => "other",
+  }
+}
+
+fn describe_plain(p: PlainP) -> text {
+  match p {
+    PlainP { t: q } => if q == null { "<null>" } else { "<{q!}>" },
+  }
+}
+
+#test
+fn test_variant_and_plain_nullable_text_field() {
+  assert(describe_entry(P { t: "hello" }) == "<hello>", "present text");
+  assert(describe_entry(P { t: "" }) == "<>", "empty text stays present");
+  assert(describe_entry(P { t: null }) == "<null>", "explicit null text");
+  assert(describe_entry(P {}) == "<null>", "omitted nullable text");
+  assert(describe_entry(Empty) == "empty", "unit sibling");
+
+  assert(describe_shorthand(P { t: "ok" }) == "ok", "shorthand present");
+  assert(describe_shorthand(P { t: null }) == "absent", "shorthand absent");
+
+  assert(describe_plain(PlainP { t: "plain" }) == "<plain>", "plain struct present");
+  assert(describe_plain(PlainP { t: "" }) == "<>", "plain struct empty");
+  assert(describe_plain(PlainP { t: null }) == "<null>", "plain struct null");
+}
+
+#test
+fn test_variant_all_nullable_field_kinds() {
+  h: hash<KeyRow[id]> = [KeyRow { id: 4 }, KeyRow { id: 9 }];
+  present = Full {
+    t: "yes",
+    n: 7,
+    b: true,
+    e: Blue,
+    sh: Dot { r: 3 },
+    bx: Boxed { x: 11 },
+    vs: ["a", "b"],
+    kh: h,
+  };
+  absent = Full {
+    t: null,
+    n: null,
+    b: null,
+    e: null,
+    sh: null,
+    bx: null,
+    vs: null,
+    kh: null,
+  };
+  assert(describe_entry(present) == "yes|7|true|true|true|11|2|2", describe_entry(present));
+  assert(describe_entry(absent) == "-|-1|false|false|false|-1|-1|-1", describe_entry(absent));
+}
+
+#test
+fn test_is_capture_and_slice_projection_on_nullable_fields() {
+  h: hash<KeyRow[id]> = [KeyRow { id: 1 }];
+  one: Entry = Full { t: "hi", n: 5, b: false, e: Red, sh: Blank, bx: null, vs: null, kh: h };
+  two: Entry = Full { t: null, n: null, b: null, e: null, sh: null, bx: null, vs: null, kh: null };
+  s1 = if one is Full { t, n, e, kh } {
+    "{t ?? "-"}:{n ?? -1}:{e != null}:{if kh == null { -1 } else { len(kh!) }}"
+  } else {
+    "no"
+  };
+  s2 = if two is Full { t, n, e, kh } {
+    "{t ?? "-"}:{n ?? -1}:{e != null}:{if kh == null { -1 } else { len(kh!) }}"
+  } else {
+    "no"
+  };
+  assert(s1 == "hi:5:true:1", s1);
+  assert(s2 == "-:-1:false:-1", s2);
+
+  seq = [P { t: "alpha" }, P { t: null }, P { t: "gamma" }];
+  joined = match seq {
+    [(P { t })*] => "{t[0] ?? "_"},{t[1] ?? "_"},{t[2] ?? "_"}:{len(t)}",
+    _ => "no",
+  };
+  assert(joined == "alpha,_,gamma:3", joined);
+}
+
+fn main() {
+  test_variant_and_plain_nullable_text_field();
+  test_variant_all_nullable_field_kinds();
+  test_is_capture_and_slice_projection_on_nullable_fields();
+}
