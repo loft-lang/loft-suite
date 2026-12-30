@@ -1,0 +1,87 @@
+// @FR-F-Ret, @FR-B-Copy, @FR-H-FreeTwice: `(may(k) ?? mk(7)).l` reads a list out of a record this frame
+// made and releases.  Answered, it is the caller's own list, whichever arm made the record; given to
+// a name that holds a list already, it is copied into it.
+// @falsified-at: 8653e6f52e — "Store access out of bounds" on the interpreter and signal 11 on native, every test but `test_a_member_of_a_parameter_stays_the_callers`
+//   CHANNEL: the store checks and the asserts; both backends.
+//   ARMED: `LOFT_POISON=1`; without it `test_returned`, `test_an_absent_record` and `test_a_member_of_a_local` still fail.
+//   WITNESS: the answer is a view of the record the frame releases at its exit.
+//   HOLDS: a member of a parameter, which the caller keeps.
+struct B { n: integer, w: vector<integer> }
+struct H { m: B?, k: B }
+
+fn dense(i: integer) -> B { B { n: i, w: [i, i + 1] } }
+fn boxed(i: integer) -> B? { if i > 9 { return null; } dense(i) }
+fn one(i: integer) -> vector<integer> { [i] }
+fn hold(i: integer) -> H { H { m: if i > 9 { null } else { dense(i) }, k: dense(i + 20) } }
+
+fn returned(i: integer) -> vector<integer> { return (boxed(i) ?? dense(5)).w; }
+fn tail(i: integer) -> vector<integer> { (boxed(i) ?? dense(5)).w }
+fn literal(i: integer) -> vector<integer> { return (boxed(i) ?? B { n: 5, w: [5, 6] }).w; }
+fn absent(i: integer) -> vector<integer>? { return boxed(i)?.w; }
+fn absent_tail(i: integer) -> vector<integer>? { boxed(i)?.w }
+fn dense_absent(i: integer) -> vector<integer> { return boxed(i)?.w; }
+fn early(i: integer) -> vector<integer> { if i != 2 { return (boxed(i) ?? dense(5)).w; } [i] }
+fn bound(i: integer) -> vector<integer> { o = (boxed(i) ?? dense(5)).w; o += [0]; o }
+fn bound_again(i: integer) -> vector<integer> {
+  o = one(8);
+  if i != 2 { o = (boxed(i) ?? dense(5)).w; }
+  o
+}
+fn bound_in_a_loop(i: integer) -> vector<integer> {
+  o = one(8);
+  for j in 0..3 { if i + j != 2 { o = (boxed(i + j) ?? dense(5)).w; } }
+  o
+}
+fn of_a_local(i: integer) -> vector<integer> { h = hold(i); return (h.m ?? h.k).w; }
+fn of_a_local_tail(i: integer) -> vector<integer>? { h = hold(i); (h.m ?? h.k).w }
+fn of_a_parameter(h: H) -> vector<integer> { return (h.m ?? h.k).w; }
+
+// Two answers live side by side and are written to: a view of a released record would show it.
+fn both(a: vector<integer>, b: vector<integer>) -> text {
+  a += [70];
+  b += [80];
+  "{a} {b}"
+}
+
+fn test_returned() {
+  got = both(returned(1), returned(12));
+  assert(got == "[1,2,70] [5,6,80]", got);
+  got = both(tail(1), tail(12));
+  assert(got == "[1,2,70] [5,6,80]", got);
+  got = both(literal(1), literal(12));
+  assert(got == "[1,2,70] [5,6,80]", got);
+}
+// (`x?` is the default of its type where `x` is absent, `@FR-N-Default`: a record with an empty list.)
+fn test_an_absent_record() {
+  got = "{absent(1)} {absent(12)} {absent_tail(1)} {absent_tail(12)} {dense_absent(1)} {dense_absent(12)}";
+  assert(got == "[1,2] [] [1,2] [] [1,2] []", got);
+}
+fn test_an_early_return() {
+  got = "{early(1)} {early(2)} {early(12)}";
+  assert(got == "[1,2] [2] [5,6]", got);
+}
+fn test_bound() {
+  got = both(bound(1), bound(12));
+  assert(got == "[1,2,0,70] [5,6,0,80]", got);
+}
+fn test_bound_again() {
+  got = "{bound_again(1)} {bound_again(2)} {bound_again(12)}";
+  assert(got == "[1,2] [8] [5,6]", got);
+}
+fn test_bound_in_a_loop() {
+  got = "{bound_in_a_loop(0)} {bound_in_a_loop(1)} {bound_in_a_loop(8)}";
+  assert(got == "[1,2] [3,4] [5,6]", got);
+}
+fn test_a_member_of_a_local() {
+  got = both(of_a_local(1), of_a_local(12));
+  assert(got == "[1,2,70] [32,33,80]", got);
+  got = "{of_a_local_tail(1)} {of_a_local_tail(12)}";
+  assert(got == "[1,2] [32,33]", got);
+}
+fn test_a_member_of_a_parameter_stays_the_callers() {
+  h = hold(1);
+  g = hold(12);
+  got = both(of_a_parameter(h), of_a_parameter(g));
+  assert(got == "[1,2,70] [32,33,80]", got);
+  assert("{h.m} {g.k}" == "{{n:1,w:[1,2]}} {{n:32,w:[32,33]}}", "{h.m} {g.k}");
+}
