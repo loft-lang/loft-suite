@@ -1,0 +1,129 @@
+// @FR-H-FreeTwice, @FR-O-Buffer, @FR-O-Owner: `k = find(b) ?? return x; if whole { return k; } …`.  `k`
+// takes the record `find` answered and hands it to the caller on one path; on the others the frame
+// releases it once, not through `k` and through the buffer `find` filled as well.
+// @falsified-at: 8653e6f52e — "a store was freed twice" in every test, on both backends
+//   CHANNEL: the store checks and the asserts; both backends.
+//   ARMED: the re-free check, on by default.
+//   WITNESS: the release of the buffer `find` fills asks about the caller's store alone, not about `k`.
+//   HOLDS: a `k` no path returns.
+struct K { s: text }
+enum E { Ka { s: text }, Kb { n: integer } }
+
+fn find(b: integer) -> K? { if b == 1 { return null; } K { s: "found" } }
+fn found(b: integer) -> E? { if b == 1 { return null; } Ka { s: "found" } }
+fn copy_of(t: text) -> K { K { s: "a copy of {t}" } }
+fn text_of(e: E) -> text { match e { Ka { s } => s, Kb { n } => "{n}" } }
+
+fn propagated(x: K, b: integer, whole: boolean) -> K {
+  k = find(b) ?? return x;
+  if whole { return k; }
+  K { s: "a copy of {k.s}" }
+}
+fn discharged(whole: boolean) -> K {
+  k = find(0)!;
+  if whole { return k; }
+  copy_of(k.s)
+}
+fn literal_answered(b: integer, whole: boolean) -> K {
+  k = find(b) ?? return K { s: "none" };
+  if whole { k } else { K { s: "a copy of {k.s}" } }
+}
+fn returned_last(x: K, b: integer, whole: boolean) -> K {
+  k = find(b) ?? return x;
+  if !whole { return K { s: "a copy of {k.s}" }; }
+  k
+}
+fn bound_before(x: K, b: integer, whole: boolean) -> K {
+  k = copy_of(x.s);
+  if k.s == "" { return x; }
+  k = find(b) ?? return x;
+  if whole { return k; }
+  copy_of(k.s)
+}
+fn two_checked(x: K, b: integer, whole: boolean) -> K {
+  k = find(b) ?? return x;
+  j = find(0) ?? return x;
+  if whole { return k; }
+  if j.s == "" { return j; }
+  K { s: "a copy of {k.s}" }
+}
+fn variant(x: E, b: integer, whole: boolean) -> E {
+  k = found(b) ?? return x;
+  if whole { return k; }
+  Ka { s: "a copy of {text_of(k)}" }
+}
+
+// The answers are written to side by side: a store released early would be handed out again.
+fn test_propagated() {
+  x = K { s: "x" };
+  a = propagated(x, 0, false);
+  b = propagated(x, 0, true);
+  c = propagated(x, 1, true).s;
+  a.s += "!";
+  b.s += "!";
+  got = "{a.s} {b.s} {c} {x.s}";
+  assert(got == "a copy of found! found! x x", got);
+}
+fn test_discharged() {
+  x = K { s: "x" };
+  a = discharged(false);
+  b = discharged(true);
+  a.s += "!";
+  b.s += "!";
+  got = "{a.s} {b.s} {x.s}";
+  assert(got == "a copy of found! found! x", got);
+}
+fn test_a_literal_is_answered_for_none() {
+  x = K { s: "x" };
+  a = literal_answered(0, false);
+  b = literal_answered(0, true);
+  c = literal_answered(1, true).s;
+  a.s += "!";
+  b.s += "!";
+  got = "{a.s} {b.s} {c} {x.s}";
+  assert(got == "a copy of found! found! none x", got);
+}
+fn test_returned_last() {
+  x = K { s: "x" };
+  a = returned_last(x, 0, false);
+  b = returned_last(x, 0, true);
+  c = returned_last(x, 1, false).s;
+  a.s += "!";
+  b.s += "!";
+  got = "{a.s} {b.s} {c} {x.s}";
+  assert(got == "a copy of found! found! x x", got);
+}
+fn test_bound_before() {
+  x = K { s: "x" };
+  a = bound_before(x, 0, false);
+  b = bound_before(x, 0, true);
+  c = bound_before(x, 1, false).s;
+  a.s += "!";
+  b.s += "!";
+  got = "{a.s} {b.s} {c} {x.s}";
+  assert(got == "a copy of found! found! x x", got);
+}
+fn test_two_checked() {
+  x = K { s: "x" };
+  a = two_checked(x, 0, false);
+  b = two_checked(x, 0, true);
+  c = two_checked(x, 1, false).s;
+  a.s += "!";
+  b.s += "!";
+  got = "{a.s} {b.s} {c} {x.s}";
+  assert(got == "a copy of found! found! x x", got);
+}
+fn test_a_variant() {
+  x = Ka { s: "x" };
+  a = variant(x, 0, false);
+  b = variant(x, 0, true);
+  c = variant(x, 1, true);
+  got = "{text_of(a)} {text_of(b)} {text_of(c)} {text_of(x)}";
+  assert(got == "a copy of found found x x", got);
+}
+fn test_in_a_loop() {
+  x = K { s: "x" };
+  n = 0;
+  for i in 0..20 { n += len(propagated(x, if i % 4 == 3 { 1 } else { 0 }, i % 2 == 0).s); }
+  assert(n == 10 * 5 + 5 * 15 + 5, "{n}");
+}
