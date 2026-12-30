@@ -1,0 +1,67 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// Its rule: `@FR-H-FreeTwice`, crossed with `@FR-B-View` and `@FR-G-Mono`.
+// In a generic function, a name bound to a list inside the record that a choice of calls answers, or that a `!`
+// unwraps, views that record, which is released once.
+//
+// Axes it MOVES: the record from an `if`, a `match`, a `!`, a choice of two of them; the name read, bound again,
+//   answered, held in another record; once, in a loop, inside a branch.
+// Axes it HOLDS: every arm of the choice is a call; the list is a field of the record the call answers.
+//
+// @falsified-at: eb8269ea77 — "a store was freed twice" (`test_a_choice`)
+// @catches: LOFT_NO_LIFT_PROJECTION_VIEW — the name and the record the call made both release the store.
+//   CHANNEL: the store checks and the asserts; both backends.
+//   ARMED: `LOFT_POISON=1`, `LOFT_LEAK_CHECK=1` and `LOFT_NATIVE_LEAK_CHECK=1`.
+//   WITNESS: the name has no dependency on the record, so the end of the function releases both.
+//   HOLDS: `w = mk(x).xs`, one call with no choice.
+
+struct Box<T> { xs: vector<T>, n: integer }
+
+fn mk<T>(x: T) -> Box<T> { Box { xs: [x], n: 1 } }
+fn mo<T>(x: T, c: boolean) -> Box<T>? { if c { Box { xs: [x, x], n: 2 } } else { null } }
+
+fn chosen<T>(c: boolean, x: T) -> integer { w = (if c { mk(x) } else { mo(x, true)! }).xs; len(w) }
+fn matched<T>(k: integer, x: T) -> integer { w = (match k { 1 => mk(x), 2 => mo(x, true)!, _ => mk(x) }).xs; len(w) }
+fn unwrapped<T>(x: T) -> integer { w = mo(x, true)!.xs; len(w) }
+fn answered<T>(c: boolean, x: T) -> vector<T> { w = (if c { mk(x) } else { mk(x) }).xs; w }
+fn unwrapped_answer<T>(x: T) -> vector<T> { w = mo(x, true)!.xs; return w; }
+fn grown<T>(c: boolean, x: T) -> integer { w = (if c { mk(x) } else { mk(x) }).xs; v = w; v += [x]; len(w) * 10 + len(v) }
+fn kept<T>(c: boolean, x: T) -> integer {
+  w = (if c { mk(x) } else { mk(x) }).xs;
+  m = Box { xs: w, n: 2 };
+  m.xs += [x];
+  len(w) * 10 + len(m.xs)
+}
+fn in_a_branch<T>(c: boolean, x: T) -> integer {
+  s = 5;
+  if c { w = (if s > 2 { mk(x) } else { mk(x) }).xs; s = len(w); }
+  s
+}
+fn in_a_loop<T>(c: boolean, x: T) -> integer {
+  s = 0;
+  for i in 0..3 { w = (if c { mk(x) } else { mk(x) }).xs; s += len(w) * (i + 1); }
+  s
+}
+
+fn test_a_choice() {
+  assert("{chosen(true, 7)} {chosen(false, 7)}" == "1 2", "an if");
+  assert("{matched(1, 7)} {matched(2, 7)} {matched(3, 7)}" == "1 2 1", "a match");
+}
+fn test_an_unwrapped_answer() {
+  assert("{unwrapped(7)} {unwrapped("t")}" == "2 2", "a number and a text");
+}
+fn test_the_list_is_handed_up() {
+  a = answered(true, 7); a += [9];
+  b = answered(false, 8); b += [9];
+  c = unwrapped_answer(6); c += [9];
+  assert("{a} {b} {c}" == "[7,9] [8,9] [6,6,9]", "changed by the caller: {a} {b} {c}");
+}
+fn test_the_list_is_copied_on() {
+  assert("{grown(true, 7)} {grown(false, 7)}" == "12 12", "into a name: {grown(true, 7)}");
+  assert("{kept(true, 7)} {kept(false, 7)}" == "12 12", "into a record: {kept(true, 7)}");
+}
+fn test_more_than_once() {
+  assert("{in_a_branch(true, 7)} {in_a_branch(false, 7)}" == "1 5", "in a branch");
+  assert("{in_a_loop(true, 7)} {in_a_loop(false, 7)}" == "6 6", "in a loop");
+}
