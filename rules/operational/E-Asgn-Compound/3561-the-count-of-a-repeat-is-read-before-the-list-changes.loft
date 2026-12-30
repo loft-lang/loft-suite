@@ -1,0 +1,82 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3561 — `@FR-E-Asgn-Compound`: the count of `[x; n]` is part of the value: it is read once, from the list as
+// it stood when the statement began, and the statement after it runs.
+//
+// Axes this file MOVES:  what reads the list (the count, the item, both); how (`len`, a call given the
+//   list, a call given its holder); the write (`=`, `+=`); the place (a local, a field, a field of an
+//   element, an element, a tuple member); the element type; whether a loop runs it again.
+// Axes it HOLDS FIXED:   the count is positive; the read has no effect of its own.
+//
+// @falsified-at: 0a1dcdde88 — `test_a_local` got 0 statements of 5: the function returned at `v += [7; len(v)]`.
+//   CHANNEL: the count of statements reached, `seen`.  ARMED: no instrument.
+//   WITNESS: every test but the ones under HOLDS.
+//   HOLDS: `test_a_call_given_the_holder`, `test_other_elements`.
+
+struct P { n: integer }
+struct R { w: vector<integer>, t: vector<text>, p: vector<P> }
+struct Q { rs: vector<R> }
+struct Seen { n: integer }
+
+fn mr() -> R { R { w: [1, 2, 3], t: ["a", "b"], p: [P { n: 1 }, P { n: 2 }] } }
+fn mq() -> Q { Q { rs: [mr()] } }
+fn size(v: vector<integer>) -> integer { len(v) }
+fn wide(r: R) -> integer { len(r.w) }
+fn check(seen: Seen, got: text, expected: text) {
+  seen.n += 1;
+  assert(got == expected, "{got}, not {expected}");
+}
+
+fn locals(s: Seen) {
+  v = [1, 2, 3]; v += [7; len(v)]; check(s, "{v}", "[1,2,3,7,7,7]");
+  v = [1, 2, 3]; v = [7; len(v)]; check(s, "{v}", "[7,7,7]");
+  v = [1, 2, 3]; v += [len(v); 2]; check(s, "{v}", "[1,2,3,3,3]");
+  v = [1, 2, 3]; v = [size(v); size(v)]; check(s, "{v}", "[3,3,3]");
+  v = [1, 2, 3]; v += [size(v); size(v)]; check(s, "{v}", "[1,2,3,3,3,3]");
+}
+fn test_a_local() { s = Seen { n: 0 }; locals(s); assert(s.n == 5, "{s.n} statements ran, not 5"); }
+
+fn others(s: Seen) {
+  v = ["a", "b"]; v = [v[1]!; len(v)]; check(s, "{v}", "[\"b\",\"b\"]");
+  p = [P { n: 1 }, P { n: 2 }]; p += [P { n: len(p) }; len(p)];
+  check(s, "{p}", "[{{n:1}},{{n:2}},{{n:2}},{{n:2}}]");
+  p = [P { n: 7 }; len(p)]; check(s, "{p}", "[{{n:7}},{{n:7}},{{n:7}},{{n:7}}]");
+  l = [[1], [2], [3]]; l += [l[0]!; len(l)]; check(s, "{l}", "[[1],[2],[3],[1],[1],[1]]");
+  l = [[7]; len(l)]; check(s, "{l}", "[[7],[7],[7],[7],[7],[7]]");
+}
+fn test_other_elements() { s = Seen { n: 0 }; others(s); assert(s.n == 5, "{s.n} statements ran, not 5"); }
+
+fn fields(s: Seen) {
+  r = mr(); r.w = [7; len(r.w)]; check(s, "{r.w}", "[7,7,7]");
+  r = mr(); r.w = [len(r.w); len(r.w)]; check(s, "{r.w}", "[3,3,3]");
+  r = mr(); r.p = [P { n: 9 }; len(r.p)]; check(s, "{r.p}", "[{{n:9}},{{n:9}}]");
+  q = mq(); q.rs[0]!.w = [7; len(q.rs[0]!.w)]; check(s, "{q.rs[0]!.w}", "[7,7,7]");
+  q = mq(); q.rs[0]!.t = [q.rs[0]!.t[1]!; 2]; check(s, "{q.rs[0]!.t}", "[\"b\",\"b\"]");
+  q = mq(); q.rs[0]!.p += [P { n: 9 }; len(q.rs[0]!.p)];
+  check(s, "{q.rs[0]!.p}", "[{{n:1}},{{n:2}},{{n:9}},{{n:9}}]");
+}
+fn test_a_field() { s = Seen { n: 0 }; fields(s); assert(s.n == 6, "{s.n} statements ran, not 6"); }
+
+fn held(s: Seen) {
+  r = mr(); r.w = [wide(r); 2]; check(s, "{r.w}", "[3,3]");
+  r = mr(); r.w = [7; wide(r)]; check(s, "{r.w}", "[7,7,7]");
+  r = mr(); r.w += [wide(r); wide(r)]; check(s, "{r.w}", "[1,2,3,3,3,3]");
+}
+fn test_a_call_given_the_holder() { s = Seen { n: 0 }; held(s); assert(s.n == 3, "{s.n} statements ran, not 3"); }
+
+fn places(s: Seen) {
+  v = [[1, 2, 3], [4]]; v[0]! += [7; len(v[0]!)]; check(s, "{v}", "[[1,2,3,7,7,7],[4]]");
+  v = [[1, 2, 3], [4]]; v[0]! += [len(v[0]!), len(v[0]!)]; check(s, "{v}", "[[1,2,3,3,3],[4]]");
+  v = [[1, 2, 3], [4]]; v[0] = [7; len(v[0])]; check(s, "{v}", "[[7,7,7],[4]]");
+  t = ([1, 2, 3], 1); t.0 += [4; len(t.0)]; check(s, "{t.0}", "[1,2,3,4,4,4]");
+  t = ([1, 2, 3], 1); t.0 = [4; len(t.0)]; check(s, "{t.0}", "[4,4,4]");
+}
+fn test_an_element_and_a_member() {
+  s = Seen { n: 0 }; places(s); assert(s.n == 5, "{s.n} statements ran, not 5");
+}
+
+fn looped(s: Seen) {
+  for _ in 0..2 { v = [1, 2, 3]; v = [size(v); 2]; check(s, "{v}", "[3,3]"); }
+}
+fn test_in_a_loop() { s = Seen { n: 0 }; looped(s); assert(s.n == 2, "{s.n} statements ran, not 2"); }

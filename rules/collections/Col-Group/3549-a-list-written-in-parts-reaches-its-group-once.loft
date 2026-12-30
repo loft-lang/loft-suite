@@ -1,0 +1,105 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3549 — `@FR-Col-Group`: a list written as `[a] + more`, or made by a `[for …]` in a record
+// literal, hands each of its records to the members beside it, and hands it once.
+//
+// Axes this file MOVES:  the parts (literals, calls, a local, the list itself, a `[for …]`, a slice)
+//   and their order; the write (`=`, `+=`, a member of a record literal); the place (a local's field, a
+//   nested field, an element's field, an optional list); the members beside it (a hash; a sorted
+//   list, an index and a second list); a key that comes twice; an item that reads the list.
+// Axes it HOLDS FIXED:   the group is written through a list, by a path and not through a link.
+//
+// @falsified-at: 8653e6f52e — `test_replaced` got `3,1,2 4:1,2,3,3`: the literal's record is in the hash twice.
+//   CHANNEL: the asserts.  ARMED: no instrument.
+//   WITNESS: `test_replaced`, and `test_built` (`3,1,2 1:3`, two records missing).
+//   HOLDS: `test_items_that_read` on Rust; on loft-in-loft its hash was left empty.
+
+struct Hi { n: integer, t: text }
+struct Box { h: hash<Hi[n]>, v: vector<Hi> }
+struct Out { k: integer, b: Box }
+struct May { h: hash<Hi[n]>, v: vector<Hi>? }
+struct All { v: vector<Hi>, s: sorted<Hi[n]>, i: index<Hi[-n]>, w: vector<Hi> }
+
+fn hi(n: integer) -> Hi { Hi { n: n, t: "t{n}" } }
+fn mk() -> vector<Hi> { [Hi { n: 1, t: "a" }, Hi { n: 2, t: "b" }] }
+fn made() -> Box { Box { h: [], v: mk() } }
+
+// The keys in the order of the list, then the count of the hash and its keys.
+fn shown(b: Box) -> text {
+  list = [for r in b.v { "{r.n}" }].join(",");
+  keys = [for r in b.h { "{r.n}" }].join(",");
+  "{list} {len(b.h)}:{keys}"
+}
+fn check(got: text, expected: text) { assert(got == expected, "{got}, not {expected}"); }
+
+fn test_replaced() {
+  b = made(); b.v = [Hi { n: 3, t: "q" }] + mk(); check(shown(b), "3,1,2 3:1,2,3");
+  b = made(); b.v = [Hi { n: 3, t: "q" }] + b.v; check(shown(b), "3,1,2 3:1,2,3");
+  b = made(); b.v = b.v + [Hi { n: 3, t: "q" }]; check(shown(b), "1,2,3 3:1,2,3");
+  b = made(); b.v = [Hi { n: 3, t: "q" }] + [Hi { n: 4, t: "r" }]; check(shown(b), "3,4 2:3,4");
+  b = made(); b.v = [Hi { n: 3, t: "q" }] + [for i in 5..7 { hi(i) }]; check(shown(b), "3,5,6 3:3,5,6");
+  b = made(); b.v = [for i in 5..7 { hi(i) }] + [Hi { n: 3, t: "q" }]; check(shown(b), "5,6,3 3:3,5,6");
+}
+
+fn test_appended() {
+  b = made(); b.v += [Hi { n: 3, t: "q" }] + [Hi { n: 4, t: "r" }]; check(shown(b), "1,2,3,4 4:1,2,3,4");
+  b = made(); b.v += [for i in 5..7 { hi(i) }]; check(shown(b), "1,2,5,6 4:1,2,5,6");
+}
+
+fn test_a_key_twice() {
+  b = made(); b.v = [Hi { n: 3, t: "q" }] + [Hi { n: 3, t: "z" }];
+  assert(len(b.v) == 2 && len(b.h) == 1 && b.h[3]!.t == "z", "{len(b.v)} {len(b.h)} {b.h[3]!.t}");
+}
+
+fn test_other_places() {
+  o = Out { k: 1, b: made() }; o.b.v = [Hi { n: 3, t: "q" }] + mk(); check(shown(o.b), "3,1,2 3:1,2,3");
+  bs = [made(), made()]; bs[1]!.v = [Hi { n: 3, t: "q" }] + mk();
+  check(shown(bs[1]!), "3,1,2 3:1,2,3"); check(shown(bs[0]!), "1,2 2:1,2");
+}
+
+fn test_built() {
+  m = mk();
+  check(shown(Box { h: [], v: [Hi { n: 3, t: "q" }] + mk() }), "3,1,2 3:1,2,3");
+  check(shown(Box { h: [], v: mk() + [Hi { n: 3, t: "q" }] }), "1,2,3 3:1,2,3");
+  check(shown(Box { v: [Hi { n: 3, t: "q" }] + m, h: [] }), "3,1,2 3:1,2,3");
+  check(shown(Box { h: [], v: [Hi { n: 3, t: "q" }] + [Hi { n: 4, t: "r" }] }), "3,4 2:3,4");
+  check(shown(Box { h: [], v: [for i in 5..7 { hi(i) }] }), "5,6 2:5,6");
+  check(shown(Box { h: [], v: [for i in 5..7 { hi(i) }] + mk() }), "5,6,1,2 4:1,2,5,6");
+  check(shown(Box { h: [], v: [Hi { n: 3, t: "q" }] + [for i in 5..7 { hi(i) }] }), "3,5,6 3:3,5,6");
+  check(shown(Box { h: [], v: m[0..1] }), "1 1:1");
+}
+
+fn test_an_optional_list() {
+  a = May { h: [], v: [Hi { n: 3, t: "q" }] + mk() };
+  assert(len(a.v ?? []) == 3 && len(a.h) == 3 && a.h[1]!.t == "a", "{len(a.h)}");
+  c = May { h: [], v: [for i in 5..7 { hi(i) }] };
+  assert(len(c.v ?? []) == 2 && len(c.h) == 2 && c.h[6]!.t == "t6", "{len(c.h)}");
+}
+
+fn all(x: All) -> text {
+  "{[for r in x.v { r.n }]} {[for r in x.s { r.n }]} {[for r in x.i { r.n }]} {[for r in x.w { r.n }]}"
+}
+
+fn test_every_member() {
+  x = All { v: [Hi { n: 3, t: "q" }] + mk(), s: [], i: [], w: [] };
+  check(all(x), "[3,1,2] [1,2,3] [3,2,1] [3,1,2]");
+  x.v = [Hi { n: 9, t: "" }] + x.v;
+  check(all(x), "[9,3,1,2] [1,2,3,9] [9,3,2,1] [9,3,1,2]");
+}
+
+fn by_value(b: Box, f: fn() -> integer) { b.v = [Hi { n: f(), t: "x" }]; }
+
+fn test_items_that_read() {
+  b = made(); b.v = [Hi { n: 3, t: b.v[0]!.t }]; check(shown(b), "3 1:3"); assert(b.h[3]!.t == "a", b.h[3]!.t);
+  b = made(); b.v += [Hi { n: 3, t: b.v[1]!.t }]; check(shown(b), "1,2,3 3:1,2,3"); assert(b.h[3]!.t == "b", b.h[3]!.t);
+  b = made(); by_value(b, || { 7 }); check(shown(b), "7 1:7");
+}
+
+struct Given { h: hash<Hi[n]>, v: vector<Hi> = [Hi { n: 3, t: "q" }] + mk() }
+struct Looped { h: hash<Hi[n]>, v: vector<Hi> = [for i in 5..7 { hi(i) }] }
+
+fn test_a_declared_default() {
+  a = Given {}; assert(len(a.v) == 3 && len(a.h) == 3 && a.h[2]!.t == "b", "{len(a.v)} {len(a.h)}");
+  c = Looped {}; assert(len(c.v) == 2 && len(c.h) == 2 && c.h[5]!.t == "t5", "{len(c.v)} {len(c.h)}");
+}
