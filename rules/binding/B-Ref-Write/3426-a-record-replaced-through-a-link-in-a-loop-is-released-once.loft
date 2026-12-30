@@ -1,0 +1,77 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// Its rule: `@FR-B-Ref-Write`, crossed with `@FR-H-FreeTwice`.
+// A local that holds a call's record in a loop releases that record once when a link to the local writes a whole
+// value to it, and the next pass starts with a record of its own.
+//
+// Axes it MOVES: the link given `null`, a call's record, a written one, a name's, two in a row, and on one pass only;
+//   the link handed to a function that writes it; one loop and a loop in a loop.
+// Axes it HOLDS: the local is a nullable record with a list in it, bound in the loop; another call follows.
+//
+// @falsified-at: e45fc4834e — "a store was freed twice" (`test_null`)
+//   CHANNEL: the store checks and the asserts; both backends.
+//   ARMED: `LOFT_POISON=1`, `LOFT_LEAK_CHECK=1` and `LOFT_NATIVE_LEAK_CHECK=1`.
+//   WITNESS: the call builds its record in the buffer of the pass before, whose record the link's write released.
+//   HOLDS: a field written through the link, the local handed to the function itself, and `a = null`.
+// @catches: LOFT_NO_LINK_REBOUND_UNPOOLED — the call's buffer keeps the record the write released.
+
+struct Rec { k: integer, xs: vector<integer> }
+
+fn mk(k: integer) -> Rec { Rec { k: k, xs: [k] } }
+fn put(r: &Rec?, v: Rec?) { r = v; }
+fn clear(r: &Rec?) { r = null; }
+fn val(r: Rec?) -> integer { if r == null { -1 } else { r!.k * 10 + len(r!.xs) } }
+
+fn test_null() {
+  s = "";
+  for i in 0..3 {
+    a: Rec? = mk(i);
+    l = &a;
+    l = null;
+    b: Rec? = mk(i + 10);
+    s += "{val(a)} {val(b)}, ";
+  }
+  assert(s == "-1 101, -1 111, -1 121, ", "seen: {s}");
+}
+fn test_another_record() {
+  s = "";
+  for i in 0..3 {
+    a: Rec? = mk(i); l = &a; l = mk(i + 50);
+    b: Rec? = mk(i); m = &b; m = Rec { k: i + 60, xs: [1, 2] };
+    c: Rec? = mk(i); q = mk(i + 70); n = &c; n = q;
+    d: Rec? = mk(i); o = &d; o = null; o = mk(i + 80);
+    s += "{val(a)} {val(b)} {val(c)} {val(d)}, ";
+  }
+  assert(s == "501 602 701 801, 511 612 711 811, 521 622 721 821, ", "seen: {s}");
+}
+fn test_on_one_pass() {
+  s = "";
+  for _ in 0..2 {
+    for i in 0..3 {
+      a: Rec? = mk(i);
+      l = &a;
+      if i == 1 { l = null; }
+      s += "{val(a)} ";
+    }
+  }
+  assert(s == "1 -1 21 1 -1 21 ", "seen: {s}");
+}
+fn test_handed_on() {
+  s = "";
+  for i in 0..3 {
+    a: Rec? = mk(i); l = &a; clear(l);
+    b: Rec? = mk(i); m = &b; put(m, mk(i + 70));
+    c: Rec? = mk(i); clear(c);
+    s += "{val(a)} {val(b)} {val(c)}, ";
+  }
+  assert(s == "-1 701 -1, -1 711 -1, -1 721 -1, ", "seen: {s}");
+}
+fn test_a_field_of_it() {
+  s = "";
+  for i in 0..3 {
+    a: Rec? = mk(i); l = &a; l!.k = i + 80;
+    s += "{val(a)} ";
+  }
+  assert(s == "801 811 821 ", "seen: {s}");
+}
