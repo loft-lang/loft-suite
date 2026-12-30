@@ -1,0 +1,136 @@
+// @FR-B-Disturb, @FR-B-View, @FR-B-Copy: `part = (if c { v[1]! } else { w[2]! }).code` reads a part of the
+// element of the arm that ran, and keeps that value when the lists of either arm are written or shortened.
+//
+// Axes it MOVES: the choice (`if`, `match`, `??`); what an arm answers (an element, a call, a literal); one
+//   step or two below it; the first and the second arm; in a function, in a loop, in a generic.
+// Axes it HOLDS: the name is bound once, and read after both lists changed.
+//
+// @falsified-at: 3b2169b8e0 — `[94,95,22]` for `[2,12,22]` first; five of the seven tests fail, on both backends
+//   CHANNEL: the asserts; both backends.
+//   ARMED: nothing; a plain run.
+//   WITNESS: the name is a view of the element, so it shows the element that `v.remove(0)` moved into its place.
+//   HOLDS: the choice of a `??`, and an element beside a literal.
+
+struct In { n: integer }
+struct Mid { inn: In, z: integer }
+struct Arm { code: In, mid: Mid, l: vector<integer> }
+
+fn arm(n: integer) -> Arm { Arm { code: In { n: n }, mid: Mid { inn: In { n: n + 10 }, z: n }, l: [n + 20] } }
+fn may(n: integer) -> Arm? { if n > 50 { null } else { arm(n) } }
+fn arms() -> vector<Arm> { [arm(1), arm(2), arm(3)] }
+
+// The list as a program changes it: a write into the element, and the elements behind the first move up.
+fn change(v: &vector<Arm>) {
+  v[1]!.code.n = 91;
+  v[1]!.mid.inn.n = 92;
+  v[1]!.l[0] = 93;
+  v[2]!.code.n = 94;
+  v[2]!.mid.inn.n = 95;
+  v[2]!.l[0] = 96;
+  v.remove(0);
+}
+
+fn of_an_if(c: boolean) -> vector<integer> {
+  v = arms();
+  w = arms();
+  one = (if c { v[1]! } else { w[2]! }).code;
+  two = (if c { v[1]! } else { w[2]! }).mid.inn;
+  list = (if c { v[1]! } else { w[2]! }).l;
+  change(v);
+  change(w);
+  [one.n, two.n, list[0]!]
+}
+
+fn of_a_match(k: integer) -> vector<integer> {
+  v = arms();
+  w = arms();
+  one = (match k { 1 => v[1]!, _ => w[2]! }).code;
+  two = (match k { 1 => v[1]!, _ => w[2]! }).mid.inn;
+  list = (match k { 1 => v[1]!, _ => w[2]! }).l;
+  change(v);
+  change(w);
+  [one.n, two.n, list[0]!]
+}
+
+fn beside_a_call(c: boolean) -> vector<integer> {
+  v = arms();
+  one = (if c { v[1]! } else { may(3)! }).code;
+  two = (if c { may(2)! } else { v[2]! }).mid.inn;
+  change(v);
+  other = arm(70);
+  [one.n, two.n, other.code.n]
+}
+
+fn beside_a_literal(k: integer) -> vector<integer> {
+  v = arms();
+  one = (match k { 1 => v[1]!, _ => Arm { code: In { n: 3 }, mid: Mid { inn: In { n: 13 }, z: 3 }, l: [23] } }).code;
+  two = (match k { 1 => arm(2), _ => v[2]! }).mid.inn;
+  change(v);
+  other = arm(70);
+  [one.n, two.n, other.code.n]
+}
+
+fn of_a_default(at: integer) -> vector<integer> {
+  v = arms();
+  w = arms();
+  one = (v[at] ?? w[2]!).code;
+  two = (v[at] ?? arm(3)).mid.inn;
+  list = (v[at] ?? w[2]!).l;
+  change(v);
+  change(w);
+  [one.n, two.n, list[0]!]
+}
+
+fn in_a_generic<T>(x: T, v: &vector<Arm>, w: &vector<Arm>, c: boolean) -> integer {
+  kept = [x];
+  one = (if c { v[1]! } else { w[2]! }).code;
+  two = (if c { v[1]! } else { w[2]! }).mid.inn;
+  change(v);
+  change(w);
+  one.n * 100 + two.n + len(kept) - 1
+}
+
+fn test_an_if() {
+  assert("{of_an_if(true)}" == "[2,12,22]", "{of_an_if(true)}");
+  assert("{of_an_if(false)}" == "[3,13,23]", "{of_an_if(false)}");
+}
+
+fn test_a_match() {
+  assert("{of_a_match(1)}" == "[2,12,22]", "{of_a_match(1)}");
+  assert("{of_a_match(2)}" == "[3,13,23]", "{of_a_match(2)}");
+}
+
+fn test_an_element_beside_a_call() {
+  assert("{beside_a_call(true)}" == "[2,12,70]", "{beside_a_call(true)}");
+  assert("{beside_a_call(false)}" == "[3,13,70]", "{beside_a_call(false)}");
+}
+
+fn test_an_element_beside_a_literal() {
+  assert("{beside_a_literal(1)}" == "[2,12,70]", "{beside_a_literal(1)}");
+  assert("{beside_a_literal(2)}" == "[3,13,70]", "{beside_a_literal(2)}");
+}
+
+fn test_a_default() {
+  assert("{of_a_default(1)}" == "[2,12,22]", "{of_a_default(1)}");
+  assert("{of_a_default(9)}" == "[3,13,23]", "{of_a_default(9)}");
+}
+
+fn test_in_a_loop() {
+  got: vector<integer> = [];
+  for i in 0..4 {
+    v = arms();
+    one = (if i % 2 == 0 { v[1]! } else { v[2]! }).code;
+    change(v);
+    got += [one.n];
+  }
+  assert("{got}" == "[2,3,2,3]", "{got}");
+}
+
+fn test_a_generic() {
+  a = arms();
+  b = arms();
+  assert(in_a_generic("x", a, b, true) == 212, "the first arm");
+  c = arms();
+  d = arms();
+  assert(in_a_generic(1.5, c, d, false) == 313, "the second arm");
+}
