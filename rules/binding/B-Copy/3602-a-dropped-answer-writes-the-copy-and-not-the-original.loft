@@ -1,0 +1,97 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A CALL WHOSE ANSWER NOTHING READS WRITES THE COPY, NOT THE ORIGINAL (`@FR-B-Copy`, loft#3602).
+// `v = list;` is a copy, so `v.remove(0);` and `take(v);` leave the caller's list alone, as
+// `b = v.remove(0);` does.  The plan that keeps a copy as a view of its source passed over a
+// statement whose answer is dropped, with the write in it, and the element left the caller's list.
+//
+// Axes this file MOVES:  what writes (`remove`, a function with a `&` parameter that removes,
+//   appends, sets an element or clears); where the statement stands (the body, a branch, a loop);
+//   how the copy is made (a plain bind, an append to an empty list, a bind with an empty append
+//   after it); the element type (integer, text, struct, a list).
+// Axes it HOLDS FIXED:   the source is a by-value parameter; the copy is of the whole list.
+// Values by hand: the list holds 3, 1, 2; each cell answers the copy's length, then the original.
+//
+// CHANNEL: the asserts, under the suite's leak gate.
+// ARMED: `LOFT_LEAK_CHECK=1` (the suite arms it on every run).
+// WITNESS: each assert prints the copy's length and what the original holds.
+// HOLDS: the last test, the same writes with the answer read, is right without the cure.
+//
+// @falsified-at: f5688e67f3 — interpret exit 1 -> 0, interpret 3 assertion failures -> 0, native exit 1 -> 0, native 6 assertion failures -> 0
+
+struct R { n: integer }
+
+fn take(l: &vector<integer>) -> integer { x = l[0]!; l.remove(0)!; x }
+fn put(l: &vector<integer>) -> integer { l += [9]; len(l) }
+fn set_first(l: &vector<integer>) -> integer { l[0] = 9; 1 }
+fn wipe(l: &vector<integer>) -> integer { l.clear(); 1 }
+
+fn removed(list: vector<integer>) -> integer { v = list; v.remove(0); len(v) }
+fn removed_from_an_append(list: vector<integer>) -> integer {
+  v: vector<integer> = [];
+  v += list;
+  v.remove(0);
+  len(v)
+}
+fn removed_after_an_append(list: vector<integer>) -> integer { v = list; v += []; v.remove(0); len(v) }
+fn removed_in_a_branch(list: vector<integer>) -> integer {
+  v = list;
+  if len(list) > 1 { v.remove(0); }
+  len(v)
+}
+fn removed_in_a_loop(list: vector<integer>) -> integer {
+  v = list;
+  for _i in 0..2 { v.remove(0); }
+  len(v)
+}
+
+#test
+fn test_a_removed_element_stays_in_the_original() {
+  w = [3, 1, 2];
+  assert_eq("{removed(w)} {w}", "2 [3,1,2]", "a plain bind");
+  assert_eq("{removed_from_an_append(w)} {w}", "2 [3,1,2]", "an append to an empty list");
+  assert_eq("{removed_after_an_append(w)} {w}", "2 [3,1,2]", "a bind with an empty append after it");
+  assert_eq("{removed_in_a_branch(w)} {w}", "2 [3,1,2]", "in a branch");
+  assert_eq("{removed_in_a_loop(w)} {w}", "1 [3,1,2]", "in a loop");
+}
+
+fn texts(list: vector<text>) -> integer { v = list; v.remove(0); len(v) }
+fn records(list: vector<R>) -> integer { v = list; v.remove(0); len(v) }
+fn lists(list: vector<vector<integer>>) -> integer { v = list; v.remove(0); len(v) }
+fn inside(list: vector<vector<integer>>) -> integer { v = list; v[0].remove(0); len(v[0]) }
+
+#test
+fn test_whatever_the_elements_are() {
+  t = ["aa", "b", "c"];
+  assert_eq("{texts(t)} {t}", "2 [\"aa\",\"b\",\"c\"]", "texts");
+  r = [R { n: 3 }, R { n: 1 }];
+  assert_eq("{records(r)} {r}", "1 [{{n:3}},{{n:1}}]", "records");
+  l = [[3, 1], [2]];
+  assert_eq("{lists(l)} {l}", "1 [[3,1],[2]]", "lists");
+  assert_eq("{inside(l)} {l}", "1 [[3,1],[2]]", "an element of a list in the copy");
+}
+
+fn taken(list: vector<integer>) -> integer { v = list; take(v); len(v) }
+fn grown(list: vector<integer>) -> integer { v = list; put(v); len(v) }
+fn changed(list: vector<integer>) -> integer { v = list; set_first(v); v[0] }
+fn wiped(list: vector<integer>) -> integer { v = list; wipe(v); len(v) }
+
+#test
+fn test_a_function_writes_the_copy_it_is_given() {
+  w = [3, 1, 2];
+  assert_eq("{taken(w)} {w}", "2 [3,1,2]", "it removes");
+  assert_eq("{grown(w)} {w}", "4 [3,1,2]", "it appends");
+  assert_eq("{changed(w)} {w}", "9 [3,1,2]", "it sets an element");
+  assert_eq("{wiped(w)} {w}", "0 [3,1,2]", "it clears");
+}
+
+fn removed_and_read(list: vector<integer>) -> integer { v = list; if v.remove(0) { 30 + len(v) } else { 0 } }
+fn taken_and_read(list: vector<integer>) -> integer { v = list; b = take(v); b * 10 + len(v) }
+
+#test
+fn test_with_the_answer_read_as_the_control() {
+  w = [3, 1, 2];
+  assert_eq("{removed_and_read(w)} {w}", "32 [3,1,2]", "remove");
+  assert_eq("{taken_and_read(w)} {w}", "32 [3,1,2]", "a function");
+}
