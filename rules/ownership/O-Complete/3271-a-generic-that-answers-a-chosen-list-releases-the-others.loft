@@ -1,0 +1,120 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3271 — `@FR-O-Complete`, `@FR-H-Read`: a generic that answers a list local answers a list of its own, and
+// releases every other list the local held: those of an earlier pass, of an earlier bind, of the arm not taken.
+//
+// Axes this file MOVES:  the choice (`if`, a chain, `match`, one in another, `??`), when it is made (in a loop, in a
+//                        loop in a loop, twice in a row, once), where the local lives (the pass, around the loop), how
+//                        it goes out (an early `return`, the tail), what else the function answers (null, a parameter,
+//                        a literal, nothing at all), an arm (a literal, null, a parameter), the element (an integer, a
+//                        text, a record, a list).
+// Axes it HOLDS FIXED:   the function takes a type variable; the elements have no drop hook (loft#3554).
+//
+// @catches: LOFT_NO_CHOICE_RETURN_COPY
+// @falsified-at: 0a1dcdde88 — interpret exit 1 -> 0, native exit 1 -> 0
+// CHANNEL: the leak check; the values, where the list handed up was released.
+// ARMED: the leak check, the strict stores.
+// WITNESS: the list an earlier pass filled; for `last` the answer itself, which was null.
+// HOLDS: the list in the parameter keeps its elements.
+
+struct R { n: integer, t: text }
+
+fn pass<T>(x: T, n: integer) -> vector<T>? {
+  for i in 0..4 { v = if i % 2 == 0 { [x, x] } else { [x] }; if i == n { return v; } }
+  null
+}
+fn never_null<T>(x: T) -> vector<T> {
+  for i in 0..4 { v = if i % 2 == 0 { [x, x] } else { [x] }; if i == 2 { return v; } }
+  panic("not reached")
+}
+fn chain<T>(x: T) -> vector<T>? {
+  for i in 0..6 {
+    v = if i % 3 == 0 { [x] } else if i % 3 == 1 { [x, x] } else { [x, x, x] };
+    if i == 5 { return v; }
+  }
+  null
+}
+fn within<T>(x: T) -> vector<T>? {
+  for i in 0..4 {
+    v = if i > 1 { if i % 2 == 0 { [x, x] } else { [x] } } else { [x, x, x] };
+    if i == 2 { return v; }
+  }
+  null
+}
+fn deep<T>(x: T) -> vector<T>? {
+  for j in 0..2 { for i in 0..4 { v = match i % 2 { 0 => [x, x], _ => [x] }; if i == 2 && j == 1 { return v; } } }
+  null
+}
+fn absent<T>(x: T, n: integer) -> vector<T>? {
+  for i in 0..4 { v = if i % 2 == 0 { [x, x] } else { null }; if i == n { return v; } }
+  null
+}
+fn last<T>(x: T) -> vector<T>? {
+  v = if true { [x, x, x] } else { [x] };
+  for i in 0..4 { v = match i % 2 { 0 => [x, x], _ => [x] }; }
+  v
+}
+fn again<T>(x: T, i: integer) -> vector<T> {
+  v = if i > 5 { [x, x, x] } else { [x] };
+  if i < 9 { v = if i % 2 == 0 { [x, x] } else { [x] }; }
+  v
+}
+fn lent<T>(x: T, w: vector<T>, n: integer) -> vector<T> {
+  for i in 0..4 { v = if i % 2 == 0 { [x, x] } else { w }; if i == n { return v; } }
+  w
+}
+fn given<T>(x: T, o: vector<T>?, i: integer) -> vector<T>? { v = if i % 2 == 0 { o ?? [x, x] } else { [x] }; v }
+fn given_in_a_loop<T>(x: T, o: vector<T>?) -> vector<T>? {
+  for i in 0..4 { v = o ?? [x, x]; if i == 2 { return v; } }
+  null
+}
+fn nested<T>(x: T) -> vector<vector<T>>? {
+  for i in 0..4 { v = if i % 2 == 0 { [[x], [x, x]] } else { [[x]] }; if i == 2 { return v; } }
+  null
+}
+
+fn test_a_pass_of_the_loop() {
+  assert_eq(pass(5, 0)!, [5, 5], "the first pass");
+  assert_eq(pass(5, 1)!, [5], "the second");
+  assert_eq(pass(5, 2)!, [5, 5], "the third");
+  assert(pass(5, 9) == null, "no pass");
+  assert_eq(never_null(5), [5, 5], "nothing else is answered");
+  assert_eq(chain(5)!, [5, 5, 5], "one of three");
+  assert_eq(within(5)!, [5, 5], "a choice in a choice");
+  assert_eq(deep(5)!, [5, 5], "a match, two loops deep");
+}
+
+fn test_an_arm_of_null() {
+  assert_eq(absent(5, 2)!, [5, 5], "a list");
+  assert(absent(5, 3) == null, "null, after a list");
+}
+
+fn test_a_local_around_the_loop() {
+  assert_eq(last(5)!, [5], "the last pass");
+  assert_eq(again(5, 2), [5, 5], "a second choice");
+  assert_eq(again(5, 9), [5, 5, 5], "the first one alone");
+}
+
+fn test_a_parameters_list() {
+  w = [7, 8];
+  assert_eq(lent(5, w, 3), [7, 8], "the parameter's");
+  assert_eq(lent(5, w, 2), [5, 5], "a literal, after the parameter's");
+  assert_eq(lent(5, w, 9), [7, 8], "the parameter's as the tail");
+  o: vector<integer>? = [7, 8];
+  assert_eq(given(5, o, 2)!, [7, 8], "the one given");
+  assert_eq(given(5, null, 2)!, [5, 5], "the one in its place");
+  assert_eq(given(5, o, 1)!, [5], "the other arm");
+  assert_eq(given_in_a_loop(5, o)!, [7, 8], "given, in a loop");
+  assert_eq(given_in_a_loop(5, null)!, [5, 5], "in its place, in a loop");
+  assert_eq(w, [7, 8], "the caller's is as it was");
+  assert_eq(o!, [7, 8], "and so is this one");
+}
+
+fn test_other_elements() {
+  assert_eq(pass("a", 2)!, ["a", "a"], "a text");
+  r = pass(R { n: 5, t: "q" }, 2)!;
+  assert_eq(len(r), 2, "records");
+  assert_eq("{r[1]!.n}{r[1]!.t}", "5q", "the second one");
+  assert_eq(nested(5)!, [[5], [5, 5]], "lists");
+}
