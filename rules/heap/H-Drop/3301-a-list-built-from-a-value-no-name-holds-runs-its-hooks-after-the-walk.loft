@@ -1,0 +1,144 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// @FR-H-Drop — a value the program only reads ends with the expression that made it: the collection a walk reads ends once
+// the walk is done.  A list built by a walk (`[for x in made() { x.id }]`) reads it the same way as a `for` statement, so
+// the hooks have run before the next statement (loft#3301).
+//
+// Axes this file MOVES:  the value walked (a call's list, a field of a call's record, a slice of either, a checked answer,
+//                        a default); where the new list goes (a name, an append, an argument, a field, a function's own
+//                        answer, an arm of an `if`, a reversed walk); a walk in a loop.
+// Axes it HOLDS FIXED:   the new list holds numbers; the hook records its number and releases nothing itself.
+//
+// @caught-by: LOFT_NO_COMP_SOURCE_SCOPE — the hooks run at the function's end; every store is still released once.
+//
+// @ARMED: LOFT_POISON=1 LOFT_LEAK_CHECK=1 LOFT_NATIVE_LEAK_CHECK=1 LOFT_STRICT_STORES=1
+// @falsified-at: f460269edc — seven of the nine tests fail on both backends: the hooks run at the end of the function.
+//   CHANNEL: the hooks' own trace beside the values read, hand-computed.
+// WITNESS: `test_statement` (a `for` statement) and `test_named` (the value has a name, so it lives on) are right on that
+// build.
+// HOLDS: each hook runs once, after the walk and before the next statement.
+
+struct Log { s: text }
+struct Item { id: integer, log: reference<Log> }
+operator drop(self: Item) { self.log.s += "{self.id} "; }
+
+struct Box { l: vector<Item>, n: integer }
+struct Out { ids: vector<integer>, n: integer }
+
+fn two(log: const Log) -> vector<Item> { [Item { id: 1, log: log }, Item { id: 2, log: log }] }
+
+fn boxed(log: const Log) -> Box { Box { l: [Item { id: 1, log: log }, Item { id: 2, log: log }], n: 5 } }
+
+fn maybe(log: const Log, some: boolean) -> Box? { if some { boxed(log) } else { null } }
+
+fn total(v: vector<integer>) -> integer {
+  sum = 0;
+  for x in v { sum += x; }
+  sum
+}
+
+fn test_a_calls_list() {
+  log = Log { s: "" };
+  v = [for x in two(log) { x.id * 10 }];
+  assert(log.s == "1 2 ", "hooks {log.s}");
+  assert("{v}" == "[10,20]", "list {v}");
+}
+
+fn test_a_field_and_a_slice() {
+  log = Log { s: "" };
+  a = [for x in boxed(log).l { x.id }];
+  assert(log.s == "1 2 ", "a field {log.s}");
+  b = [for x in boxed(log).l[0..1] { x.id }];
+  assert(log.s == "1 2 1 2 ", "a slice of a field {log.s}");
+  c = [for x in two(log)[1..] { x.id }];
+  assert(log.s == "1 2 1 2 1 2 ", "a slice {log.s}");
+  assert("{a}{b}{c}" == "[1,2][1][2]", "lists {a}{b}{c}");
+}
+
+fn test_a_checked_answer_and_a_default() {
+  log = Log { s: "" };
+  a = [for x in maybe(log, true)!.l { x.id }];
+  assert(log.s == "1 2 ", "checked {log.s}");
+  b = [for x in (maybe(log, false) ?? boxed(log)).l { x.id }];
+  assert(log.s == "1 2 1 2 ", "a default {log.s}");
+  assert("{a}{b}" == "[1,2][1,2]", "lists {a}{b}");
+}
+
+fn test_where_the_list_goes() {
+  log = Log { s: "" };
+  v = [7];
+  v += [for x in two(log) { x.id }];
+  assert(log.s == "1 2 ", "an append {log.s}");
+  sum = total([for x in two(log) { x.id }]);
+  assert(log.s == "1 2 1 2 ", "an argument {log.s}");
+  o = Out { ids: [for x in two(log) if x.id > 1 { x.id }], n: 3 };
+  assert(log.s == "1 2 1 2 1 2 ", "a field {log.s}");
+  assert("{v} {sum} {o.ids}" == "[7,1,2] 3 [2]", "values {v} {sum} {o.ids}");
+}
+
+fn answered(log: Log) -> vector<integer> {
+  v = [for x in two(log) { x.id }];
+  log.s += "in ";
+  v
+}
+
+fn test_in_a_function_that_answers_the_list() {
+  log = Log { s: "" };
+  v = answered(log);
+  assert(log.s == "1 2 in ", "hooks {log.s}");
+  assert("{v}" == "[1,2]", "list {v}");
+}
+
+fn in_an_arm(log: Log, which: integer) -> integer {
+  v = if which == 1 {
+    [for x in two(log) { x.id }]
+  } else if which == 2 {
+    [for x in boxed(log).l[1..] { x.id }]
+  } else {
+    [3]
+  };
+  log.s += "| ";
+  total(v)
+}
+
+fn test_in_an_arm() {
+  log = Log { s: "" };
+  assert(in_an_arm(log, 1) == 3, "the first arm");
+  assert(log.s == "1 2 | ", "the first arm {log.s}");
+  assert(in_an_arm(log, 2) == 2, "the second arm");
+  assert(log.s == "1 2 | 1 2 | ", "the second arm {log.s}");
+  assert(in_an_arm(log, 3) == 3, "the last arm");
+  assert(log.s == "1 2 | 1 2 | | ", "the last arm {log.s}");
+}
+
+fn test_in_a_loop() {
+  log = Log { s: "" };
+  sum = 0;
+  for i in 0..2 {
+    v = [for x in two(log) { x.id + i }];
+    log.s += "| ";
+    sum += total(v);
+  }
+  assert(log.s == "1 2 | 1 2 | ", "hooks {log.s}");
+  assert(sum == 8, "sum {sum}");
+}
+
+fn test_statement() {
+  log = Log { s: "" };
+  sum = 0;
+  for x in two(log) { sum += x.id; }
+  assert(log.s == "1 2 ", "hooks {log.s}");
+  assert(sum == 3, "sum {sum}");
+}
+
+fn test_named() {
+  log = Log { s: "" };
+  {
+    held = two(log);
+    v = [for x in held { x.id }];
+    assert(log.s == "", "still held {log.s}");
+    assert("{v}" == "[1,2]", "list {v}");
+  }
+  assert(log.s == "1 2 ", "hooks {log.s}");
+}
