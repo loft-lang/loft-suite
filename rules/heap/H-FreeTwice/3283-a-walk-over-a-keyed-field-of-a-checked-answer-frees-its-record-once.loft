@@ -1,0 +1,133 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3283, `@FR-H-FreeTwice` — a walk over a keyed collection read out of what a call answers
+// (`for c in may(true)!.a`, `for c in may(true)!.a[1..9]`) reads records in that answer's store, so the
+// answer alone frees it.  The local that held the collection, or the range's element, did not say it
+// borrows the record a `!` holds, and freed the store beside it.
+//
+// Axes it MOVES: the collection (a `sorted`, an `index`), what answers it (a `!`, a call, a `??`, a branch,
+// a function value, a collection a call answers itself, a local), the walk (whole, a range, a partial key,
+// reversed, a `break`, a comprehension, inside another loop), a keyed collection that shares its records with
+// a list of the same record.
+// Axes it HOLDS FIXED: a droppable field `z` beside the collection, whose hook shows when the answer goes.
+//
+// Each trace is the ids read, `zN` where the answer N is released, `end` after the loop.  A keyed collection
+// runs no hook of its records (`@FR-H-Drop-Not`), so a `dN` would be one too many; a list runs them, once, when
+// the answer goes.
+//
+// Cross-backend; `main` runs every cell so the leak gate reads the file.
+//
+// @falsified-at: f5688e67f3 — interpret exit 1 -> 0, native exit 1 -> 0
+fn trace_path() -> text { return "loft_keyed_walk_release_trace.tmp"; }
+
+fn note(s: text) {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  if cur != "" { cur += ","; }
+  cur += s;
+  bytes: vector<u8> = [];
+  for c in cur { bytes += [c as u8 ?? 0]; }
+  if !write_bytes(trace_path(), bytes) { println("trace write failed"); }
+}
+
+fn drain() -> text {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  empty: vector<u8> = [];
+  if !write_bytes(trace_path(), empty) { println("trace clear failed"); }
+  return cur;
+}
+
+// The harness runs the functions under test by themselves too, and those leave a trace.
+fn begin() { left = drain(); assert(len(left) < 100, "the trace of one function: {left}"); }
+fn check(got: text, want: text) { assert(got == want, "got {got}, want {want}"); }
+
+struct Res { k: integer }
+operator drop(self: Res) { note("{if self.k > 99 { "z" } else { "d" }}{self.k}"); }
+struct Q { k: integer, n: integer }
+struct T { a: sorted<Res[k]>, i: index<Q[k, n]>, z: Res }
+
+fn made(n: integer) -> T { T { a: [Res { k: 1 }, Res { k: 2 }, Res { k: 9 }], i: [Q { k: 1, n: 4 }, Q { k: 1, n: 5 }, Q { k: 2, n: 6 }], z: Res { k: n } } }
+fn may(n: integer) -> T? { if n < 0 { null } else { made(n) } }
+fn bare(n: integer) -> index<Q[k, n]> { [Q { k: 1, n: n }, Q { k: 1, n: n + 1 }, Q { k: 2, n: 6 }] }
+
+fn checked() { for c in may(100)!.a { note("{c.k}"); } note("end"); }
+fn test_checked() { begin(); checked(); check(drain(), "1,2,9,z100,end"); }
+
+fn checked_range() { for c in may(100)!.a[1..9] { note("{c.k}"); } note("end"); }
+fn test_checked_range() { begin(); checked_range(); check(drain(), "1,2,z100,end"); }
+
+fn checked_key() { for q in may(100)!.i[1] { note("{q.n}"); } note("end"); }
+fn test_checked_key() { begin(); checked_key(); check(drain(), "4,5,z100,end"); }
+
+fn checked_index() { for q in may(100)!.i { note("{q.n}"); } note("end"); }
+fn test_checked_index() { begin(); checked_index(); check(drain(), "4,5,6,z100,end"); }
+
+fn reversed() { for c in rev(may(100)!.a[1..9]) { note("{c.k}"); } note("end"); }
+fn test_reversed() { begin(); reversed(); check(drain(), "2,1,z100,end"); }
+
+fn left_early() { for c in may(100)!.a[1..] { if c.k == 2 { break; } note("{c.k}"); } note("end"); }
+fn test_left_early() { begin(); left_early(); check(drain(), "1,z100,end"); }
+
+fn each_pass() { for j in 0..2 { for c in may(100 + j)!.a[..2] { note("{c.k}"); } for c in may(110 + j)!.a { note("{c.k}"); } } note("end"); }
+fn test_each_pass() { begin(); each_pass(); check(drain(), "1,z100,1,2,9,z110,1,z101,1,2,9,z111,end"); }
+
+fn built() { v = [for c in may(100)!.a[1..9] { c.k }]; w = [for c in may(101)!.a { c.k }]; note("{len(v)}v{len(w)}"); note("end"); }
+fn test_built() { begin(); built(); check(drain(), "2v3,end,z101,z100"); }
+
+fn field() { for c in made(100).a[1..9] { note("{c.k}"); } note("end"); }
+fn test_field() { begin(); field(); check(drain(), "1,2,z100,end"); }
+
+fn defaulted() { for c in (may(-1) ?? made(101)).a[1..9] { note("{c.k}"); } note("end"); }
+fn test_defaulted() { begin(); defaulted(); check(drain(), "1,2,z101,end"); }
+
+fn function_value() { f = made; for c in f(100).a[1..9] { note("{c.k}"); } for c in f(101).a { note("{c.k}"); } note("end"); }
+fn test_function_value() { begin(); function_value(); check(drain(), "1,2,z100,1,2,9,z101,end"); }
+
+fn bare_call() { for q in bare(4)[1] { note("{q.n}"); } note("end"); }
+fn test_bare_call() { begin(); bare_call(); check(drain(), "4,5,end"); }
+
+fn bare_value() { f = bare; for q in f(4)[1] { note("{q.n}"); } note("end"); }
+fn test_bare_value() { begin(); bare_value(); check(drain(), "4,5,end"); }
+
+fn bare_branch() { for c in [true, false] { for q in (if c { bare(4) } else { bare(7) })[1] { note("{q.n}"); } } note("end"); }
+fn test_bare_branch() { begin(); bare_branch(); check(drain(), "4,5,7,8,end"); }
+
+fn mixed_branch() { t = made(100); for c in [true, false] { for q in (if c { bare(7) } else { t.i })[1] { note("{q.n}"); } } note("end"); }
+fn test_mixed_branch() { begin(); mixed_branch(); check(drain(), "7,8,4,5,end,z100"); }
+
+fn named() { t = made(100); for c in t.a[1..9] { note("{c.k}"); } note("end"); }
+fn test_named() { begin(); named(); check(drain(), "1,2,end,z100"); }
+
+// `keys` and `list` hold the same records.
+struct Both { keys: sorted<Res[k]>, list: vector<Res> }
+fn both(n: integer) -> Both { b = Both {}; b.list += [Res { k: n }, Res { k: n + 1 }]; b }
+fn may_both(n: integer) -> Both? { if n < 0 { null } else { both(n) } }
+
+fn shared_by_key() { for c in may_both(1)!.keys { note("{c.k}"); } note("end"); }
+fn test_shared_by_key() { begin(); shared_by_key(); check(drain(), "1,2,d1,d2,end"); }
+
+fn shared_by_list() { for c in may_both(1)!.list { note("{c.k}"); } note("end"); }
+fn test_shared_by_list() { begin(); shared_by_list(); check(drain(), "1,2,d1,d2,end"); }
+
+fn main() {
+  test_checked();
+  test_checked_range();
+  test_checked_key();
+  test_checked_index();
+  test_reversed();
+  test_left_early();
+  test_each_pass();
+  test_built();
+  test_field();
+  test_defaulted();
+  test_function_value();
+  test_bare_call();
+  test_bare_value();
+  test_bare_branch();
+  test_mixed_branch();
+  test_named();
+  test_shared_by_key();
+  test_shared_by_list();
+}
