@@ -1,0 +1,65 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3614, loft#3582, `@FR-F-Ret` — a record made at the end of a circle of functions reaches the caller
+// whole, also where another exit of the circle answers the argument.  Such a function may lend its argument,
+// so its callers copy the answer into their own buffer; the answer may stand in that buffer already, and a
+// copy that cleared the buffer first left nothing of it.
+//
+// Every answer by hand: `made(k)` is a `Last` of weight 60 + k that holds one leaf k, shown as `K<60+k>(L<k>)`;
+// `d` only counts the calls until it is made.  With `k == 0` nothing is made, and the exit after `??` answers.
+//
+// Axes it MOVES: the exit after `??` (the argument, a fresh record), how many times round the circle, which
+// function the caller enters, whether the circle goes through a function that answers its argument.
+// Axes it HOLDS FIXED: one file; the argument of the inner call is a part of a record another call built.
+//
+// Cross-backend; `main` runs every cell so the leak gate reads the file.
+//
+// @falsified-at: 0a1dcdde88 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 1 assertion failures -> 0
+// CHANNEL: the asserts.
+// ARMED: `LOFT_NO_BOUND_SOURCE_READ=1` puts the fault back.
+// WITNESS: `a_fresh_record_stands_after_the_call`.  The other cell is wrong only where the lent argument is known
+// (loft#3582) and this cure is off.
+// HOLDS: every store is released once on both builds.
+enum N { Leaf { v: integer }, Last { w: integer, kids: vector<N> } }
+struct G { n: N, k: integer }
+
+fn show(n: N) -> text { match n { Leaf { v } => "L{v}", Last { w, kids } => "K{w}({show(kids[0]!)})" } }
+fn check(got: text, want: text) { assert(got == want, "got {got}, want {want}"); }
+
+fn lent(n: N, k: integer) -> G? { G { n: n, k: k } }
+
+// `?? p`: the argument is the other answer.
+fn deep_opt(p: N, k: integer, d: integer) -> N? {
+  if k == 0 { return null; }
+  if d <= 0 { return Last { w: 60 + k, kids: [Leaf { v: k }] }; }
+  deep(p, k, d - 1)
+}
+fn deep(p: N, k: integer, d: integer) -> N { h = lent(p, k); return deep_opt(h!.n, k, d - 1) ?? p; }
+
+// `?? Leaf { .. }`: a fresh record is the other answer; `round` goes on through `pass`, which answers its argument.
+fn enter(p: N, k: integer, d: integer) -> N { return round(p, k, d - 1) ?? p; }
+fn round(p: N, k: integer, d: integer) -> N? {
+  if d <= 0 { return Last { w: 60 + k, kids: [Leaf { v: k }] }; }
+  if k == 9 { return pass(p, k, d - 1); }
+  h = lent(p, k);
+  return round(h!.n, k, d - 1) ?? Leaf { v: 40 };
+}
+fn pass(p: N, k: integer, d: integer) -> N { if d > 90 { return enter(p, k, d - 1); } p }
+
+fn the_argument_stands_after_the_call() {
+  s: N = Leaf { v: 7 };
+  a = deep(s, 3, 1); b = deep(s, 4, 5); c = deep(s, 0, 5); t: N = Leaf { v: 8 };
+  check("{show(s)} {show(a)} {show(b)} {show(c)} {show(t)}", "L7 K63(L3) K64(L4) L7 L8");
+}
+
+fn a_fresh_record_stands_after_the_call() {
+  s: N = Last { w: 5, kids: [Leaf { v: 6 }] };
+  a = enter(s, 3, 1); b = enter(s, 2, 6); c = enter(s, 9, 6); t: N = Leaf { v: 8 };
+  check("{show(s)} {show(a)} {show(b)} {show(c)} {show(t)}", "K5(L6) K63(L3) K62(L2) K5(L6) L8");
+}
+
+fn main() {
+  the_argument_stands_after_the_call();
+  a_fresh_record_stands_after_the_call();
+}
