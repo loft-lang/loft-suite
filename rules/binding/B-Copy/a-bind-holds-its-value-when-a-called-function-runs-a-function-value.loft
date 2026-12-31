@@ -1,0 +1,161 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-B-Copy`, `@FR-B-View` — a record bound out of a list with a plain name keeps its value where a called
+// function runs a function value, or steps a generator, that writes that element.  Which one it runs is no
+// fact of any body, so the bind is copied where the function called, or one below it, runs any.  One that
+// is only handed the value costs no copy (`tests/callee_disturb.rs`).
+//
+// Axes it MOVES: what runs the value (the function called, one below it, one that calls itself, a local
+// given two functions, the second of two calls), and where it is kept (a record, a parameter, the record
+// that is read itself).
+//
+// @falsified-at: none — it guards that a copy stays, so no earlier build answers wrong; struck in the
+//   compiler, on both backends: with a call of a function value taken for no such code the six tests of a
+//   function value fail, with a generator's step taken for none its test fails, and with the answer not
+//   closed over the calls `test_one_call_further` fails.
+
+struct Item { n: integer, t: text }
+struct Shelf { items: vector<Item> }
+struct Later { f: fn(integer), n: integer }
+struct Own { items: vector<Item>, f: fn(integer) }
+
+fn shelf() -> Shelf {
+  Shelf { items: [Item { n: 1, t: "one" }, Item { n: 2, t: "two" }] }
+}
+
+// Each runs a function value the caller of `read_*` made, at some depth.
+fn run(l: Later) {
+  l.f(l.n);
+}
+
+fn run_below(l: Later) {
+  run(l);
+}
+
+fn run_deep(l: Later, depth: integer) {
+  if depth == 0 {
+    l.f(l.n);
+  } else {
+    run_deep(l, depth - 1);
+  }
+}
+
+fn run_one_of(f: fn(integer), g: fn(integer), first: boolean) {
+  h = f;
+  if !first {
+    h = g;
+  }
+  h(77);
+}
+
+fn run_own(o: Own) {
+  o.f(77);
+}
+
+// Is handed the function value and runs nothing.
+fn count(l: Later) -> integer {
+  l.n
+}
+
+fn step(it: iterator<integer>) -> integer {
+  for v in it {
+    return v;
+  }
+  0
+}
+
+fn writes(s: Shelf) -> iterator<integer> {
+  s.items[0].n = 77;
+  yield 5;
+  s.items[0].n = 78;
+  yield 6;
+}
+
+// The caller hands both the shelf and what writes it.
+fn read_run(s: Shelf, l: Later) -> text {
+  x = s.items[0]!;
+  run(l);
+  "{x.n} {s.items[0]!.n}"
+}
+
+fn read_below(s: Shelf, l: Later) -> text {
+  x = s.items[0]!;
+  run_below(l);
+  "{x.n} {s.items[0]!.n}"
+}
+
+fn read_deep(s: Shelf, l: Later) -> text {
+  x = s.items[0]!;
+  run_deep(l, 3);
+  "{x.n} {s.items[0]!.n}"
+}
+
+fn read_one_of(s: Shelf, f: fn(integer), g: fn(integer)) -> text {
+  x = s.items[0]!;
+  run_one_of(f, g, false);
+  "{x.n} {s.items[0]!.n}"
+}
+
+fn read_counted(s: Shelf, l: Later) -> text {
+  x = s.items[0]!;
+  a = count(l) + x.n;
+  run(l);
+  "{a} {x.n} {s.items[0]!.n}"
+}
+
+fn read_own(o: Own) -> text {
+  x = o.items[0]!;
+  run_own(o);
+  "{x.n} {o.items[0]!.n}"
+}
+
+fn read_stepped(s: Shelf, it: iterator<integer>) -> text {
+  x = s.items[0]!;
+  a = step(it);
+  "{x.n} {s.items[0]!.n} {a}"
+}
+
+fn test_a_function_value_in_a_record() {
+  s = shelf();
+  r = read_run(s, Later { f: fn(n: integer) { s.items[0].n = n; }, n: 77 });
+  assert(r == "1 77", "the value at the bind, got {r}");
+}
+
+fn test_one_call_further() {
+  s = shelf();
+  r = read_below(s, Later { f: fn(n: integer) { s.items[0].n = n; }, n: 77 });
+  assert(r == "1 77", "the value at the bind, got {r}");
+}
+
+fn test_below_a_recursion() {
+  s = shelf();
+  r = read_deep(s, Later { f: fn(n: integer) { s.items[0].n = n; }, n: 77 });
+  assert(r == "1 77", "the value at the bind, got {r}");
+}
+
+fn test_a_local_given_two_functions() {
+  s = shelf();
+  r = read_one_of(s, fn(n: integer) { s.items[1].n = n; }, fn(n: integer) { s.items[0].n = n; });
+  assert(r == "1 77", "the value at the bind, got {r}");
+}
+
+fn test_read_by_one_call_and_run_by_the_next() {
+  s = shelf();
+  r = read_counted(s, Later { f: fn(n: integer) { s.items[0].n = n; }, n: 77 });
+  assert(r == "78 1 77", "the value at the bind, got {r}");
+}
+
+fn test_in_the_record_itself() {
+  s = shelf();
+  o = Own { items: s.items, f: fn(n: integer) { assert(n > 0, "{n}"); } };
+  o.f = fn(n: integer) { o.items[0].n = n; };
+  r = read_own(o);
+  assert(r == "1 77", "the value at the bind, got {r}");
+}
+
+fn test_a_generator() {
+  s = shelf();
+  r = read_stepped(s, writes(s));
+  assert(r == "1 77 5", "the value at the bind, got {r}");
+}
