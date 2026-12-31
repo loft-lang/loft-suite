@@ -1,0 +1,125 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// A call that hands its argument back (`ident(R { … })!`), checked by `!` or `?? return` and given a
+// name, leaves one owner of the record: the name (`@FR-H-FreeTwice`, `@FR-H-Move`, loft#3589).
+//
+// AXES MOVED: where the call stands (the value, an arm, a default, inside another such call); the
+//   arm beside it (a literal, a name, a call that may answer null, one that may answer a record
+//   of its own); one discharge or two; the first bind of a name, a later one, one in a loop; a
+//   struct, an enum whose variants hold fields, a member of a tuple.
+// AXES HELD: the call under test answers its argument itself, on every path; the record has text.
+//
+// @falsified-at: 0a1dcdde88 — interpret and native: every test function stops with "a store
+//   was freed twice".
+// CHANNEL: the stop of a second release, and the leak check; the assertions hold the values.
+// ARMED: a record is made after each use, so one released early would be written over.
+// WITNESS: `chosen` runs the literal's arm and the call's arm in one loop.
+// HOLDS: `LOFT_NO_DISCHARGED_LITERAL_MOVE=1` brings the second release back.
+// @catches: LOFT_NO_DISCHARGED_LITERAL_MOVE
+
+struct R { id: integer, s: text }
+enum E { A { id: integer, s: text }, B { t: text } }
+
+fn ident(r: R) -> R { r }
+fn same(e: E) -> E { e }
+fn or_own(r: R) -> R { if r.id > 5 { r } else { R { id: r.id + 50, s: "own" } } }
+fn mk(i: integer, yes: boolean) -> R? { if yes { R { id: i, s: "made" } } else { null } }
+
+fn plain(i: integer) -> text {
+  t = ident(R { id: i, s: "p" })!;
+  z = R { id: 70, s: "later" };
+  "{t.id}{t.s}{z.id}"
+}
+
+fn or_return(i: integer) -> integer {
+  t = (if i > 2 { ident(R { id: i, s: "r" }) } else { null }) ?? return 9;
+  z = R { id: 70, s: "later" };
+  t.id + z.id
+}
+
+fn chosen() -> integer {
+  total = 0;
+  for i in [7, 3, 9] {
+    t = (if i > 5 { R { id: i, s: "l" } } else { ident(R { id: i, s: "c" }) })!;
+    t.id += 100;
+    total = total * 1000 + t.id;
+  }
+  total
+}
+
+fn a_default() -> integer {
+  total = 0;
+  for i in [4, 6] {
+    t = mk(i, i > 5) ?? ident(R { id: 9, s: "d" })!;
+    total = total * 10 + t.id;
+  }
+  total
+}
+
+fn beside_a_name() -> text {
+  y = R { id: 11, s: "y" };
+  r = "";
+  for i in [7, 3] {
+    t = (if i > 5 { y } else { ident(R { id: i, s: "c" }) })!;
+    t.id += 100;
+    r += "{t.id} ";
+    u = (if i > 5 { ident(y) } else { R { id: i, s: "l" } })!;
+    u.id += 200;
+    r += "{u.id} ";
+  }
+  "{r}{y.id}"
+}
+
+fn asked_twice(i: integer) -> integer {
+  t = (ident(ident(R { id: i, s: "n" })!)!)!;
+  u = (ident(t))!;
+  u.id += 1;
+  t.id * 100 + u.id
+}
+
+fn rebound() -> integer {
+  t = ident(R { id: 1, s: "a" })!;
+  total = t.id;
+  t = (if t.id == 1 { ident(R { id: 2, s: "b" }) } else { R { id: 3, s: "c" } })!;
+  total = total * 10 + t.id;
+  t = ident(R { id: 8, s: "d" })!;
+  total * 10 + t.id
+}
+
+fn a_variant(i: integer) -> integer {
+  e = (if i > 5 { A { id: i, s: "v" } } else { same(A { id: i, s: "w" }) })!;
+  match e { A { id } => id, B { t } => len(t) }
+}
+
+fn in_a_tuple(i: integer) -> integer {
+  p = ((if i > 5 { R { id: i, s: "t" } } else { ident(R { id: i, s: "u" }) })!, 3);
+  p.0.id * 10 + p.1
+}
+
+fn beside_a_callee_that_makes_one(i: integer) -> integer {
+  p = ((if i > 5 { ident(R { id: i, s: "t" }) } else { or_own(R { id: i + 1, s: "u" }) })!, 3);
+  p.0.id * 10 + p.1
+}
+
+fn test_the_name_owns_what_the_call_hands_back() {
+  assert(plain(7) == "7p70", "the value");
+  assert(or_return(3) == 73 && or_return(1) == 9, "present and absent");
+  assert(asked_twice(6) == 607, "one such call in another, and a copy of its answer");
+}
+
+fn test_in_an_arm_and_as_a_default() {
+  assert(chosen() == 107103109, "the literal, the call, the literal");
+  assert(a_default() == 96, "the default and the value");
+}
+
+fn test_a_name_beside_the_call_keeps_its_own() {
+  assert(beside_a_name() == "111 211 103 203 11", "the name is copied, not taken");
+}
+
+fn test_a_later_bind_and_other_holders() {
+  assert(rebound() == 128, "each bind releases the record before it");
+  assert(a_variant(7) == 7 && a_variant(3) == 3, "a variant with fields");
+  one = beside_a_callee_that_makes_one(7) * 10000 + beside_a_callee_that_makes_one(3);
+  assert(one == 730543, "the call beside it answers a record of its own");
+  assert(in_a_tuple(7) == 73 && in_a_tuple(3) == 33, "a member of a tuple");
+}
