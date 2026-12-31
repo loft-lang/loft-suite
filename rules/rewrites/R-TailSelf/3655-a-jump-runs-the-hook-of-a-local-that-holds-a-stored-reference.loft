@@ -1,0 +1,115 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-R-TailSelf`, `@FR-H-Drop` — a self-call in tail position that becomes a jump runs the drop hook of a local
+// that holds a stored `reference<T>` once a pass, where the function answers a part of a parameter (loft#3655).
+//
+// Axes it MOVES: how the local is made (a literal, a call, a second value, an absent one, two of them), what the
+// function answers (a field, an element, an integer, a text, a new record), and where the self-call stands (behind
+// `return`, in an `else`, in a match arm, in a loop).
+//
+// @falsified-at: f460269edc — the program does not compile, on both backends (loft#3655)
+//   CHANNEL: internal compiler error.
+//   WITNESS: `Incorrect var __ret_1[65535]`.
+//   HOLDS: nothing.
+//   ARMED: each test asserts what the hook counted, so a hook that did not run, or ran twice, fails.
+
+struct Item { n: integer }
+struct Shelf { one: Item, items: vector<Item> }
+struct Log { k: integer }
+struct Entry { log: reference<Log>, n: integer }
+operator drop(self: Entry) { self.log.k += self.n; }
+
+fn shelf() -> Shelf { Shelf { one: Item { n: 1 }, items: [Item { n: 4 }, Item { n: 5 }] } }
+fn made(l: Log, n: integer) -> Entry { Entry { log: l, n: n } }
+fn maybe(l: Log, n: integer) -> Entry? { if n > 0 { made(l, n) } else { null } }
+
+fn field(s: Shelf, l: Log, depth: integer) -> Item {
+  r = Entry { log: l, n: 3 };
+  assert(r.n == 3, "r");
+  if depth > 0 { return field(s, l, depth - 1); }
+  s.one
+}
+fn element(s: Shelf, l: Log, depth: integer) -> Item {
+  r = made(l, 3);
+  assert(r.n == 3, "r");
+  match depth {
+    0 => s.items[1]!,
+    _ => element(s, l, depth - 1)
+  }
+}
+fn rebound(s: Shelf, l: Log, depth: integer) -> Item {
+  r = made(l, 3);
+  assert(r.n == 3, "r");
+  r = made(l, 4);
+  for i in 0..2 {
+    if depth > i { return rebound(s, l, depth - 1); }
+  }
+  assert(r.n == 4, "r");
+  s.one
+}
+fn absent(s: Shelf, l: Log, depth: integer) -> Item {
+  r = maybe(l, depth);
+  q = made(l, 10);
+  assert(q.n == 10 && (r == null) == (depth == 0), "r");
+  if depth > 0 { return absent(s, l, depth - 1); }
+  s.one
+}
+fn count(l: Log, depth: integer) -> integer {
+  r = made(l, 3);
+  if depth > 0 { return count(l, depth - 1); }
+  r.n
+}
+fn word(l: Log, depth: integer) -> text {
+  r = made(l, 3);
+  if depth > 0 { return word(l, depth - 1); }
+  "w{r.n}"
+}
+fn fresh(l: Log, depth: integer) -> Item {
+  r = made(l, 3);
+  if depth > 0 { fresh(l, depth - 1) } else { Item { n: r.n } }
+}
+
+fn test_a_field_is_answered() {
+  s = shelf();
+  for depth in 0..4 {
+    l = Log { k: 0 };
+    v = field(s, l, depth);
+    assert(v.n == 1 && l.k == 3 * (depth + 1), "got {v.n} {l.k} at {depth}");
+  }
+}
+
+fn test_an_element_is_answered() {
+  s = shelf();
+  for depth in 0..4 {
+    l = Log { k: 0 };
+    v = element(s, l, depth);
+    assert(v.n == 5 && l.k == 3 * (depth + 1), "got {v.n} {l.k} at {depth}");
+  }
+}
+
+fn test_a_second_value_and_a_loop() {
+  s = shelf();
+  for depth in 0..4 {
+    l = Log { k: 0 };
+    v = rebound(s, l, depth);
+    assert(v.n == 1 && l.k == 7 * (depth + 1), "got {v.n} {l.k} at {depth}");
+  }
+}
+
+fn test_an_absent_one_beside_another() {
+  s = shelf();
+  l = Log { k: 0 };
+  v = absent(s, l, 3);
+  assert(v.n == 1 && l.k == 46, "got {v.n} {l.k}");
+}
+
+fn test_answers_of_their_own() {
+  l = Log { k: 0 };
+  n = count(l, 2);
+  assert(n == 3 && l.k == 9, "got {n} {l.k}");
+  w = word(l, 2);
+  assert(w == "w3" && l.k == 18, "got {w} {l.k}");
+  i = fresh(l, 2);
+  assert(i.n == 3 && l.k == 27, "got {i.n} {l.k}");
+}
