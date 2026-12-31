@@ -1,0 +1,70 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-H-Free` with `@FR-F-Ret` — an `if` a function answers a list with, where one arm calls a generic and
+// another builds the list: each arm releases the list it made itself.  The generic's arm also released the list
+// of the other arm, which this path never wrote, so the free read whatever stood in that place of the frame.
+//
+// Axes it MOVES: which arm stands first, a third arm (a generic, a literal, one that leaves with a list of a
+// generic, of a plain function or of its own), the same after an earlier `return`, as a `match`, through a local.
+// Axes it HOLDS FIXED: the element, a record without a hook.
+//
+// `keep` is a list of the caller that a wrong free would take; every list is made twice, one beside the other.
+//
+// Cross-backend; `main` runs every cell so the leak gate reads the file.
+//
+// @falsified-at: f5688e67f3 — interpret leaked kt=103 main_vector<Pair>×22 -> clean, native leaked kt=103 main_vector<Pair>×22 -> clean
+//   CHANNEL: the leak count on main; on the line before the cure the ownership checker (`unwritten-free`).
+//   WITNESS: `two`, the shortest; the other nine arms part the same way.  HOLDS: `plain` and `g` by themselves.
+struct Pair { id: integer }
+
+fn mk(id: integer) -> Pair { Pair { id: id } }
+fn g<T>(make: fn(integer) -> T, n: integer) -> vector<T> { if n < 0 { return []; } [make(n), make(n + 1)] }
+fn plain(n: integer) -> vector<Pair> { [mk(n), mk(n + 1)] }
+
+fn ids(xs: vector<Pair>) -> text { out = ""; for x in xs { out += "{x.id},"; } out }
+fn check(got: text, want: text) { assert(got == want, "got {got}, want {want}"); }
+
+fn two(n: integer) -> vector<Pair> { if n == 0 { g(mk, 7) } else { [mk(n), mk(n + 1)] } }
+fn three(n: integer) -> vector<Pair> { if n == 0 { g(mk, 7) } else if n == 1 { g(mk, 1) } else { [mk(n), mk(n + 1)] } }
+fn leaves(n: integer) -> vector<Pair> { if n == 0 { g(mk, 7) } else if n == 1 { return g(mk, 1); } else { [mk(n), mk(n + 1)] } }
+fn leaves_plain(n: integer) -> vector<Pair> { if n == 0 { g(mk, 7) } else if n == 1 { return plain(1); } else { [mk(n), mk(n + 1)] } }
+fn leaves_built(n: integer) -> vector<Pair> { if n == 0 { g(mk, 7) } else if n == 1 { return [mk(1)]; } else { [mk(n), mk(n + 1)] } }
+fn left_before(n: integer) -> vector<Pair> { if n == 1 { return g(mk, 1); } if n == 0 { g(mk, 7) } else { [mk(n), mk(n + 1)] } }
+fn built_first(n: integer) -> vector<Pair> { if n == 0 { [mk(n), mk(n + 1)] } else if n == 1 { return g(mk, 1); } else { g(mk, 7) } }
+fn two_built(n: integer) -> vector<Pair> { if n == 0 { g(mk, 7) } else if n == 1 { [mk(9)] } else { [mk(n), mk(n + 1)] } }
+fn matched(n: integer) -> vector<Pair> { match n { 0 => g(mk, 7), 1 => { return g(mk, 1); }, _ => [mk(n), mk(n + 1)] } }
+fn bound(n: integer) -> vector<Pair> { x = if n == 0 { g(mk, 7) } else if n == 1 { return g(mk, 1); } else { [mk(n), mk(n + 1)] }; x }
+
+// `f` for 0 to 2, each list beside the next one and beside a list of this frame.
+fn run(f: fn(integer) -> vector<Pair>) -> text {
+  keep = [mk(50), mk(51)];
+  out = "";
+  for k in 0..2 { a = f(k); b = f(k + 1); out += "{ids(a)}{ids(b)} "; }
+  "{out}{ids(keep)}"
+}
+
+fn an_arm_beside_a_built_list() {
+  check(run(two), "7,8,1,2, 1,2,2,3, 50,51,");
+  check(run(three), "7,8,1,2, 1,2,2,3, 50,51,");
+  check(run(two_built), "7,8,9, 9,2,3, 50,51,");
+  check(run(built_first), "0,1,1,2, 1,2,7,8, 50,51,");
+}
+
+fn an_arm_that_leaves() {
+  check(run(leaves), "7,8,1,2, 1,2,2,3, 50,51,");
+  check(run(leaves_plain), "7,8,1,2, 1,2,2,3, 50,51,");
+  check(run(leaves_built), "7,8,1, 1,2,3, 50,51,");
+  check(run(left_before), "7,8,1,2, 1,2,2,3, 50,51,");
+}
+
+fn a_match_and_a_local() {
+  check(run(matched), "7,8,1,2, 1,2,2,3, 50,51,");
+  check(run(bound), "7,8,1,2, 1,2,2,3, 50,51,");
+}
+
+fn main() {
+  an_arm_beside_a_built_list();
+  an_arm_that_leaves();
+  a_match_and_a_local();
+}
