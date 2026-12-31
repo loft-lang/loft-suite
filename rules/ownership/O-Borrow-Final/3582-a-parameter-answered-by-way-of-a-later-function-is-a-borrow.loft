@@ -1,0 +1,104 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @catches: LOFT_NO_LATE_BORROWS
+//
+// `@FR-O-Borrow-Final` (loft#3582) — a function whose answer is its parameter, by way of a
+// function declared below it in the same circle of calls, answers a BORROW of that parameter,
+// and a caller declared above both knows it.  Pass 1 read `pick` before `back`, wrote down that
+// `pick` answers only fresh records, and `wrap`'s caller copied the answer and freed it: the
+// record it freed was an element of the list it had just read.
+//
+// Every value by hand.  `pick` builds a span again and hands anything else to `back`, which
+// answers it as it is, so `wrap(u, 1)` equals `u` and leaves `u` alone.  `x` is made after the
+// call: it is what the freed record's place would be used for.
+//
+// Axes this file MOVES:  the circle (three functions, four with the borrow two calls down), the
+//                        type (a struct-enum, a list of records), what is done with the answer
+//                        (built into a new record, given back to the argument, walked), backends.
+// Axes it HOLDS FIXED:   the borrower above its callee; one file; the parameter is the first.
+//
+// @falsified-at: 914486d439 — interpret 2 failed -> 0, native: the first assertion -> 0
+//   CHANNEL: the asserts, and "a store was freed twice".
+//   ARMED: no instrument; `LOFT_STRICT_STORES=1` names the use after free as well.
+//   WITNESS: "the list keeps its record: L91", where `u` holds `L1`: the freed place holds `x`.
+//   HOLDS: a leaf over 50, the answer given back to its argument, and the walk over it pass on both.
+
+enum N { Leaf { v: integer }, Span { inner: vector<N>, w: integer } }
+
+fn show(n: N) -> text {
+  match n { Leaf { v } => "L{v}", Span { inner, w } => "S{w}({show(inner[0]!)})", _ => "-" }
+}
+
+// Three functions: `pick` -> `back`, where `back` may call on through `again`.
+fn wrap(p: N, k: integer) -> N { pick(p, k) }
+
+fn pick(p: N, k: integer) -> N {
+  match p { Span { inner, w } => { return Span { inner: [wrap(inner[0]!, k)], w: w }; }, _ => {} }
+  match p { Leaf { v } => if v > 50 { Leaf { v: v + 1 } } else { back(p, k) }, _ => back(p, k) }
+}
+
+fn back(p: N, k: integer) -> N { if k == 2 { return again(p, k + 1); } p }
+
+fn again(p: N, k: integer) -> N {
+  l = Leaf { v: k };
+  m = pick(l, k);
+  if show(m) == "" { return m; }
+  p
+}
+
+fn test_a_record_built_from_the_answer() {
+  u = Span { inner: [Leaf { v: 1 }], w: 20 };
+  a = wrap(u, 1);
+  x = Leaf { v: 91 };
+  assert(show(u) == "S20(L1)", "the list keeps its record: {show(u)}");
+  assert(show(a) == "S20(L1)", "the copy equals it: {show(a)}");
+  assert(show(x) == "L91", "a record made after: {show(x)}");
+}
+
+fn test_one_call_further_down() {
+  // k == 2: `back` goes on to `again`, which answers its parameter.
+  u = Span { inner: [Span { inner: [Leaf { v: 7 }], w: 10 }], w: 20 };
+  a = wrap(u, 2);
+  x = Leaf { v: 91 };
+  assert(show(u) == "S20(S10(L7))", "both levels are kept: {show(u)}");
+  assert(show(a) == "S20(S10(L7))", "both levels are copied: {show(a)}");
+  assert(show(x) == "L91", "a record made after: {show(x)}");
+}
+
+fn test_a_leaf_the_function_builds_itself() {
+  u = Span { inner: [Leaf { v: 60 }], w: 3 };
+  a = wrap(u, 1);
+  assert(show(u) == "S3(L60)", "the argument is unchanged: {show(u)}");
+  assert(show(a) == "S3(L61)", "a leaf over 50 is built anew: {show(a)}");
+}
+
+// The answer stays a borrow: a copy would be built in the caller's own variable while it is read.
+struct R { n: integer }
+
+fn of(p: vector<R>, k: integer) -> vector<R> { later(p, k) }
+
+fn later(p: vector<R>, k: integer) -> vector<R> { if k == 95 { return of(p, k - 1); } p }
+
+fn test_an_answer_given_back_to_the_argument() {
+  s = [R { n: 1 }, R { n: 2 }];
+  s = of(s, 3);
+  assert(len(s) == 2, "the list is itself: {len(s)}");
+  s = of(s, 95);
+  assert(len(s) == 2 && s[0]!.n == 1 && s[1]!.n == 2, "and again, one call further: {len(s)}");
+}
+
+fn test_a_walk_over_the_answer() {
+  s = [R { n: 1 }, R { n: 2 }];
+  t = 0;
+  for x in of(s, 3) { t += x.n * 10; }
+  assert(t == 30, "each element once: {t}");
+  assert(len(s) == 2, "the list stands: {len(s)}");
+}
+
+fn main() {
+  test_a_record_built_from_the_answer();
+  test_one_call_further_down();
+  test_a_leaf_the_function_builds_itself();
+  test_an_answer_given_back_to_the_argument();
+  test_a_walk_over_the_answer();
+}

@@ -1,0 +1,89 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3281, `@FR-I-For` — a key range or a partial key evaluates its source once, before the first
+// round (`for x in mk(c).a[1..9]`), as a walk over the whole collection does.  Every step read the source
+// again: a call ran once a step, and `v[i]!.a[1..9]` went on in another collection when the body moved `i`.
+//
+// Axes it MOVES: the collection (a `sorted`, an `index`, a `spatial`, a `hash`), what answers it (a call, a
+// call's field, an element, a branch), the range (both bounds, either open, none, a partial key, reversed),
+// and the loop (a `for`, a comprehension, a format hole, one inside another).
+//
+// Cross-backend; `main` runs every cell so the leak gate reads the file.
+//
+// @falsified-at: f5688e67f3 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 1 assertion failures -> 0
+// HOLDS: fixed are integer keys, and records with no drop hook (`H-FreeTwice` has those).
+struct P { k: integer }
+struct Q { k: integer, n: integer }
+struct G { x: integer, y: integer }
+struct T { a: sorted<P[k]>, i: index<Q[k, n]> }
+struct Ctr { calls: integer }
+
+fn mk(c: Ctr, n: integer) -> T {
+  c.calls += 1;
+  T { a: [P { k: n + 1 }, P { k: n + 2 }, P { k: n + 9 }], i: [Q { k: 1, n: n + 4 }, Q { k: 1, n: n + 5 }, Q { k: 2, n: n + 6 }] }
+}
+fn bare(c: Ctr) -> index<Q[k, n]> { c.calls += 1; [Q { k: 1, n: 4 }, Q { k: 1, n: 5 }, Q { k: 2, n: 6 }] }
+fn grid(c: Ctr) -> spatial<G[x, y]> { c.calls += 1; [G { x: 1, y: 1 }, G { x: 2, y: 2 }, G { x: 9, y: 9 }] }
+fn marks(c: Ctr) -> hash<P[k]> { c.calls += 1; [P { k: 1 }, P { k: 2 }] }
+fn bound(c: Ctr, n: integer) -> integer { c.calls += 1; n }
+
+fn test_a_call_runs_once() {
+  a = Ctr {}; s = ""; for p in mk(a, 0).a[1..9] { s += "{p.k} "; }
+  assert(a.calls == 1 && s == "1 2 ", "both bounds: {a.calls} runs, {s}");
+  b = Ctr {}; s = ""; for p in mk(b, 0).a[2..] { s += "{p.k} "; }
+  assert(b.calls == 1 && s == "2 9 ", "open to the right: {b.calls} runs, {s}");
+  c = Ctr {}; s = ""; for p in mk(c, 0).a[..9] { s += "{p.k} "; }
+  assert(c.calls == 1 && s == "1 2 ", "open to the left: {c.calls} runs, {s}");
+  d = Ctr {}; s = ""; for p in rev(mk(d, 0).a[1..=9]) { s += "{p.k} "; }
+  assert(d.calls == 1 && s == "9 2 1 ", "reversed: {d.calls} runs, {s}");
+  e = Ctr {}; s = ""; for q in mk(e, 0).i[1] { s += "{q.n} "; }
+  assert(e.calls == 1 && s == "4 5 ", "a partial key: {e.calls} runs, {s}");
+  f = Ctr {}; s = ""; for q in bare(f)[1..=2] { s += "{q.n} "; }
+  assert(f.calls == 1 && s == "4 5 6 ", "the collection itself: {f.calls} runs, {s}");
+  g = Ctr {}; s = ""; for p in mk(g, 0).a[..] { s += "{p.k} "; }
+  assert(g.calls == 1 && s == "1 2 9 ", "no bounds: {g.calls} runs, {s}");
+}
+
+fn test_the_other_spellings() {
+  a = Ctr {}; v = [for p in mk(a, 0).a[1..9] { p.k }];
+  assert(a.calls == 1 && v == [1, 2], "a comprehension: {a.calls} runs, {v}");
+  b = Ctr {}; s = "{for p in mk(b, 0).a[1..9] { p.k }}";
+  assert(b.calls == 1 && s == "[1,2]", "a format hole: {b.calls} runs, {s}");
+  c = Ctr {}; s = ""; for g in grid(c)[(1, 1)..(2, 2)] { s += "{g.x} "; }
+  assert(c.calls == 1 && s == "1 2 ", "a spatial: {c.calls} runs, {s}");
+  d = Ctr {}; n = 0; for p in marks(d) { n += p.k; }
+  assert(d.calls == 1 && n == 3, "a hash: {d.calls} runs, {n}");
+  e = Ctr {}; w = Ctr {}; s = ""; for p in mk(e, 0).a[bound(w, 1)..bound(w, 3)] { s += "{p.k} "; }
+  assert(e.calls == 1 && w.calls == 2 && s == "1 2 ", "bounds of calls: {e.calls} and {w.calls} runs, {s}");
+}
+
+fn test_the_walk_stays_in_its_collection() {
+  c = Ctr {}; v = [mk(c, 0), mk(c, 5)];
+  i = 0; s = ""; for p in v[i]!.a[1..9] { s += "{p.k} "; i = 1; }
+  assert(s == "1 2 ", "the body moves the index: {s}");
+  i = 0; s = ""; for q in v[i]!.i[1] { s += "{q.n} "; i = 1; }
+  assert(s == "4 5 ", "a partial key: {s}");
+  i = 0; l = [for p in v[i]!.a[..] { i = 1; p.k }];
+  assert(l == [1, 2, 9], "a comprehension: {l}");
+  second = false; s = "";
+  for p in (if second { v[1]! } else { v[0]! }).a[1..9] { s += "{p.k} "; second = true; }
+  assert(s == "1 2 ", "a branch: {s}");
+  s = ""; for j in 0..2 { for p in v[j]!.a[..8] { for q in v[1 - j]!.a[7..] { s += "{p.k}:{q.k} "; } } }
+  assert(s == "1:7 1:14 2:7 2:14 6:9 7:9 ", "one inside another: {s}");
+}
+
+fn test_the_body_writes_the_collection() {
+  c = Ctr {}; v = [mk(c, 0)]; i = 0;
+  s = ""; for p in v[i]!.a[1..9] { s += "{p.k} "; if p.k == 1 { p#remove; } }
+  assert(s == "1 2 " && len(v[0]!.a) == 2, "removed: {s}, {len(v[0]!.a)} left");
+  s = ""; for p in v[i]!.a[1..9] { s += "{p.k} "; if p.k == 2 { v[0]!.a += [P { k: 4 }]; } }
+  assert(s == "2 4 ", "added ahead of the walk: {s}");
+}
+
+fn main() {
+  test_a_call_runs_once();
+  test_the_other_spellings();
+  test_the_walk_stays_in_its_collection();
+  test_the_body_writes_the_collection();
+}
