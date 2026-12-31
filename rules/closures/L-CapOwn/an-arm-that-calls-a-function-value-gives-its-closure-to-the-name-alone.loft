@@ -1,0 +1,156 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-L-CapOwn` — `a = if c { h(i) } else { made(7) }`, where `h` is a function value: the closure `h` answers
+// is `a`'s, as the one `made` answers is, and `a` alone releases it.  The arm held it in a place of its own as
+// well, which released it a second time where the function ended.
+//
+// Axes it MOVES: the other arm (a call, a plain function, a second call through `h`, a local's own closure), the form of the choice
+// (an `if`, one in the other, a `match`), one run and a loop, whose pass the local ends with or outlives, and
+// whether every pass takes the same arm.
+// Axes it HOLDS FIXED: the closure captures one record, and `h` is a parameter, which no text resolves.
+//
+// A record is made after each choice: it would take the store of a closure released too early.
+//
+// Cross-backend; `main` runs every cell so the leak gate reads the file.
+//
+// @falsified-at: f5688e67f3 — interpret leaked kt=103 P×42, kt=104 __closure_made_0×42 -> clean, native leaked kt=103 P×42, kt=104 __closure_made_0×42 -> clean
+// CHANNEL: the leak gate on the installed main, a store freed twice with the switch.
+// ARMED: `LOFT_NO_ARM_CLOSURE_BINDING=1` puts the fault back, `LOFT_NO_GIVEN_ON_DECLINE=1` that of a name kept from a loop,
+// `LOFT_NO_CLOSURE_RENULL=1` that of an arm not every pass takes.
+// WITNESS: `beside_a_call`, `a_name_kept_from_a_loop`, `alternating`.
+// HOLDS: `by_name` was right before.
+struct P { a: integer }
+enum E { X, Y }
+
+fn made(n: integer) -> fn() -> integer { p = P { a: n }; fn() -> integer { p.a } }
+fn plain() -> integer { 70 }
+fn check(what: text, got: integer, want: integer) { assert(got == want, "{what}: got {got}, want {want}"); }
+
+fn by_name(c: boolean) -> integer {
+  a = if c { made(2) } else { made(7) };
+  q = P { a: 100 };
+  a() + q.a
+}
+
+fn beside_a_call(h: fn(integer) -> fn() -> integer, c: boolean) -> integer {
+  a = if c { h(2) } else { made(7) };
+  q = P { a: 100 };
+  a() + q.a
+}
+
+fn beside_a_function(h: fn(integer) -> fn() -> integer, c: boolean) -> integer {
+  a = if c { h(2) } else { plain };
+  q = P { a: 100 };
+  a() + q.a
+}
+
+fn both_arms(h: fn(integer) -> fn() -> integer, c: boolean) -> integer {
+  a = if c { h(2) } else { h(3) };
+  q = P { a: 100 };
+  a() + q.a
+}
+
+fn one_in_the_other(h: fn(integer) -> fn() -> integer, c: boolean, d: boolean) -> integer {
+  a = if c { if d { h(2) } else { made(7) } } else { h(3) };
+  q = P { a: 100 };
+  a() + q.a
+}
+
+fn by_match(h: fn(integer) -> fn() -> integer, e: E) -> integer {
+  a = match e { X => { h(2) } Y => { made(7) } };
+  q = P { a: 100 };
+  a() + q.a
+}
+
+fn in_a_loop(h: fn(integer) -> fn() -> integer, c: boolean) -> integer {
+  sum = 0;
+  for i in 0..3 {
+    a = if c { h(i) } else { made(i + 20) };
+    q = P { a: 100 };
+    sum += a() + q.a;
+  }
+  sum
+}
+
+fn kept_from_a_loop(h: fn(integer) -> fn() -> integer, c: boolean) -> integer {
+  a = made(0);
+  for i in 0..3 { a = if c { h(i) } else { made(i + 20) }; }
+  q = P { a: 100 };
+  a() + q.a
+}
+
+fn beside_a_name(h: fn(integer) -> fn() -> integer, c: boolean) -> integer {
+  sum = 0;
+  for i in 0..3 {
+    f = made(i + 20);
+    a = if c { h(i) } else { f };
+    q = P { a: 100 };
+    sum += a() + q.a;
+  }
+  sum
+}
+
+// `a` outlives the pass, so its next assignment releases what `f` gave it, and `f` does not.
+fn a_name_kept_from_a_loop(h: fn(integer) -> fn() -> integer, c: boolean) -> integer {
+  a = made(0);
+  for i in 0..3 {
+    f = made(i + 20);
+    a = if c { h(i) } else { f };
+  }
+  q = P { a: 100 };
+  a() + q.a
+}
+
+// The choice falls the other way from pass to pass: the closure of an arm is released once, though later passes
+// do not take that arm.
+fn alternating(h: fn(integer) -> fn() -> integer, k: integer) -> integer {
+  sum = 0;
+  for i in 0..6 {
+    f = made(i + 20);
+    a = if i % 3 == k { h(i) } else { f };
+    sum += a();
+  }
+  sum
+}
+
+// `a` and its last closure outliving the loop, and an arm that names its closure itself.
+fn alternating_kept(h: fn(integer) -> fn() -> integer, k: integer) -> integer {
+  a = made(0);
+  for i in 0..6 {
+    a = if i % 3 == k { h(i) } else { { o = h(i + 20); o } };
+    r = made(900);
+    q = P { a: r() };
+  }
+  a()
+}
+
+fn main() {
+  check("by name, the first", by_name(true), 102);
+  check("by name, the second", by_name(false), 107);
+  check("beside a call, the value", beside_a_call(made, true), 102);
+  check("beside a call, the call", beside_a_call(made, false), 107);
+  check("beside a function, the value", beside_a_function(made, true), 102);
+  check("beside a function, the function", beside_a_function(made, false), 170);
+  check("both arms, the first", both_arms(made, true), 102);
+  check("both arms, the second", both_arms(made, false), 103);
+  check("one in the other, the first", one_in_the_other(made, true, true), 102);
+  check("one in the other, the second", one_in_the_other(made, true, false), 107);
+  check("one in the other, the third", one_in_the_other(made, false, true), 103);
+  check("match, the first", by_match(made, E.X), 102);
+  check("match, the second", by_match(made, E.Y), 107);
+  check("in a loop, the value", in_a_loop(made, true), 303);
+  check("in a loop, the call", in_a_loop(made, false), 363);
+  check("kept from a loop, the value", kept_from_a_loop(made, true), 102);
+  check("kept from a loop, the call", kept_from_a_loop(made, false), 122);
+  check("beside a name, the value", beside_a_name(made, true), 303);
+  check("beside a name, the name", beside_a_name(made, false), 363);
+  check("a name kept from a loop, the value", a_name_kept_from_a_loop(made, true), 102);
+  check("a name kept from a loop, the name", a_name_kept_from_a_loop(made, false), 122);
+  check("alternating 0", alternating(made, 0), 95);
+  check("alternating 1", alternating(made, 1), 95);
+  check("alternating 2", alternating(made, 2), 95);
+  check("alternating and kept 0", alternating_kept(made, 0), 25);
+  check("alternating and kept 1", alternating_kept(made, 1), 25);
+  check("alternating and kept 2", alternating_kept(made, 2), 5);
+}
