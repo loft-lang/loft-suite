@@ -1,0 +1,98 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A FUNCTION OR A CLOSURE THAT TAKES A LINK TO ONE OF TWO LISTS WRITES THE GROUP (`@FR-Col-Group`,
+// `@FR-L-CapRef`).  `f(w)` with `w = &s.es; if many { w = &s.more; }` writes as its text would on the
+// struct, whichever of the two lists `w` names, and so does a closure that captured `w`.
+//
+// Values hand-computed, from the lists [2, 1, 5].  Moved: how the link is taken (a function, a generic
+// one, one that hands it on, one with a closure, a closure, a closure in a closure) and the write.
+// Held: the element type, one keyed member, a local struct.
+//
+// Cross-backend; `main` runs every case so the leak gate reads the file.
+//
+// @falsified-at: 0a1dcdde88 — interpret and native: a call writes one list alone, and so does a closure in the function called.
+// CHANNEL: the asserts.
+// ARMED: no instrument.
+// WITNESS: "handed over".
+// HOLDS: the closures over a link of the same function.
+
+struct E { k: integer, n: integer = 0 }
+struct S { es: vector<E>, more: vector<E>, by: hash<E[k]> }
+
+fn start() -> S { S { es: [E { k: 2 }, E { k: 1 }, E { k: 5 }] } }
+fn keys(v: vector<E>) -> text { "{[for q in v { q.k }]}" }
+fn state(s: S) -> text { "{keys(s.es)} {keys(s.more)} {len(s.by)} {[for i in 1..9 if s.by[i] != null { i }]}" }
+
+fn add(v: &vector<E>, k: integer) { v += [E { k: k }]; }
+fn put(v: &vector<E>, k: integer) { v.insert(1, E { k: k }); }
+fn both(v: &vector<E>, k: integer) { put(v, k); add(v, k + 1); }
+fn push<T>(v: &vector<T>, x: T) { v += [x]; }
+fn later(v: &vector<E>, k: integer) {
+  c = fn(i: integer) {
+    v.insert(0, E { k: i });
+    v += [E { k: i + 1 }];
+  };
+  c(k);
+}
+
+#test
+fn test_a_function() {
+  s = start();
+  w = &s.es;
+  if len(s.es) == 3 { w = &s.more; }
+  add(w, 3);
+  assert(state(s) == "[2,1,5,3] [2,1,5,3] 4 [1,2,3,5]", "handed over: {state(s)}");
+  both(w, 7);
+  assert(state(s) == "[2,1,5,3,7,8] [2,7,1,5,3,8] 6 [1,2,3,5,7,8]", "handed on: {state(s)}");
+  push(w, E { k: 6 });
+  assert(state(s) == "[2,1,5,3,7,8,6] [2,7,1,5,3,8,6] 7 [1,2,3,5,6,7,8]", "generic: {state(s)}");
+}
+
+#test
+fn test_the_first_list() {
+  s = start();
+  w = &s.es;
+  if len(s.es) == 0 { w = &s.more; }
+  both(w, 7);
+  assert(state(s) == "[2,7,1,5,8] [2,1,5,7,8] 5 [1,2,5,7,8]", "first: {state(s)}");
+}
+
+#test
+fn test_a_closure() {
+  s = start();
+  w = &s.es;
+  if len(s.es) == 3 { w = &s.more; }
+  c = fn(k: integer) { w.insert(0, E { k: k }); };
+  c(3);
+  assert(state(s) == "[2,1,5,3] [3,2,1,5] 4 [1,2,3,5]", "closure: {state(s)}");
+  d = fn(k: integer) {
+    for q in w {
+      if q.k == k { q#remove; }
+    }
+  };
+  d(2);
+  assert(state(s) == "[1,5,3] [3,1,5] 3 [1,3,5]", "a walk in a closure: {state(s)}");
+}
+
+#test
+fn test_a_closure_in_another_and_in_a_function() {
+  s = start();
+  w = &s.es;
+  if len(s.es) == 3 { w = &s.more; }
+  c = fn(k: integer) {
+    d = fn(j: integer) { w.insert(0, E { k: j }); };
+    d(k);
+  };
+  c(3);
+  assert(state(s) == "[2,1,5,3] [3,2,1,5] 4 [1,2,3,5]", "nested: {state(s)}");
+  later(w, 7);
+  assert(state(s) == "[2,1,5,3,7,8] [7,3,2,1,5,8] 6 [1,2,3,5,7,8]", "in a function: {state(s)}");
+}
+
+fn main() {
+  test_a_function();
+  test_the_first_list();
+  test_a_closure();
+  test_a_closure_in_another_and_in_a_function();
+}

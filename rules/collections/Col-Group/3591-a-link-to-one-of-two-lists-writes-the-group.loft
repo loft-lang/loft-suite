@@ -1,0 +1,151 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A LINK THAT MAY NAME EITHER OF TWO LISTS OF ONE STRUCT WRITES THE GROUP (`@FR-Col-Group`,
+// `@FR-B-Ref-Alias`).  `w = &s.es; if many { w = &s.more; }`: which list it is, is not known where the
+// write stands.  A record that enters stands in both lists and in the index, one that leaves is gone
+// from all three.  A place given by a number is a place in the list `w` names; in the other list a
+// record that enters is the last.
+//
+// Values hand-computed, from the lists [2, 1, 5].  Each case runs with the link on the first list and
+// on the second.  Moved: the write (append, insert, remove, a whole element, a walk's removal, a list,
+// a repeat, an empty list, a list made from itself).  Held: the element type, one keyed member, a local struct.
+//
+// Cross-backend; `main` runs every case so the leak gate reads the file.
+//
+// @falsified-at: 0a1dcdde88 — interpret: an insert, a removal, a whole element, a walk, a list and a list made
+//   from itself; native refuses the file, for the repeat.
+// CHANNEL: the asserts.
+// ARMED: no instrument.
+// WITNESS: "insert first".
+// HOLDS: the plain append, and a removal or a whole element where the last bind made is the one in force.
+
+struct E { k: integer, n: integer = 0 }
+struct S { es: vector<E>, more: vector<E>, by: hash<E[k]> }
+
+fn start() -> S { S { es: [E { k: 2 }, E { k: 1 }, E { k: 5 }] } }
+fn keys(v: vector<E>) -> text { "{[for q in v { q.k }]}" }
+
+// The two lists, how many records the index has, and those of the keys 1 to 8 it finds.
+fn state(s: S) -> text { "{keys(s.es)} {keys(s.more)} {len(s.by)} {[for i in 1..9 if s.by[i] != null { i }]}" }
+
+#test
+fn test_an_append() {
+  for many in [false, true] {
+    s = start();
+    w = &s.es;
+    if many { w = &s.more; }
+    w += [E { k: 3 }];
+    assert(state(s) == "[2,1,5,3] [2,1,5,3] 4 [1,2,3,5]", "append {many}: {state(s)}");
+  }
+}
+
+#test
+fn test_an_insert() {
+  s = start();
+  w = &s.es;
+  if len(s.es) == 0 { w = &s.more; }
+  w.insert(1, E { k: 3 });
+  assert(state(s) == "[2,3,1,5] [2,1,5,3] 4 [1,2,3,5]", "insert first: {state(s)}");
+  t = start();
+  v = &t.es;
+  if len(t.es) == 3 { v = &t.more; }
+  v.insert(1, E { k: 3 });
+  assert(state(t) == "[2,1,5,3] [2,3,1,5] 4 [1,2,3,5]", "insert second: {state(t)}");
+}
+
+#test
+fn test_a_removal_takes_the_place_of_the_named_list() {
+  // The lists have an order of their own once a record was put in the middle of one.
+  for many in [false, true] {
+    s = start();
+    w = &s.es;
+    if many { w = &s.more; }
+    w.insert(0, E { k: 7 });
+    assert(w.remove(1), "a record stood there");
+    left = if many { "[1,5,7] [7,1,5] 3 [1,5,7]" } else { "[7,1,5] [1,5,7] 3 [1,5,7]" };
+    assert(state(s) == left, "remove {many}: {state(s)}");
+    assert(!w.remove(9), "none stands there");
+    assert(state(s) == left, "remove past the end {many}: {state(s)}");
+  }
+}
+
+#test
+fn test_a_whole_element_is_filed_again() {
+  for many in [false, true] {
+    s = start();
+    w = &s.es;
+    if many { w = &s.more; }
+    w[0] = E { k: 7 };
+    filed = if many { "[1,5,7] [7,1,5] 3 [1,5,7]" } else { "[7,1,5] [1,5,7] 3 [1,5,7]" };
+    assert(state(s) == filed, "element {many}: {state(s)}");
+    w[1].n = 4;
+    assert(s.by[1].n == 4, "one record {many}: {s.by[1]}");
+  }
+}
+
+#test
+fn test_a_walk_removes_through_it() {
+  for many in [false, true] {
+    s = start();
+    w = &s.es;
+    if many { w = &s.more; }
+    for q in w {
+      if q.k != 1 { q#remove; }
+    }
+    assert(state(s) == "[1] [1] 1 [1]", "walk {many}: {state(s)}");
+  }
+}
+
+#test
+fn test_many_at_once() {
+  for many in [false, true] {
+    s = start();
+    other = [E { k: 6 }, E { k: 8 }];
+    w = &s.es;
+    if many { w = &s.more; }
+    w += other;
+    assert(state(s) == "[2,1,5,6,8] [2,1,5,6,8] 5 [1,2,5,6,8]", "a list {many}: {state(s)}");
+    w += [E { k: 3 }; 0];
+    assert(state(s) == "[2,1,5,6,8] [2,1,5,6,8] 5 [1,2,5,6,8]", "none {many}: {state(s)}");
+    w = [];
+    assert(state(s) == "[] [] 0 []", "empty {many}: {state(s)}");
+  }
+}
+
+#test
+fn test_a_list_made_from_itself() {
+  s = start();
+  one = &s.es;
+  one = [E { k: 4 }] + one;
+  assert(state(s) == "[4,2,1,5] [4,2,1,5] 4 [1,2,4,5]", "a link to one list: {state(s)}");
+  for many in [false, true] {
+    t = start();
+    w = &t.es;
+    if many { w = &t.more; }
+    w = [E { k: 4 }] + w;
+    assert(state(t) == "[4,2,1,5] [4,2,1,5] 4 [1,2,4,5]", "a link to either {many}: {state(t)}");
+  }
+}
+
+#test
+fn test_the_records_of_another_value_stay() {
+  s = start();
+  t = start();
+  w = &s.es;
+  if len(s.es) == 3 { w = &s.more; }
+  w.insert(0, E { k: 7 });
+  w[1] = E { k: 8 };
+  assert(state(t) == "[2,1,5] [2,1,5] 3 [1,2,5]", "the other value: {state(t)}");
+}
+
+fn main() {
+  test_an_append();
+  test_an_insert();
+  test_a_removal_takes_the_place_of_the_named_list();
+  test_a_whole_element_is_filed_again();
+  test_a_walk_removes_through_it();
+  test_many_at_once();
+  test_a_list_made_from_itself();
+  test_the_records_of_another_value_stay();
+}
