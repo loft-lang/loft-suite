@@ -1,0 +1,173 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// @FR-L-CapOwn @FR-H-Drop — a record made in an inner block, whose field holds a closure over a local of the function,
+// borrows that local: the block's end runs the record's drop hook and leaves the local alone, and the function releases
+// it once, at its own end.  A drop hook on the record's type changes nothing of that (loft#3629).
+//
+// Axes this file MOVES:  where the record is made (a block, an arm of `if`, an arm of `match`, two blocks deep, a loop,
+//                        two blocks in a row, a block a `return` leaves, filled twice in one block); what the closure
+//                        captures (a record, a list, both, a record of the block beside one of the function).
+// Axes it HOLDS FIXED:   the closure is written in the literal; the type of the record has a hook of its own; the record
+//                        is bound to a local of the block and stays there.
+//
+// @catches: LOFT_NO_BUILT_RECORDS_ONLY — the block's end releases what the closure captured, and the function reads it.
+//
+// @ARMED: LOFT_POISON=1 LOFT_LEAK_CHECK=1 LOFT_NATIVE_LEAK_CHECK=1 LOFT_STRICT_STORES=1
+// @falsified-at: f460269edc — `test_block`, `test_two_deep` and `test_loop` fail on both backends: the function
+//   reads a released store.
+//   CHANNEL: the value read after the block, and the hooks' own trace, both hand-computed.
+// WITNESS: the other tests are right on that build.
+// HOLDS: each hook runs once.
+
+struct Log { s: text }
+struct Shelf { n: integer }
+struct Guard { g: fn() -> integer, id: integer, log: reference<Log> }
+operator drop(self: Guard) { self.log.s += "{self.id} "; }
+struct Plain { g: fn() -> integer, id: integer }
+enum Pick { Left { n: integer }, Right { n: integer } }
+
+fn test_block() {
+  log = Log { s: "" };
+  s = Shelf { n: 11 };
+  {
+    gd = Guard { g: fn() -> integer { s.n }, id: 1, log: log };
+    assert(gd.g() == 11, "in the block {gd.g()}");
+  }
+  assert(s.n == 11, "after the block {s.n}");
+  assert(log.s == "1 ", "hooks {log.s}");
+}
+
+fn test_arms() {
+  log = Log { s: "" };
+  s = Shelf { n: 12 };
+  p: Pick = Right { n: 5 };
+  if s.n > 3 {
+    gd = Guard { g: fn() -> integer { s.n }, id: 1, log: log };
+    assert(gd.g() == 12, "in the arm {gd.g()}");
+  }
+  assert(s.n == 12, "after the if {s.n}");
+  match p {
+    Left { n } => { assert(n == 0, "the other arm") },
+    Right { n } => {
+      gm = Guard { g: fn() -> integer { s.n }, id: 2, log: log };
+      assert(gm.g() + n == 17, "in the match {gm.g()}");
+    }
+  }
+  assert(s.n == 12, "after the match {s.n}");
+  assert(log.s == "1 2 ", "hooks {log.s}");
+}
+
+fn test_two_deep() {
+  log = Log { s: "" };
+  s = Shelf { n: 13 };
+  {
+    {
+      gd = Guard { g: fn() -> integer { s.n }, id: 1, log: log };
+      assert(gd.g() == 13, "inside {gd.g()}");
+    }
+    assert(s.n == 13, "one block out {s.n}");
+  }
+  assert(s.n == 13, "two blocks out {s.n}");
+  assert(log.s == "1 ", "hooks {log.s}");
+}
+
+fn test_loop() {
+  log = Log { s: "" };
+  s = Shelf { n: 14 };
+  for i in 1..4 {
+    gd = Guard { g: fn() -> integer { s.n }, id: i, log: log };
+    assert(gd.g() == 14, "pass {i}: {gd.g()}");
+  }
+  assert(s.n == 14, "after the loop {s.n}");
+  assert(log.s == "1 2 3 ", "hooks {log.s}");
+}
+
+fn test_two_blocks() {
+  log = Log { s: "" };
+  s = Shelf { n: 15 };
+  {
+    gd = Guard { g: fn() -> integer { s.n }, id: 1, log: log };
+    assert(gd.g() == 15, "the first {gd.g()}");
+  }
+  {
+    ge = Guard { g: fn() -> integer { s.n + 1 }, id: 2, log: log };
+    assert(ge.g() == 16, "the second {ge.g()}");
+  }
+  assert(s.n == 15, "after both {s.n}");
+  assert(log.s == "1 2 ", "hooks {log.s}");
+}
+
+fn test_filled_twice() {
+  log = Log { s: "" };
+  s = Shelf { n: 16 };
+  {
+    gd = Guard { g: fn() -> integer { s.n }, id: 1, log: log };
+    assert(gd.g() == 16, "the first value {gd.g()}");
+    gd = Guard { g: fn() -> integer { s.n + 1 }, id: 2, log: log };
+    assert(gd.g() == 17, "the second value {gd.g()}");
+  }
+  assert(s.n == 16, "after the block {s.n}");
+  assert(log.s == "1 2 ", "hooks {log.s}");
+}
+
+fn leaves(early: boolean, log: const Log) -> integer {
+  s = Shelf { n: 17 };
+  if early {
+    gd = Guard { g: fn() -> integer { s.n }, id: 1, log: log };
+    return gd.g() + s.n;
+  }
+  s.n
+}
+
+fn test_leaves() {
+  log = Log { s: "" };
+  assert(leaves(true, log) == 34, "left early");
+  assert(log.s == "1 ", "hooks {log.s}");
+  assert(leaves(false, log) == 17, "went on");
+  assert(log.s == "1 ", "no hook {log.s}");
+}
+
+fn test_captures() {
+  log = Log { s: "" };
+  s = Shelf { n: 18 };
+  v = [3, 4, 5];
+  {
+    gd = Guard { g: fn() -> integer { len(v) }, id: 1, log: log };
+    assert(gd.g() == 3, "a list {gd.g()}");
+  }
+  assert(len(v) == 3 and v[2]! == 5, "the list after {v}");
+  {
+    gb = Guard { g: fn() -> integer { s.n + len(v) }, id: 2, log: log };
+    assert(gb.g() == 21, "both {gb.g()}");
+  }
+  assert(s.n == 18 and v[0]! == 3, "both after {s.n} {v}");
+  {
+    q = Shelf { n: 5 };
+    gq = Guard { g: fn() -> integer { s.n + q.n }, id: 3, log: log };
+    assert(gq.g() == 23, "one of the block {gq.g()}");
+  }
+  assert(s.n == 18, "after the block's own {s.n}");
+  assert(log.s == "1 2 3 ", "hooks {log.s}");
+}
+
+fn own_scope(log: const Log) -> integer {
+  s = Shelf { n: 19 };
+  gd = Guard { g: fn() -> integer { s.n }, id: 1, log: log };
+  gd.g() + s.n
+}
+
+fn test_own_scope() {
+  log = Log { s: "" };
+  assert(own_scope(log) == 38, "in the function's own scope");
+  assert(log.s == "1 ", "hooks {log.s}");
+}
+
+fn test_no_hook() {
+  s = Shelf { n: 20 };
+  {
+    p = Plain { g: fn() -> integer { s.n }, id: 1 };
+    assert(p.g() == 20, "in the block {p.g()}");
+  }
+  assert(s.n == 20, "after the block {s.n}");
+}

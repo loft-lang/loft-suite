@@ -1,0 +1,198 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-E-Place-Held` — an element of a list in what a `-> &T` call answers is handed to a function that
+// answers a list, a record or a choice.  The function fills the buffer its answer goes to
+// (`@FR-O-Buffer`), which moves nothing of the caller's, so it reads the element in place; one that
+// also moves the element's list reads it as it was at the call.
+//
+// Axes it MOVES: what the function answers (a list of numbers, of records, a choice), whether it
+// moves the list (not, by the path, under a name of its own, through a capture), and how the element
+// gets there (an argument, a link, a name, a function value, through a second function).
+//
+// @falsified-at: 73c4929ba5 — five tests fail on both backends: the function reads a copy (loft#3626)
+//   CHANNEL: assertion.
+//   WITNESS: `one place, two names, got [2,2]` for 77.
+//   HOLDS: the choice, the plain names and the tests of a moved list, right there on a copy.
+//   ARMED: the element is written by its path inside the function; both lists grow by turns, so each
+//   fills the room the other left.
+//   The copy that stays: with the question "does it move the list" answered no, the tests of a list
+//   moved by the path and under a name of its own fail; with it answered no for a capture, the
+//   test of the closure that moves its list fails.  The tests with a plain NAME for the element
+//   (`x = def(e, 0).list[1]!`) stay right then: the name has a copy of its own (`@FR-B-Copy`), so
+//   they guard the value and not that question.
+
+struct V { n: integer, t: text }
+struct D { id: integer, list: vector<V> }
+struct E { defs: vector<D>, log: vector<integer> }
+enum C { Some { v: V, k: integer }, Nothing }
+
+fn def(e: E, n: integer) -> &D {
+  e.defs[n]!
+}
+
+fn mk() -> E {
+  E { defs: [D { id: 1, list: [V { n: 1, t: "a" }, V { n: 2, t: "bb" }] }, D { id: 2, list: [V { n: 5, t: "e" }] }] }
+}
+
+// Moves both records' lists, by turns, so each fills the room the other left.
+fn grow_lists(e: E) {
+  for i in 0..120 {
+    e.defs[i % 2]!.list += [V { n: 800 + i, t: "y{i}" }];
+  }
+}
+
+// The same, under a name of its own.
+fn grow_named(e: E) {
+  for r in 0..4 {
+    for d in e.defs {
+      for i in 0..30 {
+        d.list += [V { n: 800 + r * 100 + i, t: "y{i}" }];
+      }
+    }
+  }
+}
+
+// Each writes the element by its path, moves nothing, and answers what it reads of the element
+// in a value it builds itself.
+fn a_list(e: E, v: V) -> vector<integer> {
+  e.defs[0]!.list[1]!.n = 77;
+  out: vector<integer> = [];
+  out += [v.n, len(v.t)];
+  out
+}
+
+fn records(e: E, v: V) -> vector<V> {
+  e.defs[0]!.list[1]!.n = 77;
+  out: vector<V> = [];
+  for i in 0..2 {
+    out += [V { n: v.n + i, t: v.t }];
+  }
+  out
+}
+
+fn a_choice(e: E, v: V) -> C {
+  e.defs[0]!.list[1]!.n = 77;
+  w = V { n: v.n, t: v.t };
+  Some { v: w, k: v.n + 1 }
+}
+
+fn a_list_of_a_list(e: E, v: V) -> vector<integer> {
+  out = a_list(e, v);
+  out += [v.n];
+  out
+}
+
+fn test_a_function_that_answers_a_list() {
+  e = mk();
+  r = a_list(e, def(e, 0).list[1]!);
+  assert(r == [77, 2], "one place, two names, got {r}");
+}
+
+fn test_a_function_that_answers_a_list_of_records() {
+  e = mk();
+  r = records(e, def(e, 0).list[1]!);
+  assert(len(r) == 2 && r[0]!.n == 77 && r[1]!.n == 78 && r[1]!.t == "bb", "one place, two names, got {r}");
+}
+
+fn test_a_function_that_answers_a_choice() {
+  e = mk();
+  got = 0;
+  match a_choice(e, def(e, 0).list[1]!) {
+    Some { v, k } => { got = v.n * 100 + k; },
+    Nothing => {}
+  }
+  assert(got == 7778, "one place, two names, got {got}");
+}
+
+fn test_two_functions_deep() {
+  e = mk();
+  r = a_list_of_a_list(e, def(e, 0).list[1]!);
+  assert(r == [77, 2, 77], "one place, two names, got {r}");
+}
+
+fn test_a_link_bound_to_the_element() {
+  e = mk();
+  x = &def(e, 0).list[1]!;
+  r = a_list(e, x);
+  assert(r == [77, 2] && x.n == 77, "a link names the place, got {r} and {x.n}");
+}
+
+fn test_a_function_value() {
+  e = mk();
+  g = a_list;
+  r = g(e, def(e, 0).list[1]!);
+  assert(r == [77, 2], "one place, two names, got {r}");
+}
+
+fn test_a_name_keeps_the_value_at_its_bind() {
+  e = mk();
+  x = def(e, 0).list[1]!;
+  r = a_list(e, x);
+  assert(r == [2, 2] && x.n == 2, "a plain bind is a copy, got {r} and {x.n}");
+}
+
+fn grows_and_answers(e: E, v: V) -> vector<integer> {
+  grow_lists(e);
+  out: vector<integer> = [];
+  out += [v.n, len(v.t)];
+  out
+}
+
+fn grows_under_a_name(e: E, v: V) -> vector<integer> {
+  out: vector<integer> = [];
+  for r in 0..4 {
+    for d in e.defs {
+      for i in 0..30 {
+        d.list += [V { n: 800 + r * 100 + i, t: "y{i}" }];
+      }
+    }
+    out += [v.n * 10 + len(v.t)];
+  }
+  out
+}
+
+fn test_one_that_also_moves_the_list() {
+  e = mk();
+  r = grows_and_answers(e, def(e, 0).list[1]!);
+  assert(r == [2, 2], "the element at the call, got {r}");
+}
+
+fn test_one_that_moves_it_under_a_name_of_its_own() {
+  e = mk();
+  r = grows_under_a_name(e, def(e, 0).list[1]!);
+  assert(r == [22, 22, 22, 22], "the element at the call, got {r}");
+}
+
+fn test_a_name_of_the_element_over_the_move() {
+  e = mk();
+  x = def(e, 0).list[1]!;
+  r = grows_under_a_name(e, x);
+  assert(r == [22, 22, 22, 22] && x.n == 2 && x.t == "bb", "the element at the bind, got {r} and {x}");
+}
+
+fn test_a_closure_that_moves_the_list_it_captured() {
+  e = mk();
+  h = fn(v: V) -> vector<integer> {
+    grow_lists(e);
+    grow_named(e);
+    out: vector<integer> = [];
+    out += [v.n, len(v.t)];
+    out
+  };
+  r = h(def(e, 0).list[1]!);
+  assert(r == [2, 2], "the element at the call, got {r}");
+}
+
+fn test_a_closure_and_a_name() {
+  e = mk();
+  h = fn(v: V) -> vector<integer> {
+    grow_named(e);
+    out: vector<integer> = [];
+    out += [v.n, len(v.t)];
+    out
+  };
+  x = def(e, 0).list[1]!;
+  r = h(x);
+  assert(r == [2, 2] && x.n == 2, "the element at the bind, got {r} and {x.n}");
+}
