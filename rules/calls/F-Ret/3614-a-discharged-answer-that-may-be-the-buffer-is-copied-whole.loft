@@ -1,0 +1,107 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3614, `@FR-F-Ret` — a function that ends in a call discharged with `??` answers the record that call
+// answered, whole.  The return copies it into the caller's buffer, and where a circle of functions left the
+// `??` in that buffer already, the buffer was cleared first and then copied from itself: the answer held
+// nothing, and a list it was stored in read as null.
+//
+// Axes it MOVES: the record (an enum of numbers, of a text and a list; a struct), how it is answered (the
+// tail, a written `return`, an arm), which function of the circle stands first, what the call answers (its
+// argument, a fresh record, nothing).
+// Axes it HOLDS FIXED: the argument is a part of a record another call built (`h!.n`), which is what makes the
+// answer a view the return has to copy.
+//
+// Every answer is read beside the record it came from, which must be unchanged, and a second one is made
+// after it, which would reuse a record released too early.
+//
+// Cross-backend; `main` runs every cell so the leak gate reads the file.
+//
+// @falsified-at: f5688e67f3 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 1 assertion failures -> 0
+// CHANNEL: the asserts.
+// ARMED: `LOFT_NO_BOUND_SOURCE_READ=1` puts the fault back.
+// WITNESS: `the_tail_answers_the_record`.
+// HOLDS: `an_arm_answers_the_record` and the struct were right before.
+enum N { Leaf { v: integer }, Txt { t: text, kids: vector<integer> } }
+struct G { n: N, k: integer }
+struct P { v: integer, t: text }
+struct H { p: P, k: integer }
+
+fn show(n: N) -> text { match n { Leaf { v } => "L{v}", Txt { t, kids } => "{t}{kids}" } }
+fn check(got: text, want: text) { assert(got == want, "got {got}, want {want}"); }
+
+fn lent(n: N, k: integer) -> G? { G { n: n, k: k } }
+fn lent_p(p: P, k: integer) -> H? { H { p: p, k: k } }
+
+// The tail; `k == 0` answers nothing, `d` from 9 up goes round the circle.
+fn tail_opt(p: N, k: integer, d: integer) -> N? { if k == 0 { return null; } tail_dense(p, k, d - 1) }
+fn tail_dense(p: N, k: integer, d: integer) -> N { if d < 9 { return p; } tail(p, k, d - 1) }
+fn tail(p: N, k: integer, d: integer) -> N { h = lent(p, k); tail_opt(h!.n, k, d - 1) ?? Leaf { v: 40 } }
+
+// The same answered by a written `return`, the function with the `??` first in the file.
+fn back(p: N, k: integer, d: integer) -> N { h = lent(p, k); return back_opt(h!.n, k, d - 1) ?? Leaf { v: 41 }; }
+fn back_opt(p: N, k: integer, d: integer) -> N? { if k == 0 { return null; } back_dense(p, k, d - 1) }
+fn back_dense(p: N, k: integer, d: integer) -> N { if d < 9 { return p; } back(p, k, d - 1) }
+
+// In an arm, beside a record of its own.
+fn arm_opt(p: N, k: integer, d: integer) -> N? { arm_dense(p, k, d - 1) }
+fn arm_dense(p: N, k: integer, d: integer) -> N { if d < 9 { return p; } arm(p, k, d - 1) }
+fn arm(p: N, k: integer, d: integer) -> N {
+  h = lent(p, k);
+  if k > 5 { Leaf { v: k } } else { arm_opt(h!.n, k, d - 1) ?? Leaf { v: 42 } }
+}
+
+// A struct.
+fn plain_opt(p: P, k: integer, d: integer) -> P? { if k == 0 { return null; } plain_dense(p, k, d - 1) }
+fn plain_dense(p: P, k: integer, d: integer) -> P { if d < 9 { return p; } plain(p, k, d - 1) }
+fn plain(p: P, k: integer, d: integer) -> P { h = lent_p(p, k); plain_opt(h!.p, k, d - 1) ?? P { v: 43, t: "none" } }
+
+// The answer stored in a list, as the program that showed the fault stores it.
+struct Box { kids: vector<N> }
+fn boxed(p: N, k: integer) -> Box { Box { kids: [tail(p, k, 4), back(p, k, 4)] } }
+
+fn the_tail_answers_the_record() {
+  s: N = Txt { t: "ab", kids: [1, 2, 3] };
+  r = tail(s, 1, 4); z = tail(s, 1, 30); q = tail(s, 0, 4);
+  check("{show(s)} {show(r)} {show(z)} {show(q)}", "ab[1,2,3] ab[1,2,3] ab[1,2,3] L40");
+}
+
+fn a_return_answers_the_record() {
+  s: N = Txt { t: "cd", kids: [4, 5] };
+  r = back(s, 1, 4); z = back(s, 1, 30); q = back(s, 0, 4);
+  check("{show(s)} {show(r)} {show(z)} {show(q)}", "cd[4,5] cd[4,5] cd[4,5] L41");
+}
+
+fn an_arm_answers_the_record() {
+  s: N = Leaf { v: 7 };
+  r = arm(s, 1, 4); z = arm(s, 1, 30); q = arm(s, 6, 4);
+  check("{show(s)} {show(r)} {show(z)} {show(q)}", "L7 L7 L7 L6");
+}
+
+fn a_struct_is_answered_whole() {
+  s = P { v: 7, t: "ef" };
+  r = plain(s, 1, 4); z = plain(s, 1, 30); q = plain(s, 0, 4);
+  check("{s.v}{s.t} {r.v}{r.t} {z.v}{z.t} {q.v}{q.t}", "7ef 7ef 7ef 43none");
+}
+
+fn an_answer_is_bound_again_from_itself() {
+  s: N = Txt { t: "gh", kids: [6] };
+  r = tail(s, 1, 4);
+  for i in 0..3 { r = tail(r, 1, 4 + i * 10); }
+  check("{show(s)} {show(r)}", "gh[6] gh[6]");
+}
+
+fn a_list_holds_the_answer() {
+  s: N = Txt { t: "ij", kids: [8, 9] };
+  b = boxed(s, 1); c = boxed(s, 0);
+  check("{show(b.kids[0]!)} {show(b.kids[1]!)} {show(c.kids[0]!)} {show(c.kids[1]!)} {show(s)}", "ij[8,9] ij[8,9] L40 L41 ij[8,9]");
+}
+
+fn main() {
+  the_tail_answers_the_record();
+  a_return_answers_the_record();
+  an_arm_answers_the_record();
+  a_struct_is_answered_whole();
+  an_answer_is_bound_again_from_itself();
+  a_list_holds_the_answer();
+}
