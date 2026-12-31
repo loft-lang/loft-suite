@@ -1,0 +1,160 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-H-RefHome`: a second name for a record inside a call's answer is refused where the variable that
+// took the answer over gets another one, unless the callee builds its answer in the buffer it is
+// offered; and an answer copied into a field, an element or a list ends at its own statement.
+//
+// Axes moved: how the callee makes its answer (a choice between calls, a recursion, a local it answers,
+// a local filled in a loop, a function value, a lambda) and what keeps the second name (a part, a copy,
+// a copy in one pass only, a copy read before it is made anew, a list, a field, an element).  Held: the
+// record types and that the reference is read at the end.
+//
+// @falsified-at: 5cf1d1afc7 — on the build before the cure
+// CHANNEL: the expected errors.
+// ARMED: each function is refused by this rule alone; without it the program compiles.
+// WITNESS: the build before accepts each, and it reads a released record or the wrong one;
+//   `LOFT_NO_ANSWER_HOME=1` accepts them again.
+// HOLDS: `3603-a-record-in-an-answer-lasts-as-long-as-what-takes-it-over.loft` holds what must stay.
+// @caught-by: LOFT_NO_ANSWER_HOME — each callee is taken for one that refills in place
+
+struct Doc { n: integer }
+struct Held { label: text, doc: reference<Doc> }
+struct Bag { h: Held, k: integer }
+struct Out { b: Bag, z: integer }
+
+fn lit(i: integer) -> Bag { Bag { h: Held { label: "m", doc: Doc { n: i * 35 } }, k: 5 } }
+fn by_match(i: integer) -> Bag { match i { 1 => lit(1), 2 => lit(2), _ => lit(3) } }
+fn recursed(i: integer) -> Bag { if i <= 0 { lit(i) } else { recursed(i - 1) } }
+fn looped(i: integer) -> Bag { a = lit(0); for k in 0..i { a = lit(k); } a }
+fn replaced(i: integer) -> Bag { a = lit(i); b = lit(i + 1); if i < 50 { a } else { b } }
+
+// @EXPECT_ERROR: the `doc` field inside `first` would outlive the record it names
+fn a_part_of_a_choice() {
+  b = by_match(1);
+  first = b.h;
+  b = by_match(2);
+  println("{first.doc.n} {b.k}");
+}
+
+// @EXPECT_ERROR: the `doc` field inside `first` would outlive the record it names
+fn a_part_of_a_recursion() {
+  b = recursed(1);
+  first = b.h;
+  b = recursed(2);
+  println("{first.doc.n} {b.k}");
+}
+
+// @EXPECT_ERROR: the `doc` field inside `first` would outlive the record it names
+fn a_part_of_a_local_filled_in_a_loop() {
+  b = looped(1);
+  first = b.h;
+  b = looped(2);
+  println("{first.doc.n} {b.k}");
+}
+
+// @EXPECT_ERROR: the `doc` field inside `first` would outlive the record it names
+fn a_part_of_a_replaced_local() {
+  b = replaced(1);
+  first = b.h;
+  b = replaced(2);
+  println("{first.doc.n} {b.k}");
+}
+
+// @EXPECT_ERROR: `b.doc` (copied from `c`) would outlive the record it names
+fn a_copy_before_the_next_answer() {
+  c = by_match(2);
+  b = c;
+  c = by_match(1);
+  println("{b.h.doc.n} {c.k}");
+}
+
+// @EXPECT_ERROR: `b.doc` (copied from `c`) would outlive the record it names
+fn a_copy_in_one_pass() {
+  b = lit(0);
+  c = lit(0);
+  for i in 1..4 { c = by_match(i); if i == 2 { b = c; } }
+  println("{b.h.doc.n}");
+}
+
+// @EXPECT_ERROR: `b.doc` (copied from `c`) would outlive the record it names
+fn a_copy_read_before_it_is_made_anew() {
+  b = lit(0);
+  c = lit(0);
+  for i in 1..4 { c = by_match(i); println("{b.h.doc.n}"); b = c; }
+}
+
+// @EXPECT_ERROR: `b.doc` (copied from `c`) would outlive the record it names
+fn a_pass_that_leaves_before_the_copy() {
+  b = lit(0);
+  c = lit(0);
+  for i in 1..4 { c = by_match(i); if i == 3 { break; } b = c; }
+  println("{b.h.doc.n}");
+}
+
+// @EXPECT_ERROR: `b.doc` (copied from `c`) would outlive the record it names
+fn a_copy_in_an_inner_loop_that_may_not_run() {
+  b = lit(0);
+  c = lit(0);
+  for i in 1..4 {
+    c = by_match(1);
+    for j in i..4 { c = by_match(j); b = c; }
+    println("{b.h.doc.n}");
+  }
+}
+
+// @EXPECT_ERROR: the `doc` field inside `l` (copied from `c`) would outlive the record it names
+fn a_list_of_copies() {
+  l: vector<Bag> = [];
+  c = lit(0);
+  for i in 1..4 { c = by_match(i); l += [c]; }
+  println("{l[0]!.h.doc.n}");
+}
+
+// @EXPECT_ERROR: the `doc` field inside `o` would outlive the record it names
+fn a_field_given_an_answer_of_a_named_function() {
+  o = Out { b: lit(0), z: 1 };
+  f = lit;
+  for i in 1..3 { o.b = f(i); }
+  println("{o.b.h.doc.n}");
+}
+
+// @EXPECT_ERROR: the `doc` field inside `l` would outlive the record it names
+fn an_element_given_an_answer_of_a_named_function() {
+  l = [lit(0)];
+  f = lit;
+  for i in 1..3 { l[0] = f(i); }
+  println("{l[0]!.h.doc.n}");
+}
+
+// @EXPECT_ERROR: the `doc` field inside `l` would outlive the record it names
+fn a_list_given_an_answer_of_a_named_function() {
+  l: vector<Bag> = [];
+  f = lit;
+  for i in 1..3 { l += [f(i)]; }
+  println("{l[1]!.h.doc.n}");
+}
+
+// @EXPECT_ERROR: the `doc` field inside `o` would outlive the record it names
+fn a_field_given_an_answer_of_a_lambda() {
+  o = Out { b: lit(0), z: 1 };
+  f = fn(q: integer) -> Bag { lit(q) };
+  for i in 1..3 { o.b = f(i); }
+  println("{o.b.h.doc.n}");
+}
+
+// @EXPECT_ERROR: the `doc` field inside `l` would outlive the record it names
+fn an_element_given_an_answer_of_a_lambda() {
+  l = [lit(0)];
+  f = fn(q: integer) -> Bag { lit(q) };
+  for i in 1..3 { l[0] = f(i); }
+  println("{l[0]!.h.doc.n}");
+}
+
+// @EXPECT_ERROR: the `doc` field inside `l` would outlive the record it names
+fn a_list_given_an_answer_of_a_lambda() {
+  l: vector<Bag> = [];
+  f = fn(q: integer) -> Bag { lit(q) };
+  for i in 1..3 { l += [f(i)]; }
+  println("{l[1]!.h.doc.n}");
+}
