@@ -1,0 +1,131 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// @FR-B-RefType-Return @FR-B-Copy @FR-H-FreeTwice — `a = if c { [E { k: 5 }] } else { f(n.ms) }`, where the function
+// value `f` takes a list by `&` and answers that link (loft#3624).  The place belongs to the record it lies in and the
+// literal to the bind: each list is released once, and `a` is a copy, whichever arm ran.
+//
+// Axes this file MOVES:  the arm that builds a list (a literal, a comprehension, an empty list); its order; the choice
+//                        (`if`, `else if`, `match`, a block); where the function value comes from (a function, a
+//                        lambda, a field, an element of a list, a parameter); what happens after (read, the source
+//                        written, grown and emptied, `a` written, returned, a turn of a loop).
+// Axes it HOLDS FIXED:   the element is a record of one number; the place is a list in a field.
+//
+// @catches: LOFT_NO_PLACE_ANSWER_ARM — the switch writes the bind out per arm: the literal's store is released by `a` and by its own holder.
+//
+// @ARMED: LOFT_LEAK_CHECK=1 LOFT_NATIVE_LEAK_CHECK=1 LOFT_STRICT_STORES=1
+// @falsified-at: f460269edc — every test fails on both backends: "a store was freed twice" where a literal stands beside
+//   the function value, and `a` shows what is written into the source later (8 for 1).
+//   CHANNEL: the exit of the run (a second release) and the VALUES, hand-computed.
+// WITNESS: with the switch on, the five tests that only read `a` fail; the two that write `a`, or call by name, pass.
+// HOLDS: `a` can be written and grown without touching the source, as it could before.
+
+struct E { k: integer }
+struct M { ms: vector<E> }
+struct F { f: fn(&vector<E>) -> &vector<E> }
+
+fn same(v: &vector<E>) -> &vector<E> { v }
+fn rows() -> M { M { ms: [E { k: 1 }, E { k: 2 }] } }
+fn keys(v: vector<E>) -> text { "{[for q in v { q.k }]}" }
+
+fn read_only(z: integer) -> text {
+  n = rows();
+  f = same;
+  a = if z == 1 { [E { k: 5 }] } else { f(n.ms) };
+  b = if z == 1 { f(n.ms) } else { [for i in 0..2 { E { k: 6 + i } }] };
+  c = match z { 1 => [], _ => f(n.ms) };
+  d = if z == 1 { [E { k: 5 }] } else if z == 3 { [E { k: 7 }] } else { f(n.ms) };
+  e = { if z == 1 { [E { k: 5 }] } else { f(n.ms) } };
+  "{keys(a)}{keys(b)}{keys(c)}{keys(d)}{keys(e)}{keys(n.ms)}"
+}
+
+fn test_read_only() {
+  assert(read_only(1) == "[5][1,2][][5][5][1,2]", "the literal: {read_only(1)}");
+  assert(read_only(2) == "[1,2][6,7][1,2][1,2][1,2][1,2]", "the place: {read_only(2)}");
+}
+
+fn source_written(z: integer) -> text {
+  n = rows();
+  f = same;
+  a = if z == 1 { [E { k: 5 }] } else { f(n.ms) };
+  n.ms[0]!.k = 8;
+  b = match z { 1 => [for i in 0..2 { E { k: 6 + i } }], _ => f(n.ms) };
+  n.ms += [E { k: 9 }];
+  c = if z == 1 { f(n.ms) } else { [E { k: 5 }] };
+  n.ms = [];
+  "{keys(a)}{keys(b)}{keys(c)}{keys(n.ms)}"
+}
+
+fn test_the_source_changes_after() {
+  assert(source_written(1) == "[5][6,7][8,2,9][]", "the literal: {source_written(1)}");
+  assert(source_written(2) == "[1,2][8,2][5][]", "the place: {source_written(2)}");
+}
+
+fn written(z: integer) -> text {
+  n = rows();
+  f = same;
+  a = if z == 1 { [E { k: 5 }] } else { f(n.ms) };
+  a += [E { k: 9 }];
+  a[0]!.k = 4;
+  "{keys(a)}{keys(n.ms)}"
+}
+
+fn test_the_local_is_written() {
+  assert(written(1) == "[4,9][1,2]", "the literal: {written(1)}");
+  assert(written(2) == "[4,2,9][1,2]", "the place: {written(2)}");
+}
+
+fn chosen(f: fn(&vector<E>) -> &vector<E>, z: integer, n: M) -> text {
+  a = if z == 1 { [E { k: 5 }] } else { f(n.ms) };
+  keys(a)
+}
+
+fn from(z: integer) -> text {
+  n = rows();
+  h = F { f: same };
+  all = [same];
+  g = fn(v: &vector<E>) -> &vector<E> { v };
+  a = if z == 1 { [E { k: 5 }] } else { h.f(n.ms) };
+  b = if z == 1 { [E { k: 5 }] } else { all[0]!(n.ms) };
+  c = if z == 1 { [E { k: 5 }] } else { g(n.ms) };
+  d = if z == 1 { same(n.ms) } else { h.f(n.ms) };
+  "{keys(a)}{keys(b)}{keys(c)}{keys(d)}{chosen(same, z, n)}{keys(n.ms)}"
+}
+
+fn test_where_the_function_value_comes_from() {
+  assert(from(1) == "[5][5][5][1,2][5][1,2]", "the literal: {from(1)}");
+  assert(from(2) == "[1,2][1,2][1,2][1,2][1,2][1,2]", "the place: {from(2)}");
+}
+
+fn given(z: integer) -> vector<E> {
+  n = rows();
+  f = same;
+  a = if z == 1 { [E { k: 5 }] } else { f(n.ms) };
+  a
+}
+
+fn test_the_local_is_returned() {
+  assert("{keys(given(1))}{keys(given(2))}" == "[5][1,2]", "returned: {keys(given(1))}{keys(given(2))}");
+}
+
+fn test_every_turn() {
+  n = rows();
+  f = same;
+  total = 0;
+  for i in 0..2000 {
+    a = if i % 2 == 0 { [E { k: 5 }] } else { f(n.ms) };
+    total += len(a);
+  }
+  assert("{total}{keys(n.ms)}" == "3000[1,2]", "every turn: {total}{keys(n.ms)}");
+}
+
+fn by_name(z: integer) -> text {
+  n = rows();
+  a = if z == 1 { [E { k: 5 }] } else { same(n.ms) };
+  n.ms[0]!.k = 8;
+  "{keys(a)}{keys(n.ms)}"
+}
+
+fn test_the_same_call_by_name() {
+  assert("{by_name(1)} {by_name(2)}" == "[5][8,2] [1,2][8,2]", "by name: {by_name(1)} {by_name(2)}");
+}
