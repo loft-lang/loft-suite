@@ -1,0 +1,127 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-E-Place`, `@FR-I-Index` — `e.ds[1]!.n = f(e)`, where `f` moves the elements of `e.ds` itself.  The write
+// goes to the element the index named before `f` ran, at its new position; where `f` removed that element or put
+// another in its place, the write goes nowhere.
+//
+// Axes this file MOVES:  what the value does (insert in front or behind, remove before, at or behind the element,
+//                        reverse, two moves in one value, a move under a condition or in a loop, a whole new
+//                        list); where the move is written (in the value, in a function, one or two calls further,
+//                        through another parameter, a function value, a closure, a name for the list); the write
+//                        (`=`, `+=`, a whole element, a number, a text, an element two lists deep, an argument that
+//                        is written); the index (a number, one from the end, a variable).
+// Axes it HOLDS FIXED:   the path is written out or starts at a name of the list; one thread; no sort.
+//
+// @falsified-at: 0a1dcdde88 — on both backends the write lands in the element that stands at the old position
+//   CHANNEL: the VALUES (hand-computed).
+//   WITNESS: test_in_front reads `8:8 1:9 2:2 3:3` in place of `8:8 1:1 2:9 3:3`.
+//   HOLDS: test_behind, test_a_new_list.
+
+struct R { l: integer }
+struct D { id: integer, n: integer, c: vector<R> }
+struct E { ds: vector<D>, l: vector<integer>, t: vector<text>, hits: integer }
+struct F { es: vector<E> }
+fn d(k: integer) -> D { D { id: k, n: k, c: [R { l: k * 10 }, R { l: k * 10 + 1 }] } }
+fn mk() -> E { E { ds: [d(1), d(2), d(3)], l: [1, 2, 3], t: ["a", "b", "c"], hits: 0 } }
+fn row(e: E) -> text {
+  o = "";
+  for q in e.ds { o += "{q.id}:{q.n}"; for x in q.c { o += ",{x.l}"; } o += " "; }
+  o
+}
+fn same(e: E, want: text) { got = row(e); assert(got == want, "{got}, want {want}"); }
+fn front(e: E, x: integer) -> integer { e.ds.insert(0, d(8)); x }
+fn cut(e: E, k: integer, x: integer) -> integer { e.ds.remove(k); x }
+fn turn(e: E, x: integer) -> integer { e.ds.reverse(); x }
+
+#test
+fn test_in_front() {
+  e = mk(); e.ds[1]!.n = front(e, 9); same(e, "8:8,80,81 1:1,10,11 2:9,20,21 3:3,30,31 ");
+  e = mk(); e.ds[1]!.n += front(e, 7); same(e, "8:8,80,81 1:1,10,11 2:9,20,21 3:3,30,31 ");
+  e = mk(); e.ds[-2]!.n = front(e, 9); same(e, "8:8,80,81 1:1,10,11 2:9,20,21 3:3,30,31 ");
+  e = mk(); i = -2; e.ds[i]!.n = front(e, 9); same(e, "8:8,80,81 1:1,10,11 2:9,20,21 3:3,30,31 ");
+  e = mk(); e.ds[1]!.c[1]!.l = front(e, 9); same(e, "8:8,80,81 1:1,10,11 2:2,20,9 3:3,30,31 ");
+}
+
+#test
+fn test_behind() {
+  e = mk(); e.ds[1]!.n = cut(e, 2, 9); same(e, "1:1,10,11 2:9,20,21 ");
+  e = mk(); e.ds[1]!.n = { e.ds.insert(2, d(8)); 9 }; same(e, "1:1,10,11 2:9,20,21 8:8,80,81 3:3,30,31 ");
+}
+
+#test
+fn test_removed_before() {
+  e = mk(); e.ds[1]!.n = cut(e, 0, 9); same(e, "2:9,20,21 3:3,30,31 ");
+  e = mk(); e.ds[1]!.n = cut(e, -3, 9); same(e, "2:9,20,21 3:3,30,31 ");
+}
+
+#test
+fn test_turned() {
+  e = mk(); e.ds[0]!.n = turn(e, 9); same(e, "3:3,30,31 2:2,20,21 1:9,10,11 ");
+}
+
+// The element itself goes: the write has no place left.
+#test
+fn test_the_element_is_gone() {
+  e = mk(); e.ds[1]!.n = cut(e, 1, 9); same(e, "1:1,10,11 3:3,30,31 ");
+  e = mk(); e.ds[1]!.c[1]!.l = cut(e, 1, 9); same(e, "1:1,10,11 3:3,30,31 ");
+  e = mk(); e.ds[1]!.n = front(e, 1) + cut(e, 2, 8); same(e, "8:8,80,81 1:1,10,11 3:3,30,31 ");
+  e = mk(); e.ds[1]!.c[0]!.l = { e.ds[1] = d(8); 9 }; same(e, "1:1,10,11 8:8,80,81 3:3,30,31 ");
+}
+
+#test
+fn test_a_new_list() {
+  e = mk(); e.ds[1]!.n = { e.ds = [d(8), d(3)]; 9 }; same(e, "8:8,80,81 3:9,30,31 ");
+}
+
+#test
+fn test_two_moves() {
+  e = mk(); e.ds[1]!.n = cut(e, 0, 1) + front(e, 8); same(e, "8:8,80,81 2:9,20,21 3:3,30,31 ");
+  e = mk(); e.ds[1]!.n = { for _ in 0..3 { e.ds.insert(0, d(8)); } 9 };
+  same(e, "8:8,80,81 8:8,80,81 8:8,80,81 1:1,10,11 2:9,20,21 3:3,30,31 ");
+  e = mk(); e.ds[1]!.n = if e.hits == 0 { front(e, 9) } else { cut(e, 0, 9) }; same(e, "8:8,80,81 1:1,10,11 2:9,20,21 3:3,30,31 ");
+}
+
+fn numbers(e: E, x: integer) -> integer { e.l.insert(0, 8); x }
+fn words(e: E) -> text { e.t.insert(0, "z"); "w" }
+fn made(e: E, k: integer) -> D { e.ds.insert(0, d(8)); d(k) }
+#test
+fn test_a_whole_element() {
+  e = mk(); e.ds[1] = made(e, 5); same(e, "8:8,80,81 1:1,10,11 5:5,50,51 3:3,30,31 ");
+  e = mk(); e.l[1] = numbers(e, 9); assert(e.l == [8, 1, 9, 3], "{e.l}");
+  e = mk(); e.t[1] = words(e); assert(e.t == ["z", "a", "w", "c"], "{e.t}");
+  e = mk(); e.ds[1]!.c[0] = R { l: front(e, 9) }; same(e, "8:8,80,81 1:1,10,11 2:2,9,21 3:3,30,31 ");
+}
+
+fn far(e: E, x: integer) -> integer { y = front(e, x); y }
+fn again(e: E, k: integer, x: integer) -> integer { if k > 0 { e.ds.insert(0, d(8)); again(e, k - 1, x) } else { x } }
+fn named(e: E, x: integer) -> integer { v = &e.ds; v.insert(0, d(8)); x }
+fn at(v: vector<D>, x: integer) -> integer { v.insert(0, d(8)); x }
+fn two(e: E, f: E, x: integer) -> integer { f.ds.insert(0, d(8)); e.hits += 1; x }
+#test
+fn test_where_the_move_is_written() {
+  want = "8:8,80,81 1:1,10,11 2:9,20,21 3:3,30,31 ";
+  e = mk(); e.ds[1]!.n = far(e, 9); same(e, want);
+  e = mk(); e.ds[1]!.n = again(e, 1, 9); same(e, want);
+  e = mk(); e.ds[1]!.n = named(e, 9); same(e, want);
+  e = mk(); e.ds[1]!.n = at(e.ds, 9); same(e, want);
+  e = mk(); e.ds[1]!.n = two(e, e, 9); same(e, want);
+  e = mk(); v = &e.ds; v[1]!.n = front(e, 9); same(e, want);
+  e = mk(); g = front; e.ds[1]!.n = g(e, 9); same(e, want);
+  e = mk(); h = fn(x: integer) -> integer { e.ds.insert(0, d(8)); x }; e.ds[1]!.n = h(9); same(e, want);
+}
+
+fn bump(q: D, x: integer) { q.n = x; }
+#test
+fn test_an_argument_that_is_written() {
+  e = mk(); bump(e.ds[1]!, front(e, 9)); same(e, "8:8,80,81 1:1,10,11 2:9,20,21 3:3,30,31 ");
+  e = mk(); bump(e.ds[1]!, cut(e, 0, 9)); same(e, "2:9,20,21 3:3,30,31 ");
+}
+
+fn outer(f: F, x: integer) -> integer { f.es.insert(0, mk()); f.es[1]!.ds.insert(0, d(8)); x }
+#test
+fn test_both_lists_move() {
+  f = F { es: [mk()] }; f.es[0]!.ds[1]!.n = outer(f, 9);
+  same(f.es[0]!, "1:1,10,11 2:2,20,21 3:3,30,31 ");
+  same(f.es[1]!, "8:8,80,81 1:1,10,11 2:9,20,21 3:3,30,31 ");
+}
