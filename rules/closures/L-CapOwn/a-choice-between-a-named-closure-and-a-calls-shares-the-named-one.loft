@@ -1,0 +1,97 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-L-CapOwn` — `a = if c { f } else { made(7) }` gives `a` the closure `f` holds on one run and one of its
+// own on the other.  When `a` is given another closure, or its function ends, the one it held is released only
+// where no other name holds it.  The call in the arm made `a` a name the compiler asked nothing about, so
+// `a = made(9)` released the closure `f` still held, and `f()` read what was made after it.
+//
+// Axes it MOVES: what the other arm calls (a function by name, a function value), whether the arm is the first
+// or the second, what comes after the choice (another closure for `a`, the end of the pass), one run and a loop.
+// Axes it HOLDS FIXED: the closure captures one record, and `f` is a local of the same function.
+//
+// Every name is called at the end, after a record is made that would take the store of a closure released too
+// early.
+//
+// Cross-backend; `main` runs every cell so the leak gate reads the file.
+//
+// @falsified-at: f5688e67f3 — interpret exit 1 -> 0, native exit 1 -> 0
+// CHANNEL: the asserts, and a store freed twice.
+// ARMED: `LOFT_NO_VALUE_ANSWER_KEPT=1` puts the fault back.
+// WITNESS: `then_another`.
+// HOLDS: `no_other_closure` was right before.
+struct P { a: integer }
+
+fn made(n: integer) -> fn() -> integer { p = P { a: n }; fn() -> integer { p.a } }
+fn check(what: text, got: text, want: text) { assert(got == want, "{what}: got {got}, want {want}"); }
+
+fn no_other_closure(c: boolean) -> text {
+  f = made(4);
+  a = if c { f } else { made(7) };
+  q = P { a: 77 };
+  "{a()} {f()} {q.a}"
+}
+
+fn then_another(c: boolean) -> text {
+  f = made(4);
+  a = if c { f } else { made(7) };
+  first = a();
+  a = made(9);
+  q = P { a: 77 };
+  "{first} {a()} {f()} {q.a}"
+}
+
+fn then_another_second_arm(c: boolean) -> text {
+  f = made(4);
+  a = if c { made(7) } else { f };
+  first = a();
+  a = made(9);
+  q = P { a: 77 };
+  "{first} {a()} {f()} {q.a}"
+}
+
+fn beside_a_value(h: fn(integer) -> fn() -> integer, c: boolean) -> text {
+  f = made(4);
+  a = if c { f } else { h(7) };
+  first = a();
+  a = h(9);
+  q = P { a: 77 };
+  "{first} {a()} {f()} {q.a}"
+}
+
+fn kept_from_a_loop(h: fn(integer) -> fn() -> integer, c: boolean) -> text {
+  a = made(0);
+  for i in 0..3 {
+    f = made(i + 4);
+    a = if c { h(i) } else { f };
+  }
+  q = P { a: 77 };
+  "{a()} {q.a}"
+}
+
+fn kept_beside_an_outer(h: fn(integer) -> fn() -> integer, c: boolean) -> text {
+  f = made(4);
+  a = made(0);
+  seen = "";
+  for i in 0..3 {
+    a = if c || i == 1 { h(i) } else { f };
+    seen += "{a()} ";
+  }
+  q = P { a: 77 };
+  "{seen}{a()} {f()} {q.a}"
+}
+
+fn main() {
+  check("no other closure, the name", no_other_closure(true), "4 4 77");
+  check("no other closure, the call", no_other_closure(false), "7 4 77");
+  check("then another, the name", then_another(true), "4 9 4 77");
+  check("then another, the call", then_another(false), "7 9 4 77");
+  check("second arm, the call", then_another_second_arm(true), "7 9 4 77");
+  check("second arm, the name", then_another_second_arm(false), "4 9 4 77");
+  check("beside a value, the name", beside_a_value(made, true), "4 9 4 77");
+  check("beside a value, the value", beside_a_value(made, false), "7 9 4 77");
+  check("kept from a loop, the value", kept_from_a_loop(made, true), "2 77");
+  check("kept from a loop, the name", kept_from_a_loop(made, false), "6 77");
+  check("beside an outer name, the value", kept_beside_an_outer(made, true), "0 1 2 2 4 77");
+  check("beside an outer name, the name", kept_beside_an_outer(made, false), "4 1 4 4 4 77");
+}
