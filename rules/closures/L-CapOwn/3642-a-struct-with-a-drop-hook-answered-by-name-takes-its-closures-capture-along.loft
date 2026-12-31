@@ -1,0 +1,164 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// @FR-L-CapOwn @FR-H-FreeTwice — a function makes a struct with a drop hook and a closure over a local of the function,
+// gives it a name and answers that name.  The closure leaves with the struct, so what it captured is released once, when
+// the struct ends in the caller: the closure still answers there, and the hook can still call it (loft#3642).
+//
+// Axes this file MOVES:  what the closure captures (a record, a list); how the name is answered (as the last value, by a
+//                        `return`, by one of two); where the caller holds the struct (a block, the function's own scope);
+//                        how often it is handed on (once, by a second name, straight through).
+// Axes it HOLDS FIXED:   the closure is written in the literal; the caller binds the answer to a name.
+// Each function has a struct of its own: closures written into one field of a struct share a record type, which the scope
+// pass reads in another way, and that hides the fault.
+//
+// @catches: LOFT_NO_BUILT_RECORDS_ONLY — the function releases what its caller holds.
+//
+// @ARMED: LOFT_POISON=1 LOFT_LEAK_CHECK=1 LOFT_NATIVE_LEAK_CHECK=1 LOFT_STRICT_STORES=1
+// @falsified-at: f460269edc — every test but `test_without_a_name` fails on both backends: a store freed twice, or a value
+//   read out of the released record.
+//   CHANNEL: the hooks' own trace, the number and what the closure answers, hand-computed.
+// WITNESS: `test_without_a_name`, which answers the literal itself, is right on that build.
+// HOLDS: each hook runs once, after the last use.
+
+struct Shelf { n: integer }
+struct Log { s: text }
+struct Guard { g: fn() -> integer, id: integer, log: reference<Log> }
+operator drop(self: Guard) { self.log.s += "{self.id}/{self.g()} "; }
+
+struct Counter { g: fn() -> integer, id: integer, log: reference<Log> }
+operator drop(self: Counter) { self.log.s += "{self.id}/{self.g()} "; }
+
+struct Returned { g: fn() -> integer, id: integer, log: reference<Log> }
+operator drop(self: Returned) { self.log.s += "{self.id}/{self.g()} "; }
+
+struct Armed { g: fn() -> integer, id: integer, log: reference<Log> }
+operator drop(self: Armed) { self.log.s += "{self.id}/{self.g()} "; }
+
+struct Unnamed { g: fn() -> integer, id: integer, log: reference<Log> }
+operator drop(self: Unnamed) { self.log.s += "{self.id}/{self.g()} "; }
+
+fn named(log: const Log) -> Guard {
+  s = Shelf { n: 4 };
+  gd = Guard { g: fn() -> integer { s.n }, id: 7, log: log };
+  gd
+}
+
+fn test_held_in_a_block() {
+  log = Log { s: "" };
+  {
+    q = named(log);
+    assert(q.g() == 4, "in the block {q.g()}");
+    assert(log.s == "", "no hook yet {log.s}");
+  }
+  assert(log.s == "7/4 ", "hooks {log.s}");
+}
+
+fn own_scope(log: const Log) -> integer {
+  q = named(log);
+  q.g() * 10 + q.id
+}
+
+fn test_held_outside_a_block() {
+  log = Log { s: "" };
+  assert(own_scope(log) == 47, "read in the function's own scope");
+  assert(log.s == "7/4 ", "hooks {log.s}");
+}
+
+// The numbers beside the list move nothing: which record local the scope pass found first hung on how many locals there are.
+fn list(log: const Log) -> Counter {
+  a = 1;
+  b = 2;
+  c = 3;
+  d = 4;
+  v = [4, 5, 6];
+  gd = Counter { g: fn() -> integer { len(v) }, id: a + b + c + d, log: log };
+  gd
+}
+
+fn test_a_list() {
+  log = Log { s: "" };
+  {
+    q = list(log);
+    assert(q.g() == 3, "the list's length {q.g()}");
+  }
+  assert(log.s == "10/3 ", "hooks {log.s}");
+}
+
+fn returned(log: const Log) -> Returned {
+  s = Shelf { n: 5 };
+  gd = Returned { g: fn() -> integer { s.n + 1 }, id: 7, log: log };
+  return gd;
+}
+
+fn test_by_return() {
+  log = Log { s: "" };
+  {
+    q = returned(log);
+    assert(q.g() == 6, "by return {q.g()}");
+  }
+  assert(log.s == "7/6 ", "hooks {log.s}");
+}
+
+fn armed(log: const Log, early: boolean) -> Armed {
+  s = Shelf { n: 6 };
+  gd = Armed { g: fn() -> integer { s.n + 2 }, id: 7, log: log };
+  if early {
+    return gd;
+  }
+  gd
+}
+
+fn test_on_both_ways_out() {
+  log = Log { s: "" };
+  {
+    q = armed(log, true);
+    assert(q.g() == 8, "early {q.g()}");
+  }
+  {
+    q = armed(log, false);
+    assert(q.g() == 8, "at the end {q.g()}");
+  }
+  assert(log.s == "7/8 7/8 ", "hooks {log.s}");
+}
+
+fn onward(log: const Log) -> Guard {
+  q = named(log);
+  q
+}
+
+fn test_handed_on_by_a_second_name() {
+  log = Log { s: "" };
+  {
+    q = onward(log);
+    assert(q.g() == 4, "handed on {q.g()}");
+  }
+  assert(log.s == "7/4 ", "hooks {log.s}");
+}
+
+fn straight(log: const Log) -> Guard {
+  named(log)
+}
+
+fn test_handed_straight_on() {
+  log = Log { s: "" };
+  {
+    q = straight(log);
+    assert(q.g() == 4, "straight on {q.g()}");
+  }
+  assert(log.s == "7/4 ", "hooks {log.s}");
+}
+
+fn unnamed(log: const Log) -> Unnamed {
+  s = Shelf { n: 9 };
+  Unnamed { g: fn() -> integer { s.n + 3 }, id: 7, log: log }
+}
+
+fn test_without_a_name() {
+  log = Log { s: "" };
+  {
+    q = unnamed(log);
+    assert(q.g() == 12, "without a name {q.g()}");
+  }
+  assert(log.s == "7/12 ", "hooks {log.s}");
+}
