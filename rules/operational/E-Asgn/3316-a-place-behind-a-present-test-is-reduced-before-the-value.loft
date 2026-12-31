@@ -1,0 +1,99 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-E-Asgn` — a record written into a place with a `!` in it (`v.rows[i(v)]![j(v)] = made(v)`): the indices
+// run in the order they stand, then the value, then the write.  The value ran first, and one that changes what an
+// index reads was written to another element.
+//
+// Axes it MOVES:         where the `!` stands (in the middle, at the end, twice, behind a key, on a field), what is
+//                        written (a record a call answers, a literal, a struct-enum, a `P?`), what the value
+//                        changes (nothing, an index, the list the place lies in), a local list and a field.
+// Axes it HOLDS FIXED:   one write with `=`, in a function that is given the record.
+//
+// Each trace is `i` for an index, `k` for a key and `v` for a value, in the order they ran.
+//
+// Values hand-computed.  Cross-backend; `main` runs every cell so the leak gate reads the file.
+//
+// @falsified-at: f5688e67f3 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 1 assertion failures -> 0
+// CHANNEL: value (the traces and the lists).
+// ARMED: nothing to arm.
+// WITNESS: `v.vv[at(v, 0)]![at(v, 0)] = made(v)` traces `vii`.
+// HOLDS: "no index", which has nothing to run ahead.
+struct P { a: integer }
+struct Q { p: P, n: integer }
+struct T { p: P, k: text }
+struct N { n: integer }
+enum Sh { Ci { p: P }, No }
+struct V {
+  log: text, at: integer, vv: vector<vector<P>>, vvv: vector<vector<vector<P>>>, nn: vector<vector<P?>>,
+  qs: vector<Q>, ht: hash<T[k]>, ks: vector<N?>, kh: hash<N[n]>, sh: vector<vector<Sh>>, o: Q?
+}
+
+fn at(v: V, n: integer) -> integer { v.log += "i"; n }
+fn ky(v: V, n: text) -> text { v.log += "k"; n }
+fn made(v: V) -> P { v.log += "v"; P { a: 9 } }
+fn num(v: V) -> integer { v.log += "v"; 9 }
+fn named(v: V) -> N { v.log += "v"; N { n: 9 } }
+fn shape(v: V) -> Sh { v.log += "v"; Ci { p: P { a: 9 } } }
+fn steps(v: V) -> P { v.at = 1; made(v) }
+fn grows(v: V) -> P { for i in 0..40 { v.vv += [[P { a: i }]]; } made(v) }
+fn moved(v: V) -> P { v.vv.insert(0, [P { a: 7 }]); made(v) }
+
+fn fresh() -> V {
+  V {
+    log: "", at: 0, vv: [[P { a: 1 }, P { a: 2 }], [P { a: 3 }]], vvv: [[[P { a: 1 }]]], nn: [[P { a: 1 }, null]],
+    qs: [Q { p: P { a: 1 }, n: 1 }], ht: [T { p: P { a: 1 }, k: "x" }], ks: [N { n: 1 }], sh: [[No]],
+    o: Q { p: P { a: 1 }, n: 1 }
+  }
+}
+
+fn check(what: text, got: text, want: text) { assert(got == want, "{what}: got {got}, want {want}"); }
+
+fn main() {
+  v = fresh();
+  v.vv[at(v, 0)]![at(v, 1)] = made(v);
+  check("in the middle", "{v.log} {v.vv}", "iiv [[{{a:1}},{{a:9}}],[{{a:3}}]]");
+  v = fresh();
+  v.vv[at(v, 0)]![at(v, 1)]! = made(v);
+  check("and at the end", "{v.log} {v.vv}", "iiv [[{{a:1}},{{a:9}}],[{{a:3}}]]");
+  v = fresh();
+  v.vvv[at(v, 0)]![at(v, 0)]![at(v, 0)] = made(v);
+  check("twice", "{v.log} {v.vvv}", "iiiv [[[{{a:9}}]]]");
+  v = fresh();
+  v.vv[at(v, 0)]![at(v, 0)] = P { a: num(v) };
+  check("a literal", "{v.log} {v.vv}", "iiv [[{{a:9}},{{a:2}}],[{{a:3}}]]");
+  v = fresh();
+  v.nn[at(v, 0)]![at(v, 1)] = made(v);
+  check("a slot that may be absent", "{v.log} {v.nn[0]![1]!.a}", "iiv 9");
+  v = fresh();
+  v.sh[at(v, 0)]![at(v, 0)] = shape(v);
+  check("a struct-enum", "{v.log} {v.sh[0]![0]! is Ci}", "iiv true");
+  v = fresh();
+  v.qs[at(v, 0)]!.p = made(v);
+  check("a field", "{v.log} {v.qs[0]!.p.a}", "iv 9");
+  v = fresh();
+  v.ht[ky(v, "x")]!.p = made(v);
+  check("behind a key", "{v.log} {v.ht["x"]!.p.a}", "kv 9");
+  v = fresh();
+  v.ks[at(v, 0)]! = named(v);
+  check("a slot of a type a hash holds", "{v.log} {v.ks[0]!.n}", "iv 9");
+  v = fresh();
+  v.o!.p = made(v);
+  check("no index", "{v.log} {v.o!.p.a}", "v 9");
+  v = fresh();
+  v.vv[v.at]![0] = steps(v);
+  check("the value changes the index", "{v.log} {v.vv}", "v [[{{a:9}},{{a:2}}],[{{a:3}}]]");
+  v = fresh();
+  v.vv[at(v, 1)]![at(v, 0)] = grows(v);
+  check("the value grows the list", "{v.log} {len(v.vv)} {v.vv[1]![0]!.a}", "iiv 42 9");
+  v = fresh();
+  v.vv[at(v, 1)]![at(v, 0)] = moved(v);
+  check("the value moves the list", "{v.log} {v.vv}", "iiv [[{{a:7}}],[{{a:1}},{{a:2}}],[{{a:9}}]]");
+  v = fresh();
+  w = [[P { a: 1 }], [P { a: 2 }]];
+  w[at(v, 1)]![at(v, 0)] = made(v);
+  check("a local list", "{v.log} {w}", "iiv [[{{a:1}}],[{{a:9}}]]");
+  v = fresh();
+  for k in 0..2 { v.vv[at(v, k)]![at(v, 0)] = P { a: k + num(v) }; }
+  check("in a loop", "{v.log} {v.vv}", "iiviiv [[{{a:9}},{{a:2}}],[{{a:10}}]]");
+}
