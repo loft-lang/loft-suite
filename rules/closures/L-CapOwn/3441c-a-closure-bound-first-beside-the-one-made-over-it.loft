@@ -1,0 +1,77 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-L-CapOwn`, `@C220` — a closure bound FIRST, beside the one that is made over it and ahead of the loop or the
+// block, lives as long as that one: `f = made(1); a = made(0); for … { f = h(i); a = w(f); }`.  This is the way out
+// where a call hides whether it keeps the closure: `a()` and a later `f()` are right, and a `drop` hook runs after the
+// last read.  Every value is computed by hand; each store is given back once.
+//
+// Axes this file MOVES:  a loop and a block; a closure read again after the call; a captured value with a `drop` hook
+//                        and one without; a call through a value and by name.
+// Axes it HOLDS FIXED:   the captured value is a record with one number; one file, one unit.
+//
+// @falsified-at: none — a conformance guard: the way out was right before the hand-over came, and stays so beside it
+
+struct P { a: integer }
+struct R { a: integer }
+operator drop(self: R) { note("d{self.a}"); }
+fn trace() -> text { "loft_3441c_trace.tmp" }
+fn note(s: text) { all = "{file(trace()).content() ?? ""}{s} "; out = file(trace()); assert(out.write(all).ok(), "the trace is written"); }
+fn noted() -> text { got = file(trace()).content() ?? ""; assert(delete(trace()).ok(), "the trace is removed"); got }
+
+fn made(j: integer) -> fn() -> integer { p = P { a: j }; fn() -> integer { p.a } }
+fn hooked(j: integer) -> fn() -> integer { r = R { a: j }; fn() -> integer { r.a } }
+fn wrap(f: fn() -> integer) -> fn() -> integer { fn() -> integer { f() } }
+fn apart(f: fn() -> integer) -> fn() -> integer { n = f(); made(n + 100) }
+
+fn loop_value(w: fn(fn() -> integer) -> fn() -> integer, h: fn(integer) -> fn() -> integer) -> integer {
+  f = made(1);
+  a = made(0);
+  s = 0;
+  for i in 0..3 { f = h(i + 4); a = w(f); s += f(); }
+  q = P { a: 77 }; r = P { a: 78 };
+  s * 1000000 + a() * 1000 + q.a + r.a
+}
+
+fn block_value(w: fn(fn() -> integer) -> fn() -> integer, h: fn(integer) -> fn() -> integer, c: boolean) -> integer {
+  f = made(1);
+  a = made(0);
+  s = 0;
+  if c { f = h(4); a = w(f); s = f(); }
+  q = P { a: 77 }; r = P { a: 78 };
+  s * 1000000 + a() * 1000 + q.a + r.a
+}
+
+fn loop_hook(w: fn(fn() -> integer) -> fn() -> integer) {
+  f = hooked(1);
+  a = hooked(0);
+  for i in 0..2 { f = hooked(i + 4); a = w(f); note("p{i}"); }
+  note("read{a()}");
+}
+
+fn block_hook(w: fn(fn() -> integer) -> fn() -> integer, c: boolean) {
+  f = hooked(1);
+  a = hooked(0);
+  if c { f = hooked(4); a = w(f); note("block"); }
+  note("read{a()}");
+}
+
+fn block_by_name(c: boolean) {
+  a = hooked(0);
+  if c { f = hooked(4); a = wrap(f); note("block"); }
+  note("read{a()}");
+}
+
+fn main() {
+  assert(loop_value(wrap, made) == 15006155, "a loop");
+  assert(loop_value(apart, made) == 15106155, "a loop, not kept");
+  assert(block_value(wrap, made, true) == 4004155, "a block");
+  assert(block_value(apart, made, true) == 4104155, "a block, not kept");
+  assert(block_value(wrap, made, false) == 155, "a block not taken");
+  loop_hook(wrap);
+  assert(noted() == "d1 d0 p0 d4 p1 read5 d5 ", "a loop with a hook");
+  block_hook(wrap, true);
+  assert(noted() == "d1 d0 block read4 d4 ", "a block with a hook");
+  block_by_name(true);
+  assert(noted() == "d0 block read4 d4 ", "a block with a hook, by name");
+}
