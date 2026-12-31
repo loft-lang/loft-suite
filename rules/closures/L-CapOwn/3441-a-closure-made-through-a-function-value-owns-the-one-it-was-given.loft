@@ -1,0 +1,114 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-L-CapOwn` — a closure made by a function that is itself a VALUE (`w(f)`, `w` a local, a
+// parameter or the field of a struct) and kept past the one it was given owns that one: the closure
+// given is not released while the answer can call it (loft#3441).  Behind a function value no function
+// is named, so the caller handed a closure on that its loop pass then released.  Where the caller
+// still calls the closure it gave, both stay right; every store is given back once.  Every value is
+// computed by hand.
+//
+// Axes this file MOVES:  where the function value comes from (a local, a parameter, a function's
+//                        answer, a struct's field); what the function makes (over the one given, over
+//                        it and a number, apart from it, over it twice); how the caller goes on (a
+//                        loop, an early end, a choice of two values, the given one called after).
+// Axes it HOLDS FIXED:   the captured value is a record with one number; one file, one unit.
+//
+// @catches: LOFT_NO_VALUE_HAND_OVER — the pass frees the closure its keeper reads
+// @falsified-at: f5688e67f3 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 1 assertion failures -> 0
+// CHANNEL: the assertion.
+// ARMED: no instrument; `q` and `r` take the released store.
+// WITNESS: `a()` after the loop, with two records built between.
+// HOLDS: the wrapping function called by its name.
+
+struct P { a: integer }
+struct H { w: fn(integer) -> fn() -> integer }
+
+fn made(j: integer) -> fn() -> integer { p = P { a: j }; fn() -> integer { p.a } }
+fn wrap(f: fn() -> integer) -> fn() -> integer { fn() -> integer { f() } }
+fn double(f: fn() -> integer) -> fn() -> integer { fn() -> integer { f() + f() } }
+fn apart(f: fn() -> integer) -> fn() -> integer { n = f(); made(n + 100) }
+fn plus(k: integer) -> fn(fn() -> integer) -> fn() -> integer { fn(f: fn() -> integer) -> fn() -> integer { fn() -> integer { f() + k } } }
+
+// The last pass's closure, read after two records were built.
+fn last(w: fn(fn() -> integer) -> fn() -> integer) -> integer {
+  a = made(0);
+  for i in 0..3 { f = made(i + 4); a = w(f); }
+  q = P { a: 77 };
+  r = P { a: 78 };
+  a() * 1000 + q.a + r.a
+}
+
+fn stops(w: fn(fn() -> integer) -> fn() -> integer) -> integer {
+  a = made(0);
+  for i in 0..9 { f = made(i + 4); a = w(f); if i == 2 { break; } }
+  q = P { a: 77 };
+  a() * 1000 + q.a
+}
+
+fn keeps(w: fn(fn() -> integer) -> fn() -> integer) -> integer {
+  a = made(0);
+  s = 0;
+  for i in 0..3 { f = made(i + 4); a = w(f); s += f(); }
+  q = P { a: 77 };
+  a() * 1000 + s * 100 + q.a
+}
+
+fn chosen(w: fn(fn() -> integer) -> fn() -> integer, v: fn(fn() -> integer) -> fn() -> integer, c: integer) -> integer {
+  a = made(0);
+  for i in 0..3 { f = made(i + 4); b = if i == c { w(f) } else { v(f) }; a = b; }
+  q = P { a: 77 };
+  a() * 1000 + q.a
+}
+
+fn thru(w: fn(fn() -> integer) -> fn() -> integer, f: fn() -> integer) -> fn() -> integer { w(f) }
+
+fn test_through_a_parameter() {
+  assert(last(wrap) == 6155 && last(double) == 12155 && last(apart) == 106155, "{last(wrap)} {last(double)} {last(apart)}");
+  assert(stops(wrap) == 6077 && stops(apart) == 106077, "early end");
+}
+
+fn test_through_an_answered_function() {
+  w = plus(10);
+  a = made(0);
+  for i in 0..3 { k = i + 4; f = fn() -> integer { k }; a = w(f); }
+  q = P { a: 77 };
+  r = P { a: 78 };
+  assert(a() == 16 && q.a + r.a == 155, "{a()}");
+}
+
+fn test_handed_on_by_a_function() {
+  a = made(0);
+  for i in 0..3 { f = made(i + 4); a = thru(wrap, f); }
+  q = P { a: 77 };
+  assert(a() == 6 && q.a == 77, "{a()}");
+}
+
+fn test_the_given_one_called_after() {
+  assert(keeps(wrap) == 7577 && keeps(apart) == 107577, "{keeps(wrap)} {keeps(apart)}");
+  f = made(4);
+  g = wrap;
+  h = g(f);
+  q = P { a: 77 };
+  assert(h() == 4 && f() == 4 && h() == 4 && q.a == 77, "beside it");
+}
+
+fn test_a_choice_of_two_values() {
+  assert(chosen(wrap, apart, 2) == 6077 && chosen(wrap, apart, 1) == 106077, "choice");
+}
+
+fn test_through_a_field() {
+  h = H { w: made };
+  a = h.w(5);
+  q = P { a: 77 };
+  assert(a() == 5 && q.a == 77, "field");
+}
+
+fn main() {
+  test_through_a_parameter();
+  test_through_an_answered_function();
+  test_handed_on_by_a_function();
+  test_the_given_one_called_after();
+  test_a_choice_of_two_values();
+  test_through_a_field();
+}
