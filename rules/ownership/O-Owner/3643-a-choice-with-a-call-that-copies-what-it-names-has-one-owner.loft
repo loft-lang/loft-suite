@@ -1,0 +1,292 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-O-Owner`, `@FR-H-Free`, `@FR-H-FreeTwice`, `@FR-O-Complete` — a record chosen between two calls is
+// released once where one of them hands its argument on as a copy, by itself or through another function
+// (loft#3643).
+//
+// Axes it MOVES: how the call comes to its argument (`return x` itself, through one more function, on a circle
+// of calls), the called functions above and below the caller, where the choice goes (an element of a
+// comprehension, a name, a name given a choice twice, before and after a plain record, a member of a tuple, an
+// argument, what a `??` falls back to, an answer), and what the other arm hands over (a record of a call, a
+// literal, the argument itself, the same call).
+//
+// @falsified-at: f460269edc — eleven of the sixteen tests fail on both backends (loft#3643)
+//   CHANNEL: leak, double free.
+//   WITNESS: `3 stores not freed at program exit`; `a store was freed twice`.
+//   HOLDS: the circle of calls (it fails with the cure off), the choice given to a record member, a record
+//   before the choice, the same call in both arms, and the call that answers its argument on one run and a
+//   record of its own on another.
+//   ARMED: each test asserts the values, so an arm that did not run fails too.
+// @catches: LOFT_NO_COPIED_VIEW_ARM — the arm has no temp: its record is released by nobody, or twice
+
+enum Shape { Dot, Line { n: integer }, Set { inner: Shape }, Box { parts: vector<Part> } }
+struct Part { ops: vector<Shape>, open: boolean, name: text }
+struct Row { n: integer }
+struct Held { r: Shape }
+
+fn number(x: Shape) -> integer { match x { Line { n } => n, _ => -1 } }
+fn digits(l: vector<Shape>) -> integer {
+  t = 0;
+  for x in l { t = t * 1000 + number(x); }
+  t
+}
+fn three() -> vector<Shape> { [Line { n: 1 }, Line { n: 6 }, Line { n: 9 }] }
+
+// The called functions above their callers.
+fn made(x: Shape) -> Shape { Line { n: number(x) + 1 } }
+fn kept(x: Shape) -> Shape {
+  if number(x) > 7 { return x; }
+  raised(x)
+}
+fn raised(x: Shape) -> Shape { Line { n: number(x) + 100 } }
+
+fn chosen(l: vector<Shape>, own: boolean) -> vector<Shape> {
+  [for x in l { if own { made(x) } else { kept(x) } }]
+}
+
+fn test_a_list_of_choices() {
+  l = three();
+  assert(digits(chosen(l, true)) == 2007010, "the made ones, got {digits(chosen(l, true))}");
+  assert(digits(chosen(l, false)) == 101106009, "the kept ones, got {digits(chosen(l, false))}");
+  assert(digits(l) == 1006009, "the list itself, got {digits(l)}");
+}
+
+// Below them, and through one more function.
+fn through(l: vector<Row>, own: boolean) -> vector<Row> {
+  [for x in l { if own { fresh(x) } else { passed(x) } }]
+}
+fn fresh(x: Row) -> Row { Row { n: x.n + 1 } }
+fn passed(x: Row) -> Row { if x.n > 5 { back(x) } else { grown(x) } }
+fn back(x: Row) -> Row {
+  if x.n > 7 { return x; }
+  grown(x)
+}
+fn grown(x: Row) -> Row { Row { n: x.n + 100 } }
+
+fn test_through_one_more_function() {
+  l = [Row { n: 1 }, Row { n: 6 }, Row { n: 9 }];
+  got = "{through(l, true)} {through(l, false)} {l}";
+  assert(got == "[{{n:2}},{{n:7}},{{n:10}}] [{{n:101}},{{n:106}},{{n:9}}] [{{n:1}},{{n:6}},{{n:9}}]", "got {got}");
+}
+
+// On a circle of calls: `walked` → `walk` → `read` → `inner` → `walked`.
+fn walked(ops: vector<Shape>) -> vector<Shape> {
+  n = len(ops);
+  [for op in ops { if op#index + 1 == n { last(op) } else { walk(op) } }]
+}
+fn last(op: Shape) -> Shape { Set { inner: op } }
+fn walk(op: Shape) -> Shape {
+  match op {
+    Box { parts } => { part = parts[0]!; if part.name == "for" { whole(op) } else { read(op) } },
+    Set { inner } => Set { inner: read(inner) },
+    _ => read(op)
+  }
+}
+fn whole(x: Shape) -> Shape {
+  match x {
+    Box { parts } => {
+      part = parts[0]!;
+      out: vector<Shape> = [for op in part.ops { held(op) }];
+      if len(out) > 0 { return x; }
+      box(out, "none")
+    },
+    _ => x
+  }
+}
+fn read(x: Shape) -> Shape { Box { parts: [Part { ops: [held(x)], open: false, name: "read" }] } }
+fn box(ops: vector<Shape>, name: text) -> Shape { Box { parts: [Part { ops: ops, open: false, name: name }] } }
+fn held(x: Shape) -> Shape {
+  match x {
+    Box { parts } => {
+      part = parts[0]!;
+      if part.open { return Box { parts: [Part { ops: walked(part.ops), open: false, name: part.name }] }; }
+      x
+    },
+    _ => x
+  }
+}
+fn shown(x: Shape) -> text {
+  match x {
+    Dot => ".",
+    Line { n } => "{n}",
+    Set { inner } => "=" + shown(inner),
+    Box { parts } => {
+      t = "{parts[0]!.name}(";
+      for o in parts[0]!.ops { t += shown(o); t += ";"; }
+      t + ")"
+    }
+  }
+}
+
+fn test_on_a_circle_of_calls() {
+  l = [
+    Dot,
+    Line { n: 3 },
+    Set { inner: Dot },
+    Box { parts: [Part { ops: [Dot, Line { n: 4 }], open: true, name: "b" }] },
+    box([Dot], "for"),
+    Dot
+  ];
+  got = "";
+  for x in walked(l) { got += shown(x); got += " "; }
+  assert(got == "read(.;) read(3;) =read(.;) read(b(read(.;);=4;);) for(.;) =. ", "got {got}");
+}
+
+fn test_a_name() {
+  t = 0;
+  for x in three() {
+    q = if number(x) == 6 { made(x) } else { kept(x) };
+    t = t * 1000 + number(q);
+  }
+  assert(t == 101007009, "got {t}");
+}
+
+fn twice(l: vector<Shape>, own: boolean) -> integer {
+  t = 0;
+  for x in l {
+    q = if own { made(x) } else { kept(x) };
+    t = t * 1000 + number(q);
+    q = if own { kept(x) } else { made(x) };
+    t += number(q);
+  }
+  t
+}
+
+fn test_a_name_given_a_choice_twice() {
+  l = three();
+  assert(twice(l, true) == 103113019, "got {twice(l, true)}");
+  assert(twice(l, false) == 103113019, "got {twice(l, false)}");
+}
+
+fn test_a_name_given_the_same_call_in_both_arms() {
+  t = 0;
+  for x in three() {
+    q = if number(x) == 6 { kept(x) } else { kept(x) };
+    t = t * 1000 + number(q);
+    q = if number(x) == 1 { kept(x) } else { kept(x) };
+    t += number(q);
+  }
+  assert(t == 202212018, "got {t}");
+}
+
+fn test_a_record_before_the_choice() {
+  t = 0;
+  for x in three() {
+    q = Line { n: 5 };
+    if t >= 0 { q = if number(x) == 6 { made(x) } else { kept(x) }; }
+    t = t * 1000 + number(q);
+  }
+  assert(t == 101007009, "got {t}");
+}
+
+fn test_a_record_after_the_choice() {
+  t = 0;
+  for x in three() {
+    q = if number(x) == 6 { made(x) } else { kept(x) };
+    t = t * 1000 + number(q);
+    q = Line { n: 5 };
+    t += number(q);
+  }
+  assert(t == 106012014, "got {t}");
+}
+
+fn test_the_argument_in_the_other_arm() {
+  l = three();
+  t = 0;
+  for x in l {
+    q = if number(x) == 6 { x } else { kept(x) };
+    t = t * 1000 + number(q);
+    q = if number(x) == 6 { kept(x) } else { x };
+    t += number(q);
+  }
+  assert(t == 102112018, "got {t}");
+  assert(digits(l) == 1006009, "the list itself, got {digits(l)}");
+}
+
+fn answered(x: Shape, own: boolean) -> Shape {
+  q = if own { made(x) } else { kept(x) };
+  if number(q) < 0 { return Line { n: 5 }; }
+  q
+}
+
+fn test_a_name_that_is_the_answer() {
+  t = 0;
+  for x in three() { t = t * 1000 + number(answered(x, false)); }
+  assert(t == 101106009, "got {t}");
+}
+
+fn test_a_member_of_a_record() {
+  t = 0;
+  for x in three() {
+    h = Held { r: if number(x) == 6 { made(x) } else { kept(x) } };
+    t = t * 1000 + number(h.r);
+  }
+  assert(t == 101007009, "got {t}");
+}
+
+// A call that answers its argument on some runs and a record of its own on others.
+fn either(x: Shape) -> Shape { if number(x) > 7 { x } else { Line { n: number(x) + 100 } } }
+
+fn test_a_call_that_may_be_either() {
+  t = 0;
+  for x in three() {
+    q = if number(x) == 6 { made(x) } else { either(x) };
+    t = t * 1000 + number(q);
+    q = if number(x) == 6 { either(x) } else { made(x) };
+    t += number(q);
+  }
+  assert(t == 103113019, "got {t}");
+}
+
+fn test_a_member_of_a_tuple() {
+  t = 0;
+  for x in three() {
+    p = (if number(x) == 6 { made(x) } else { kept(x) }, 1);
+    t = t * 1000 + number(p.0);
+    p = (if number(x) == 6 { either(x) } else { made(x) }, 2);
+    t += number(p.0) + p.1;
+    r = (1, (if number(x) == 1 { kept(x) } else { Line { n: 4 } }, 2));
+    t += number(r.1.0);
+  }
+  assert(t == 206119025, "got {t}");
+}
+
+fn paired(x: Shape) -> (Shape, integer) {
+  p = (if number(x) == 6 { made(x) } else { kept(x) }, 1);
+  p
+}
+
+fn test_a_member_of_an_answered_tuple() {
+  l: vector<Shape> = [];
+  for x in three() {
+    p = paired(x);
+    l += [p.0];
+  }
+  assert(digits(l) == 101007009, "got {digits(l)}");
+}
+
+fn first(p: (Shape, integer)) -> integer { number(p.0) * p.1 }
+
+fn test_an_argument() {
+  t = 0;
+  for x in three() {
+    t = t * 1000 + number(if number(x) == 6 { made(x) } else { kept(x) });
+    t += first((if number(x) == 6 { kept(x) } else { made(x) }, 1));
+  }
+  assert(t == 103113019, "got {t}");
+}
+
+fn found(l: vector<Shape>, i: integer) -> Shape? { l[i] }
+
+fn test_behind_a_coalesce() {
+  l = three();
+  t = 0;
+  for i in 0..4 {
+    q = found(l, i + 1) ?? (if i == 2 { kept(l[i]!) } else { made(l[0]!) });
+    t = t * 1000 + number(q);
+    q = Line { n: 1 };
+    t += number(q);
+  }
+  assert(t == 7010010003, "got {t}");
+}
