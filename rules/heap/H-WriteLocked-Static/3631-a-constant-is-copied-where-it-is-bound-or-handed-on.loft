@@ -1,0 +1,111 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-H-WriteLocked-Static` — a constant bound to a local or handed to a parameter that writes it is a
+// COPY, however the place inside it is spelled: an element read with `!`, a function value that writes
+// its parameter, the variable of a loop over it, a closure's capture of that variable, an arm of a
+// choice.  The write lands in the copy and the constant keeps its value; a function value wrote into
+// the constant (loft#3631).  Every value is computed by hand.
+//
+// Axes this file MOVES:  the callee (named, a method, a function value, a lambda, one in a struct's
+//                        field); the argument (an element, the whole list, a record constant, a loop
+//                        variable, a choice); the kind (record, list of numbers, list of records).
+// Axes it HOLDS FIXED:   the callee writes; a callee that only reads is `rd`, read in place.
+//
+// @falsified-at: f5688e67f3 — interpret exit 1 -> 0, native exit 1 -> 0, native 1 assertion failures -> 0
+// CHANNEL: the assertion.
+// ARMED: no instrument.
+// WITNESS: `untouched()` after each call.
+// HOLDS: the element handed to a named function without a discharge, which already copied.
+
+struct P { n: integer, t: text }
+struct Hold { f: fn(P) -> integer }
+
+ROWS = [P { n: 1, t: "a" }, P { n: 2, t: "b" }, P { n: 3, t: "c" }];
+NUMS = [2, 3, 5, 7];
+ONE = P { n: 4, t: "one" };
+
+fn up(p: P) -> integer { p.n += 10; p.t += "!"; p.n }
+fn twice(self: P) -> integer { self.n *= 2; self.n }
+fn cut(v: vector<integer>) -> integer { v.remove(0); v[0] = 40; sum(v) }
+fn rows(v: vector<P>) -> integer { v[0]!.n = 20; v[0]!.n + v[1]!.n }
+fn rd(p: P) -> integer { p.n }
+
+fn untouched() -> boolean {
+  "{ROWS[0]!.n}{ROWS[0]!.t}{ROWS[1]!.n}{ROWS[1]!.t}{ROWS[2]!.n}{ROWS[2]!.t}" == "1a2b3c" && len(ROWS) == 3 && "{NUMS}" == "[2,3,5,7]" && ONE.n == 4 && ONE.t == "one"
+}
+
+fn test_a_discharged_element_handed_on() {
+  assert(up(ROWS[0]!) == 11 && up(ROWS[7] ?? ROWS[1]!) == 12, "named");
+  assert(ROWS[2]!.twice() == 6, "method");
+  assert(untouched(), "kept");
+}
+
+fn test_a_function_value_that_writes() {
+  f = up;
+  assert(f(ROWS[0]!) == 11 && f(ONE) == 14, "record");
+  g = cut;
+  assert(g(NUMS) == 52, "numbers {g(NUMS)}");
+  k = rows;
+  assert(k(ROWS) == 22, "records");
+  l = fn(p: P) -> integer { p.n = 7; p.n };
+  assert(l(ROWS[1]!) == 7, "lambda");
+  h = Hold { f: up };
+  assert(h.f(ROWS[2]!) == 13, "field");
+  assert(untouched(), "kept");
+}
+
+fn test_the_variable_of_a_loop() {
+  f = up;
+  s = 0;
+  for e in ROWS { s += up(e) + f(e) + e.twice() + rd(e); }
+  // (11 + 12 + 13) * 2 + (2 + 4 + 6) + (1 + 2 + 3)
+  assert(s == 90, "walk {s}");
+  for e in ROWS { c = e; c.n = 9; h = fn() -> integer { up(e) }; s += h() - e.n + c.n - 9; }
+  assert(s == 120, "captured {s}");
+  assert("{[for e in ROWS { up(e) }]}" == "[11,12,13]", "built");
+  assert(untouched(), "kept");
+}
+
+fn test_an_arm_of_a_choice() {
+  f = cut;
+  g = up;
+  s = 0;
+  for i in 0..3 {
+    s += up(if i == 1 { ROWS[0]! } else { P { n: i, t: "own" } });
+    s += g(if i == 1 { ROWS[0]! } else { P { n: i, t: "own" } });
+    s += f(if i == 1 { NUMS } else { [i, 1] });
+  }
+  // 10 + 11 + 12 twice; [i, 1] leaves [40], NUMS leaves [40, 5, 7]
+  assert(s == 66 + 40 + 52 + 40, "choice {s}");
+  assert(untouched(), "kept");
+}
+
+fn test_a_bind_is_a_copy() {
+  r = ROWS;
+  r[0]!.n = 9;
+  r.remove(1);
+  for e in r { e.t = "own"; }
+  assert(len(r) == 2 && r[0]!.n == 9 && r[1]!.t == "own", "bound");
+  q = ROWS[0]!;
+  q.n = 8;
+  assert(q.n == 8 && untouched(), "kept");
+}
+
+fn test_the_rest_of_a_list_pattern() {
+  s = 0;
+  match ROWS {
+    [a, ..r] => { r[0]!.n = 9; r.remove(1); s = a.n + r[0]!.n + len(r); },
+    _ => {}
+  }
+  assert(s == 11 && untouched(), "rest {s}");
+}
+
+fn main() {
+  test_the_rest_of_a_list_pattern();
+  test_a_discharged_element_handed_on();
+  test_a_function_value_that_writes();
+  test_the_variable_of_a_loop();
+  test_an_arm_of_a_choice();
+  test_a_bind_is_a_copy();
+}
