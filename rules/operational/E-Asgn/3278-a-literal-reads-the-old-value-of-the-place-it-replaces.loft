@@ -1,0 +1,85 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3278, `@FR-E-Asgn` — the right side is computed before the store, so `q = Arm { t: q.f, f: q.t }`
+// swaps two fields.  A field typed `R?`, or an enum whose variants carry fields, was zeroed before its
+// value was read: the new record lost the old one's part, and nothing said so.
+//
+// Axes it MOVES: the field's type (`R?`, an enum with variants that carry fields, a plain `R`), the place
+// (a local, an element, an element of an element, a member, a variant, a result handed back), and how the
+// value names the old one (by the place, by another element, through a link, inside an `if`, in a loop).
+//
+// Cross-backend; `main` runs every cell so the leak gate reads the file.
+//
+// @falsified-at: f5688e67f3 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 1 assertion failures -> 0
+// HOLDS: records of an integer and a text; no drop hook, no closure over the place.
+struct R { a: integer, b: text }
+struct Arm { t: R?, f: R? }
+struct Req { t: R, f: R }
+struct Out { p: Arm, n: integer }
+enum E { One { t: R?, f: R? }, Two }
+enum S { Dot { at: integer }, Tag { name: text }, None }
+struct Pair { l: S, r: S }
+struct N { v: integer, next: N? }
+
+fn sh(r: R?) -> text { if r == null { "-" } else { "{r!.a}{r!.b}" } }
+fn both(q: Arm) -> text { "{sh(q.t)} {sh(q.f)}" }
+fn ss(s: S) -> text { match s { Dot { at } => "at{at}", Tag { name } => name, None => "none" } }
+fn mk() -> Arm { Arm { t: R { a: 1, b: "x" }, f: R { a: 2, b: "y" } } }
+fn pair() -> Pair { Pair { l: Dot { at: 1 }, r: Tag { name: "tag" } } }
+fn swapped(p: Arm) -> Arm { r = Arm { t: p.t, f: p.f }; r = Arm { t: r.f, f: r.t }; r }
+
+fn test_a_local() {
+  q = mk(); q = Arm { t: q.t, f: null };
+  assert(both(q) == "1x -", "kept: {both(q)}");
+  s = mk(); s = Arm { t: s.f, f: s.t };
+  assert(both(s) == "2y 1x", "swapped: {both(s)}");
+  c = mk(); c = Arm { t: if c.f == null { null } else { c.f }, f: c.t };
+  assert(both(c) == "2y 1x", "chosen: {both(c)}");
+  r = Req { t: R { a: 1, b: "x" }, f: R { a: 2, b: "y" } }; r = Req { t: r.f, f: r.t };
+  assert("{sh(r.t)} {sh(r.f)}" == "2y 1x", "plain records: {sh(r.t)} {sh(r.f)}");
+}
+
+fn test_an_enum_field() {
+  p = pair(); p = Pair { l: p.r, r: p.l };
+  assert("{ss(p.l)} {ss(p.r)}" == "tag at1", "a local: {ss(p.l)} {ss(p.r)}");
+  v = [pair()]; v[0] = Pair { l: v[0]!.r, r: v[0]!.l };
+  assert("{ss(v[0]!.l)} {ss(v[0]!.r)}" == "tag at1", "an element: {ss(v[0]!.l)} {ss(v[0]!.r)}");
+}
+
+fn test_an_element() {
+  v = [mk(), mk()]; v[0] = Arm { t: v[0]!.f, f: v[0]!.t };
+  assert(both(v[0]!) == "2y 1x", "its own: {both(v[0]!)}");
+  v[1]!.t = null; v[0] = Arm { t: v[1]!.f, f: v[1]!.t };
+  assert(both(v[0]!) == "2y -", "another's: {both(v[0]!)}");
+  w = [mk(), mk()]; for i in 0..2 { w[i] = Arm { t: w[i]!.f, f: w[i]!.t }; }
+  assert("{both(w[0]!)} {both(w[1]!)}" == "2y 1x 2y 1x", "in a loop: {both(w[0]!)} {both(w[1]!)}");
+  g = [[mk()]]; g[0]![0] = Arm { t: g[0]![0]!.f, f: g[0]![0]!.t };
+  assert(both(g[0]![0]!) == "2y 1x", "of an element: {both(g[0]![0]!)}");
+  l = [mk()]; e = &l[0]!; l[0] = Arm { t: e.f, f: e.t };
+  assert(both(l[0]!) == "2y 1x", "through a link: {both(l[0]!)}");
+}
+
+fn test_a_member_a_variant_and_a_result() {
+  o = Out { p: mk(), n: 1 }; o.p = Arm { t: o.p.f, f: o.p.t };
+  assert(both(o.p) == "2y 1x", "a member: {both(o.p)}");
+  e: E = One { t: R { a: 1, b: "x" }, f: null };
+  match e { One { t } => { e = One { t: null, f: t }; }, Two => {} }
+  got = match e { One { t, f } => "{sh(t)} {sh(f)}", Two => "two" };
+  assert(got == "- 1x", "a variant: {got}");
+  q = swapped(mk());
+  assert(both(q) == "2y 1x", "handed back: {both(q)}");
+}
+
+fn test_a_list_grows_from_itself() {
+  q = N { v: 0, next: null }; for i in 1..4 { q = N { v: i, next: q }; }
+  assert("{q.v}{q.next!.v}{q.next!.next!.v}" == "321", "the list: {q.v}{q.next!.v}{q.next!.next!.v}");
+}
+
+fn main() {
+  test_a_local();
+  test_an_enum_field();
+  test_an_element();
+  test_a_member_a_variant_and_a_result();
+  test_a_list_grows_from_itself();
+}

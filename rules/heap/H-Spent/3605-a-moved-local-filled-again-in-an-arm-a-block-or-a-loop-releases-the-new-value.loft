@@ -1,0 +1,425 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// @FR-H-Spent @FR-H-Move — a local whose value moved, and that gets a new value inside an arm, a block or a loop, owns
+// that value: the hook runs for it at the local's scope end, or where the next value displaces it, on exactly the paths
+// that made it (loft#3605).
+//
+// Axes this file MOVES:  where the value moved to (a field, a list, a copy, a tuple, a variant); where the new one is
+//                        given (both arms, one arm, an `if` or `match` as a value, an arm beside a `return`, a block, a
+//                        loop, twice in an arm, an arm and then the local's own scope); a value that moves again; a move
+//                        inside the loop that refills.
+// Axes it HOLDS FIXED:   the droppable is a struct with its own hook; the holder is declared after the local, so it is
+//                        released first.
+//
+// @catches: LOFT_NO_REFILL_PER_PATH — a move stops the hook on every path: the store of the new value is freed without it.
+//
+// @ARMED: LOFT_LEAK_CHECK=1 LOFT_NATIVE_LEAK_CHECK=1 LOFT_STRICT_STORES=1
+// @falsified-at: f460269edc — the tests of the moves fail on both backends: `1 ` for `1 2 `.
+//   CHANNEL: the hooks' own trace, hand-computed: reverse declaration order (`@FR-H-Drop`).
+// WITNESS: `test_nothing_moved` and the refill in the local's own scope are right on that build.
+// HOLDS: no hook runs twice.
+
+struct Log { s: text }
+struct Lock { id: integer, log: reference<Log> }
+operator drop(self: Lock) { self.log.s += "{self.id} "; }
+struct Holder { lock: Lock }
+enum Kept { No { n: integer }, Yes { lock: Lock } }
+
+fn take(id: integer, log: const Log) -> Lock { Lock { id: id, log: log } }
+
+// What each way to refill leaves in the trace, for `z` 1 and 2.
+fn wanted() -> vector<(text, text, text)> {
+  [
+    ("both", "1 2 ", "1 3 "),
+    ("one", "1 2 ", "1 "),
+    ("value", "1 2 ", "1 3 "),
+    ("chosen", "1 2 ", "1 3 "),
+    ("leaves", "1 2 ", "1 "),
+    ("block", "1 3 ", "1 3 "),
+    ("turns", "3 1 4 ", "3 1 4 "),
+    ("twice", "2 1 4 ", "1 "),
+    ("then_line", "2 1 5 ", "1 5 "),
+    ("own_scope", "1 2 ", "1 2 ")
+  ]
+}
+
+fn check(ways: vector<fn(integer, const Log)>) {
+  log = Log { s: "" };
+  n = 0;
+  for (name, first, second) in wanted() {
+    way = ways[n]!;
+    way(1, log);
+    assert(log.s == first, "{name}(1): {log.s}");
+    log.s = "";
+    way(2, log);
+    assert(log.s == second, "{name}(2): {log.s}");
+    log.s = "";
+    n += 1;
+  }
+  assert(n == len(ways), "every way is checked: {n}");
+}
+
+fn field_both(z: integer, log: const Log) {
+  a = take(1, log);
+  h = Holder { lock: a };
+  if z == 1 { a = take(2, log); } else { a = take(3, log); }
+}
+
+fn field_one(z: integer, log: const Log) {
+  a = take(1, log);
+  h = Holder { lock: a };
+  if z == 1 { a = take(2, log); }
+}
+
+fn field_value(z: integer, log: const Log) {
+  a = take(1, log);
+  h = Holder { lock: a };
+  a = if z == 1 { take(2, log) } else { take(3, log) };
+}
+
+fn field_chosen(z: integer, log: const Log) {
+  a = take(1, log);
+  h = Holder { lock: a };
+  match z { 1 => { a = take(2, log); }, _ => { a = take(3, log); } }
+}
+
+fn field_leaves(z: integer, log: const Log) {
+  a = take(1, log);
+  h = Holder { lock: a };
+  if z == 1 { a = take(2, log); } else { return; }
+}
+
+fn field_block(z: integer, log: const Log) {
+  a = take(1, log);
+  h = Holder { lock: a };
+  { a = take(3, log); }
+}
+
+fn field_turns(z: integer, log: const Log) {
+  a = take(1, log);
+  h = Holder { lock: a };
+  for i in 0..2 { a = take(3 + i, log); }
+}
+
+fn field_twice(z: integer, log: const Log) {
+  a = take(1, log);
+  h = Holder { lock: a };
+  if z == 1 { a = take(2, log); a = take(4, log); }
+}
+
+fn field_then_line(z: integer, log: const Log) {
+  a = take(1, log);
+  h = Holder { lock: a };
+  if z == 1 { a = take(2, log); } a = take(5, log);
+}
+
+fn field_own_scope(z: integer, log: const Log) {
+  a = take(1, log);
+  h = Holder { lock: a };
+  a = take(2, log);
+}
+
+fn test_moved_into_field() {
+  check([field_both, field_one, field_value, field_chosen, field_leaves, field_block, field_turns, field_twice, field_then_line, field_own_scope]);
+}
+
+fn list_both(z: integer, log: const Log) {
+  a = take(1, log);
+  v: vector<Lock> = []; v += [a];
+  if z == 1 { a = take(2, log); } else { a = take(3, log); }
+}
+
+fn list_one(z: integer, log: const Log) {
+  a = take(1, log);
+  v: vector<Lock> = []; v += [a];
+  if z == 1 { a = take(2, log); }
+}
+
+fn list_value(z: integer, log: const Log) {
+  a = take(1, log);
+  v: vector<Lock> = []; v += [a];
+  a = if z == 1 { take(2, log) } else { take(3, log) };
+}
+
+fn list_chosen(z: integer, log: const Log) {
+  a = take(1, log);
+  v: vector<Lock> = []; v += [a];
+  match z { 1 => { a = take(2, log); }, _ => { a = take(3, log); } }
+}
+
+fn list_leaves(z: integer, log: const Log) {
+  a = take(1, log);
+  v: vector<Lock> = []; v += [a];
+  if z == 1 { a = take(2, log); } else { return; }
+}
+
+fn list_block(z: integer, log: const Log) {
+  a = take(1, log);
+  v: vector<Lock> = []; v += [a];
+  { a = take(3, log); }
+}
+
+fn list_turns(z: integer, log: const Log) {
+  a = take(1, log);
+  v: vector<Lock> = []; v += [a];
+  for i in 0..2 { a = take(3 + i, log); }
+}
+
+fn list_twice(z: integer, log: const Log) {
+  a = take(1, log);
+  v: vector<Lock> = []; v += [a];
+  if z == 1 { a = take(2, log); a = take(4, log); }
+}
+
+fn list_then_line(z: integer, log: const Log) {
+  a = take(1, log);
+  v: vector<Lock> = []; v += [a];
+  if z == 1 { a = take(2, log); } a = take(5, log);
+}
+
+fn list_own_scope(z: integer, log: const Log) {
+  a = take(1, log);
+  v: vector<Lock> = []; v += [a];
+  a = take(2, log);
+}
+
+fn test_moved_into_list() {
+  check([list_both, list_one, list_value, list_chosen, list_leaves, list_block, list_turns, list_twice, list_then_line, list_own_scope]);
+}
+
+fn copy_both(z: integer, log: const Log) {
+  a = take(1, log);
+  b = a;
+  if z == 1 { a = take(2, log); } else { a = take(3, log); }
+}
+
+fn copy_one(z: integer, log: const Log) {
+  a = take(1, log);
+  b = a;
+  if z == 1 { a = take(2, log); }
+}
+
+fn copy_value(z: integer, log: const Log) {
+  a = take(1, log);
+  b = a;
+  a = if z == 1 { take(2, log) } else { take(3, log) };
+}
+
+fn copy_chosen(z: integer, log: const Log) {
+  a = take(1, log);
+  b = a;
+  match z { 1 => { a = take(2, log); }, _ => { a = take(3, log); } }
+}
+
+fn copy_leaves(z: integer, log: const Log) {
+  a = take(1, log);
+  b = a;
+  if z == 1 { a = take(2, log); } else { return; }
+}
+
+fn copy_block(z: integer, log: const Log) {
+  a = take(1, log);
+  b = a;
+  { a = take(3, log); }
+}
+
+fn copy_turns(z: integer, log: const Log) {
+  a = take(1, log);
+  b = a;
+  for i in 0..2 { a = take(3 + i, log); }
+}
+
+fn copy_twice(z: integer, log: const Log) {
+  a = take(1, log);
+  b = a;
+  if z == 1 { a = take(2, log); a = take(4, log); }
+}
+
+fn copy_then_line(z: integer, log: const Log) {
+  a = take(1, log);
+  b = a;
+  if z == 1 { a = take(2, log); } a = take(5, log);
+}
+
+fn copy_own_scope(z: integer, log: const Log) {
+  a = take(1, log);
+  b = a;
+  a = take(2, log);
+}
+
+fn test_moved_into_copy() {
+  check([copy_both, copy_one, copy_value, copy_chosen, copy_leaves, copy_block, copy_turns, copy_twice, copy_then_line, copy_own_scope]);
+}
+
+fn tuple_both(z: integer, log: const Log) {
+  a = take(1, log);
+  t = (a, 7);
+  if z == 1 { a = take(2, log); } else { a = take(3, log); }
+}
+
+fn tuple_one(z: integer, log: const Log) {
+  a = take(1, log);
+  t = (a, 7);
+  if z == 1 { a = take(2, log); }
+}
+
+fn tuple_value(z: integer, log: const Log) {
+  a = take(1, log);
+  t = (a, 7);
+  a = if z == 1 { take(2, log) } else { take(3, log) };
+}
+
+fn tuple_chosen(z: integer, log: const Log) {
+  a = take(1, log);
+  t = (a, 7);
+  match z { 1 => { a = take(2, log); }, _ => { a = take(3, log); } }
+}
+
+fn tuple_leaves(z: integer, log: const Log) {
+  a = take(1, log);
+  t = (a, 7);
+  if z == 1 { a = take(2, log); } else { return; }
+}
+
+fn tuple_block(z: integer, log: const Log) {
+  a = take(1, log);
+  t = (a, 7);
+  { a = take(3, log); }
+}
+
+fn tuple_turns(z: integer, log: const Log) {
+  a = take(1, log);
+  t = (a, 7);
+  for i in 0..2 { a = take(3 + i, log); }
+}
+
+fn tuple_twice(z: integer, log: const Log) {
+  a = take(1, log);
+  t = (a, 7);
+  if z == 1 { a = take(2, log); a = take(4, log); }
+}
+
+fn tuple_then_line(z: integer, log: const Log) {
+  a = take(1, log);
+  t = (a, 7);
+  if z == 1 { a = take(2, log); } a = take(5, log);
+}
+
+fn tuple_own_scope(z: integer, log: const Log) {
+  a = take(1, log);
+  t = (a, 7);
+  a = take(2, log);
+}
+
+fn test_moved_into_tuple() {
+  check([tuple_both, tuple_one, tuple_value, tuple_chosen, tuple_leaves, tuple_block, tuple_turns, tuple_twice, tuple_then_line, tuple_own_scope]);
+}
+
+fn enum_both(z: integer, log: const Log) {
+  a = take(1, log);
+  e = Yes { lock: a };
+  if z == 1 { a = take(2, log); } else { a = take(3, log); }
+}
+
+fn enum_one(z: integer, log: const Log) {
+  a = take(1, log);
+  e = Yes { lock: a };
+  if z == 1 { a = take(2, log); }
+}
+
+fn enum_value(z: integer, log: const Log) {
+  a = take(1, log);
+  e = Yes { lock: a };
+  a = if z == 1 { take(2, log) } else { take(3, log) };
+}
+
+fn enum_chosen(z: integer, log: const Log) {
+  a = take(1, log);
+  e = Yes { lock: a };
+  match z { 1 => { a = take(2, log); }, _ => { a = take(3, log); } }
+}
+
+fn enum_leaves(z: integer, log: const Log) {
+  a = take(1, log);
+  e = Yes { lock: a };
+  if z == 1 { a = take(2, log); } else { return; }
+}
+
+fn enum_block(z: integer, log: const Log) {
+  a = take(1, log);
+  e = Yes { lock: a };
+  { a = take(3, log); }
+}
+
+fn enum_turns(z: integer, log: const Log) {
+  a = take(1, log);
+  e = Yes { lock: a };
+  for i in 0..2 { a = take(3 + i, log); }
+}
+
+fn enum_twice(z: integer, log: const Log) {
+  a = take(1, log);
+  e = Yes { lock: a };
+  if z == 1 { a = take(2, log); a = take(4, log); }
+}
+
+fn enum_then_line(z: integer, log: const Log) {
+  a = take(1, log);
+  e = Yes { lock: a };
+  if z == 1 { a = take(2, log); } a = take(5, log);
+}
+
+fn enum_own_scope(z: integer, log: const Log) {
+  a = take(1, log);
+  e = Yes { lock: a };
+  a = take(2, log);
+}
+
+fn test_moved_into_enum() {
+  check([enum_both, enum_one, enum_value, enum_chosen, enum_leaves, enum_block, enum_turns, enum_twice, enum_then_line, enum_own_scope]);
+}
+
+fn moves_again(z: integer, log: const Log) {
+  a = take(1, log);
+  h = Holder { lock: a };
+  if z == 1 {
+    a = take(2, log);
+    g = Holder { lock: a };
+  }
+}
+
+fn moves_in_the_loop(log: const Log) {
+  a = take(1, log);
+  v: vector<Lock> = [];
+  for i in 0..2 {
+    v += [a];
+    a = take(2 + i, log);
+  }
+}
+
+fn nothing_moved(z: integer, log: const Log) {
+  a = take(1, log);
+  if z == 1 { a = take(2, log); }
+}
+
+fn test_a_value_that_moves_again() {
+  log = Log { s: "" };
+  moves_again(1, log);
+  assert(log.s == "2 1 ", "moved again: {log.s}");
+  log.s = "";
+  moves_again(2, log);
+  assert(log.s == "1 ", "not refilled: {log.s}");
+  log.s = "";
+  moves_in_the_loop(log);
+  assert(log.s == "1 2 3 ", "moved in the loop: {log.s}");
+}
+
+fn test_nothing_moved() {
+  log = Log { s: "" };
+  nothing_moved(1, log);
+  assert(log.s == "1 2 ", "displaced: {log.s}");
+  log.s = "";
+  nothing_moved(2, log);
+  assert(log.s == "1 ", "kept: {log.s}");
+}
