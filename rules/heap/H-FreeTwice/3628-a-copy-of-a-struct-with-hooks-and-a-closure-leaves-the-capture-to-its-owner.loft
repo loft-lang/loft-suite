@@ -1,0 +1,90 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// @FR-H-FreeTwice @FR-H-Copy @FR-L-CapOwn — a function copies a struct with `operator copy` and `operator drop` that holds
+// a closure over a local of its caller.  Each of the two values runs its drop hook once, the hook can still call the
+// closure, and what the closure captured is released once, by the function that names it (loft#3628).
+//
+// Axes this file MOVES:  what the closure captures (a record, a list); where the struct is made (the caller's own scope,
+//                        an inner block); how often it is handed on (once, twice).
+// Axes it HOLDS FIXED:   the closure is written in the literal; the copy is a plain bind of a parameter.
+//
+// @catches: LOFT_NO_BUILT_RECORDS_ONLY — the struct owns the capture, so its end releases what the caller reads.
+//
+// @ARMED: LOFT_POISON=1 LOFT_LEAK_CHECK=1 LOFT_NATIVE_LEAK_CHECK=1 LOFT_STRICT_STORES=1
+// @falsified-at: f460269edc — `test_record`, `test_list`, `test_block` and `test_twice` fail on both backends: a store freed
+//   twice, or a crash.
+//   CHANNEL: the hooks' own trace, the number and what the closure answers, hand-computed.
+// WITNESS: `test_not_copied`, which hands the struct on and copies nothing, is right on that build.
+// HOLDS: each hook runs once.
+
+struct Shelf { n: integer }
+struct Log { s: text }
+struct Guard { g: fn() -> integer, id: integer, log: reference<Log> }
+operator copy(self: Guard) { self.id += 1; }
+operator drop(self: Guard) { self.log.s += "{self.id}/{self.g()} "; }
+
+fn copies(g: Guard) -> integer {
+  k = g;
+  k.id * 10 + k.g()
+}
+
+fn record(log: const Log) -> integer {
+  s = Shelf { n: 1 };
+  rm = Guard { g: fn() -> integer { s.n }, id: 7, log: log };
+  copies(rm) * 10 + s.n
+}
+
+fn test_record() {
+  log = Log { s: "" };
+  assert(record(log) == 811, "the copy, then the record");
+  assert(log.s == "8/1 7/1 ", "hooks {log.s}");
+}
+
+fn list(log: const Log) -> integer {
+  v = [4, 5];
+  rm = Guard { g: fn() -> integer { len(v) }, id: 7, log: log };
+  copies(rm) * 10 + v[1]!
+}
+
+fn test_list() {
+  log = Log { s: "" };
+  assert(list(log) == 825, "the copy, then the list");
+  assert(log.s == "8/2 7/2 ", "hooks {log.s}");
+}
+
+fn test_block() {
+  log = Log { s: "" };
+  s = Shelf { n: 3 };
+  {
+    rm = Guard { g: fn() -> integer { s.n }, id: 7, log: log };
+    assert(copies(rm) == 83, "the copy");
+  }
+  assert(s.n == 3, "after the block {s.n}");
+  assert(log.s == "8/3 7/3 ", "hooks {log.s}");
+}
+
+fn test_twice() {
+  log = Log { s: "" };
+  s = Shelf { n: 2 };
+  {
+    rm = Guard { g: fn() -> integer { s.n }, id: 7, log: log };
+    assert(copies(rm) + copies(rm) == 164, "two copies");
+  }
+  assert(s.n == 2, "after the block {s.n}");
+  assert(log.s == "8/2 8/2 7/2 ", "hooks {log.s}");
+}
+
+fn reads(g: Guard) -> integer { g.id * 10 + g.g() }
+
+fn not_copied(log: const Log) -> integer {
+  s = Shelf { n: 1 };
+  rm = Guard { g: fn() -> integer { s.n }, id: 7, log: log };
+  reads(rm) * 10 + s.n
+}
+
+fn test_not_copied() {
+  log = Log { s: "" };
+  assert(not_copied(log) == 711, "handed on and read");
+  assert(log.s == "7/1 ", "hooks {log.s}");
+}
