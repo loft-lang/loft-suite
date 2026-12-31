@@ -1,0 +1,94 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-H-FreeTwice`, `@FR-H-Move`, `@FR-O-Owner` — a name given a choice of which an arm calls a function value, and
+// then a new value, releases the record that call answered once (loft#3646).
+//
+// Axes it MOVES: the new value (a second choice, a call, a literal in one arm of a statement), the arms of the first
+// choice (one of them the function value, both), a loop and a function, what the function answers (its argument, a
+// record of its own), and a record with a drop hook, whose record stays with the arm.
+//
+// @falsified-at: f460269edc — the first four tests fail on both backends (loft#3646)
+//   CHANNEL: double free.
+//   WITNESS: `a store was freed twice`.
+//   HOLDS: `test_a_record_with_a_hook`: each hook runs once there too.
+//   ARMED: each test asserts the values, so an arm that did not run fails too.
+// @catches: LOFT_NO_ENUM_LIFT_MOVE+LOFT_NO_LIFT_VIEW_GUARD — the arm's temp and the name each release the record
+
+enum Shape { Gone, Dot { n: integer } }
+
+fn size(x: Shape) -> integer { match x { Dot { n } => n, _ => -1 } }
+fn made(x: Shape) -> Shape { Dot { n: size(x) + 1 } }
+fn same(x: Shape) -> Shape { x }
+fn either(x: Shape) -> Shape { if size(x) > 7 { x } else { Dot { n: size(x) + 100 } } }
+fn shapes() -> vector<Shape> { [Dot { n: 1 }, Dot { n: 6 }, Dot { n: 9 }] }
+
+fn test_two_choices() {
+  f = same;
+  t = 0;
+  for x in shapes() {
+    q = if size(x) == 6 { made(x) } else { f(x) };
+    t = t * 1000 + size(q);
+    q = if size(x) == 6 { f(x) } else { made(x) };
+    t += size(q);
+  }
+  assert(t == 3013019, "got {t}");
+}
+
+fn test_a_call_after_the_choice() {
+  f = either;
+  l = shapes();
+  t = 0;
+  for x in l {
+    q = if size(x) == 6 { f(x) } else { f(x) };
+    t = t * 1000 + size(q);
+    q = f(x);
+    t += size(q);
+  }
+  assert(t == 202212018, "got {t}");
+  assert(size(l[0]!) == 1 && size(l[1]!) == 6 && size(l[2]!) == 9, "the list itself, got {l}");
+}
+
+fn test_a_literal_in_one_arm() {
+  f = either;
+  t = 0;
+  for x in shapes() {
+    q = if size(x) == 6 { Dot { n: 12 } } else { f(x) };
+    t = t * 1000 + size(q);
+    if size(x) == 6 { q = f(x); } else { q = Dot { n: 4 }; }
+    t += size(q);
+  }
+  assert(t == 105118013, "got {t}");
+}
+
+fn twice(x: Shape) -> integer {
+  f = either;
+  q = if size(x) == 6 { f(x) } else { f(x) };
+  a = size(q);
+  q = f(x);
+  a + size(q)
+}
+
+fn test_in_a_function() {
+  t = 0;
+  for x in shapes() {
+    t = t * 1000 + twice(x);
+  }
+  assert(t == 202212018, "got {t}");
+}
+
+struct Log { text: text }
+struct Held { n: integer, log: reference<Log> }
+operator drop(self: Held) { self.log.text += "{self.n} "; }
+fn held(n: integer, log: reference<Log>) -> Held { Held { n: n, log: log } }
+
+fn test_a_record_with_a_hook() {
+  log = Log { text: "" };
+  h = held;
+  {
+    q = if len(log.text) == 0 { h(1, log) } else { h(2, log) };
+    q = h(3, log);
+    log.text += "in{q.n} ";
+  }
+  assert(log.text == "1 in3 3 ", "got {log.text}");
+}
