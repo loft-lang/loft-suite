@@ -1,0 +1,135 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-L-CapOwn` — `a = if c { f } else { made(1) }` gives `a` the closure `f` holds on one run and one a call made
+// for it on the other.  When `a` is given another closure, or its function ends, the closure `f` holds stays
+// `f`'s, and one that was made for `a` is released there, its drop hooks with it.  `a = made(9)` released what
+// `f` still held, and `f()` read what was made after it.
+//
+// Axes it MOVES: the arm the name stands in, what `a` is given next (a call's, a closure written there, the same
+// name again), a second name that takes `a`'s closure, one run and a loop, a capture with a drop hook.
+// Axes it HOLDS FIXED: `f` is a local of the same function, bound once, and no closure captures a closure.
+//
+// Every name is called at the end, after a record is made that would take the store of a closure released too
+// early.
+//
+// Cross-backend; `main` runs every cell so the leak gate reads the file.
+struct P { a: integer }
+struct R { a: integer }
+
+fn trace() -> text { "loft_3622_trace.tmp" }
+fn note(s: text) { all = "{file(trace()).content() ?? ""}{s} "; out = file(trace()); assert(out.write(all).ok(), "the trace is written"); }
+fn noted() -> text { got = file(trace()).content() ?? ""; assert(delete(trace()).ok(), "the trace is removed"); got }
+operator drop(self: R) { note("d{self.a}"); }
+
+fn made(n: integer) -> fn() -> integer { p = P { a: n }; fn() -> integer { p.a } }
+fn check(what: text, got: text, want: text) { assert(got == want, "{what}: got {got}, want {want}"); }
+
+fn no_other_closure(c: boolean) -> text {
+  f = made(4);
+  a = if c { f } else { made(7) };
+  q = P { a: 77 };
+  "{a()} {f()} {q.a}"
+}
+
+fn then_another(c: boolean) -> text {
+  f = made(4);
+  a = if c { f } else { made(7) };
+  first = a();
+  a = made(9);
+  q = P { a: 77 };
+  "{first} {a()} {f()} {q.a}"
+}
+
+fn second_arm(c: boolean) -> text {
+  f = made(4);
+  a = if c { made(7) } else { f };
+  first = a();
+  a = made(9);
+  q = P { a: 77 };
+  "{first} {a()} {f()} {q.a}"
+}
+
+fn then_one_written_there(c: boolean) -> text {
+  f = made(4);
+  w = P { a: 9 };
+  a = if c { f } else { made(7) };
+  first = a();
+  a = fn() -> integer { w.a };
+  q = P { a: 77 };
+  "{first} {a()} {f()} {q.a}"
+}
+
+fn then_the_name(c: boolean) -> text {
+  f = made(4);
+  a = if c { f } else { made(7) };
+  first = a();
+  a = f;
+  q = P { a: 77 };
+  "{first} {a()} {f()} {q.a}"
+}
+
+fn a_second_name(c: boolean) -> text {
+  f = made(4);
+  a = if c { f } else { made(7) };
+  b = a;
+  a = made(9);
+  q = P { a: 77 };
+  "{a()} {f()} {q.a} {b()}"
+}
+
+fn in_a_loop(n: integer) -> text {
+  f = made(4);
+  a = f;
+  seen = "";
+  for i in 0..n {
+    a = if i % 3 == 0 { f } else { made(i) };
+    seen += "{a()} ";
+  }
+  q = P { a: 77 };
+  "{seen}{a()} {f()} {q.a}"
+}
+
+fn before_a_loop(c: boolean, n: integer) -> text {
+  f = made(4);
+  a = if c { f } else { made(7) };
+  seen = "";
+  for i in 0..n {
+    seen += "{a()} ";
+    a = made(i);
+  }
+  q = P { a: 77 };
+  "{seen}{a()} {f()} {q.a}"
+}
+
+fn hooked(n: integer) -> fn() -> integer { r = R { a: n }; fn() -> integer { r.a } }
+
+fn drops(c: boolean) {
+  f = hooked(4);
+  a = if c { f } else { hooked(7) };
+  note("{a()}");
+  a = hooked(9);
+  note("{a()} {f()}");
+}
+
+fn main() {
+  check("no other closure, the name", no_other_closure(true), "4 4 77");
+  check("no other closure, the call", no_other_closure(false), "7 4 77");
+  check("then another, the name", then_another(true), "4 9 4 77");
+  check("then another, the call", then_another(false), "7 9 4 77");
+  check("second arm, the call", second_arm(true), "7 9 4 77");
+  check("second arm, the name", second_arm(false), "4 9 4 77");
+  check("then one written there, the name", then_one_written_there(true), "4 9 4 77");
+  check("then one written there, the call", then_one_written_there(false), "7 9 4 77");
+  check("then the name, the name", then_the_name(true), "4 4 4 77");
+  check("then the name, the call", then_the_name(false), "7 4 4 77");
+  check("a second name, the name", a_second_name(true), "9 4 77 4");
+  check("a second name, the call", a_second_name(false), "9 4 77 7");
+  check("in a loop", in_a_loop(6), "4 1 2 4 4 5 5 4 77");
+  check("before a loop, the name", before_a_loop(true, 3), "4 0 1 2 4 77");
+  check("before a loop, the call", before_a_loop(false, 3), "7 0 1 2 4 77");
+  drops(true);
+  check("the hooks, the name", noted(), "4 9 4 d9 d4 ");
+  drops(false);
+  check("the hooks, the call", noted(), "7 d7 9 4 d9 d4 ");
+}
