@@ -1,0 +1,172 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-B-Copy`, `@FR-B-View`, `@FR-L-CapWrite` — a record bound out of a list with a plain name keeps its
+// value where code that stands in no statement writes that element: a drop hook (`@FR-H-Drop`) at the end of
+// a block or of a called function (loft#3627), and a closure that the called function made over its own
+// parameter (loft#3630).
+//
+// Axes it MOVES: when the hook runs (the end of a block, of a loop's pass, a new value, the end of a called
+// function and of one below it), and how a function's own closure is reached (a local, a field, handed on,
+// inside another closure).
+//
+// @falsified-at: f460269edc — nine tests fail on both backends (loft#3627, loft#3630)
+//   CHANNEL: assertion.
+//   WITNESS: `the value at the bind, got 77 and 77` for 1 and 77.
+//   HOLDS: the closure that only reads.
+//   ARMED: every test reads the element after the write, so a write that did not happen fails too.
+//   Struck one at a time: with no hook taken for such code the tests of a loop's pass and of a new value
+//   fail; with a function's own closures left out of what it writes the six tests of a called function
+//   that has one fail.
+
+struct Item { n: integer, t: text }
+struct Shelf { items: vector<Item> }
+struct Guard { g: fn(integer), n: integer }
+struct Note { g: fn(integer), n: integer }
+
+operator drop(self: Guard) {
+  self.g(self.n);
+}
+
+fn shelf() -> Shelf {
+  Shelf { items: [Item { n: 1, t: "one" }, Item { n: 2, t: "two" }] }
+}
+
+// The hook of `gd` runs where the function ends, and writes the caller's shelf.
+fn guarded(s: Shelf) -> integer {
+  gd = Guard { g: fn(n: integer) { s.items[0].n = n; }, n: 77 };
+  gd.n
+}
+
+fn guarded_below(s: Shelf) -> integer {
+  guarded(s)
+}
+
+// Each writes its parameter through a closure of its own.
+fn by_a_local(s: Shelf) {
+  h = fn(n: integer) { s.items[0].n = n; };
+  h(77);
+}
+
+fn by_a_field(s: Shelf) {
+  nt = Note { g: fn(n: integer) { s.items[0].n = n; }, n: 77 };
+  nt.g(nt.n);
+}
+
+fn run(nt: Note) {
+  nt.g(nt.n);
+}
+
+fn handed_on(s: Shelf) {
+  run(Note { g: fn(n: integer) { s.items[0].n = n; }, n: 77 });
+}
+
+fn by_a_closure_in_a_closure(s: Shelf) {
+  h = fn(n: integer) {
+    k = fn(m: integer) { s.items[0].n = m; };
+    k(n);
+  };
+  h(77);
+}
+
+fn only_reads(s: Shelf) -> integer {
+  h = fn() -> integer { s.items[0]!.n };
+  h()
+}
+
+// The three below bind a part of a list they are handed, and make a guard over it.
+fn a_block_ends(s: Shelf) -> integer {
+  x = s.items[0]!;
+  if len(s.items) > 0 {
+    gd = Guard { g: fn(n: integer) { s.items[0].n = n; }, n: 77 };
+    assert(gd.n == 77 && x.n == 1, "before the end of the block, got {x.n}");
+  }
+  x.n
+}
+
+fn a_pass_ends(s: Shelf) -> vector<integer> {
+  x = s.items[0]!;
+  seen: vector<integer> = [];
+  for i in 0..3 {
+    seen += [x.n];
+    gd = Guard { g: fn(n: integer) { s.items[0].n = n; }, n: 70 + i };
+    seen += [gd.n];
+  }
+  seen += [x.n];
+  seen
+}
+
+fn a_new_value(s: Shelf) -> integer {
+  x = s.items[0]!;
+  gd = Guard { g: fn(n: integer) { s.items[0].n = n; }, n: 77 };
+  gd = Guard { g: fn(n: integer) { assert(n == 5, "{n}"); }, n: 5 };
+  x.n + gd.n
+}
+
+fn test_a_hook_at_the_end_of_a_block() {
+  s = shelf();
+  a = a_block_ends(s);
+  assert(a == 1 && s.items[0]!.n == 77, "the value at the bind, got {a} and {s.items[0]!.n}");
+}
+
+fn test_a_hook_at_the_end_of_a_pass() {
+  s = shelf();
+  seen = a_pass_ends(s);
+  assert(seen == [1, 70, 1, 71, 1, 72, 1], "the value at the bind in every pass, got {seen}");
+  assert(s.items[0]!.n == 72, "the last hook wrote, got {s.items[0]!.n}");
+}
+
+fn test_a_new_value_releases_the_one_before() {
+  s = shelf();
+  a = a_new_value(s);
+  assert(a == 6 && s.items[0]!.n == 77, "the value at the bind, got {a} and {s.items[0]!.n}");
+}
+
+fn test_a_hook_in_a_function_that_is_handed_the_list() {
+  s = shelf();
+  x = s.items[0]!;
+  a = guarded(s);
+  assert(x.n == 1 && a == 77 && s.items[0]!.n == 77, "the value at the bind, got {x.n} and {s.items[0]!.n}");
+}
+
+fn test_one_call_further() {
+  s = shelf();
+  x = s.items[0]!;
+  a = guarded_below(s);
+  assert(x.n == 1 && a == 77 && s.items[0]!.n == 77, "the value at the bind, got {x.n} and {s.items[0]!.n}");
+}
+
+fn test_a_function_that_writes_through_its_own_closure() {
+  s = shelf();
+  x = s.items[0]!;
+  by_a_local(s);
+  assert(x.n == 1 && s.items[0]!.n == 77, "the value at the bind, got {x.n} and {s.items[0]!.n}");
+}
+
+fn test_through_a_closure_in_a_field() {
+  s = shelf();
+  x = s.items[0]!;
+  by_a_field(s);
+  assert(x.n == 1 && s.items[0]!.n == 77, "the value at the bind, got {x.n} and {s.items[0]!.n}");
+}
+
+fn test_through_a_closure_handed_on() {
+  s = shelf();
+  x = s.items[0]!;
+  handed_on(s);
+  assert(x.n == 1 && s.items[0]!.n == 77, "the value at the bind, got {x.n} and {s.items[0]!.n}");
+}
+
+fn test_through_a_closure_in_a_closure() {
+  s = shelf();
+  x = s.items[0]!;
+  by_a_closure_in_a_closure(s);
+  assert(x.n == 1 && s.items[0]!.n == 77, "the value at the bind, got {x.n} and {s.items[0]!.n}");
+}
+
+fn test_a_closure_that_only_reads() {
+  s = shelf();
+  x = s.items[0]!;
+  a = only_reads(s);
+  assert(x.n == 1 && a == 1, "nothing is written, got {x.n} and {a}");
+}
