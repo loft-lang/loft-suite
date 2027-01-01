@@ -1,0 +1,224 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-O-Buffer` — a closure that ends in the name of a list a call filled answers the one list its caller handed in:
+// the call fills that one.  `fn() -> vector<integer> { r = upto(3); r }` on one line gave the call a list of its own,
+// which nothing released, so every call of the closure lost one.
+//
+// Axes it MOVES:         what stands between the call and the end (nothing, an append, a write, a second call, a read,
+//                        a loop, a branch that fills it again), what the list holds (numbers, texts, records), a capture,
+//                        an early `return` before it, a plain block around it, one line or several.
+// Axes it HOLDS FIXED:   the list is filled by a call, and the closure is bound to a name and called by it.
+//
+// Values hand-computed.  Cross-backend; `main` runs every cell so the leak gate reads the file.
+//
+// @catches: LOFT_NO_COLLAPSE_BEHIND_CLEAR
+// CHANNEL: leak (the list of each call), and value.
+// ARMED: `LOFT_NO_COLLAPSE_BEHIND_CLEAR=1` leaves the call its own list.
+// WITNESS: `test_named` leaves four lists unfreed.
+// HOLDS: `test_lines` and `test_function`, the same body over several lines and in a named function.
+
+struct R { n: integer }
+
+fn upto(n: integer) -> vector<integer> { [for i in 0..n { i }] }
+
+fn words(n: integer) -> vector<text> { [for i in 0..n { "w{i}" }] }
+
+fn recs(n: integer) -> vector<R> { [for i in 0..n { R { n: i } }] }
+
+fn keep(v: vector<integer>) -> vector<integer> { v }
+
+fn named_function(c: boolean) -> vector<integer> { r = upto(3); if c { r += [7]; } r }
+
+fn test_named() {
+  f = fn(c: boolean) -> vector<integer> { r = upto(3); r };
+  for i in 0..2 {
+    x = f(true);
+    y = f(false);
+    assert("{x} {y}" == "[0,1,2] [0,1,2]", "{i}: {x} {y}");
+  }
+}
+
+fn test_append() {
+  f = fn(c: boolean) -> vector<integer> { r = upto(3); r += [7]; r };
+  for i in 0..2 {
+    x = f(true);
+    y = f(false);
+    assert("{x} {y}" == "[0,1,2,7] [0,1,2,7]", "{i}: {x} {y}");
+  }
+}
+
+fn test_write() {
+  f = fn(c: boolean) -> vector<integer> { r = upto(3); r[0] = 9; r };
+  for i in 0..2 {
+    x = f(true);
+    y = f(false);
+    assert("{x} {y}" == "[9,1,2] [9,1,2]", "{i}: {x} {y}");
+  }
+}
+
+fn test_twice() {
+  f = fn(c: boolean) -> vector<integer> { r = upto(3); n = len(r); r = upto(n - 1); r };
+  for i in 0..2 {
+    x = f(true);
+    y = f(false);
+    assert("{x} {y}" == "[0,1] [0,1]", "{i}: {x} {y}");
+  }
+}
+
+fn test_read() {
+  f = fn(c: boolean) -> vector<integer> { r = upto(3); n = len(r); if n > 5 { println("x"); } r };
+  for i in 0..2 {
+    x = f(true);
+    y = f(false);
+    assert("{x} {y}" == "[0,1,2] [0,1,2]", "{i}: {x} {y}");
+  }
+}
+
+fn test_loop() {
+  f = fn(c: boolean) -> vector<integer> { r = upto(0); for i in 0..3 { r += [i * 2]; } r };
+  for i in 0..2 {
+    x = f(true);
+    y = f(false);
+    assert("{x} {y}" == "[0,2,4] [0,2,4]", "{i}: {x} {y}");
+  }
+}
+
+fn test_branch() {
+  f = fn(c: boolean) -> vector<integer> { r = upto(3); if c { r = upto(1); } r };
+  for i in 0..2 {
+    x = f(true);
+    y = f(false);
+    assert("{x} {y}" == "[0] [0,1,2]", "{i}: {x} {y}");
+  }
+}
+
+fn test_texts() {
+  f = fn(c: boolean) -> vector<text> { r = words(2); r };
+  for i in 0..2 {
+    x = f(true);
+    y = f(false);
+    assert("{x} {y}" == "[\"w0\",\"w1\"] [\"w0\",\"w1\"]", "{i}: {x} {y}");
+  }
+}
+
+fn test_records() {
+  f = fn(c: boolean) -> vector<R> { r = recs(2); r };
+  for i in 0..2 {
+    x = f(true);
+    y = f(false);
+    assert("{x} {y}" == "[{{n:0}},{{n:1}}] [{{n:0}},{{n:1}}]", "{i}: {x} {y}");
+  }
+}
+
+fn test_captured() {
+  k = 3;
+  f = fn(c: boolean) -> vector<integer> { r = upto(k); r += [k]; r };
+  for i in 0..2 {
+    x = f(true);
+    y = f(false);
+    assert("{x} {y}" == "[0,1,2,3] [0,1,2,3]", "{i}: {x} {y}");
+  }
+}
+
+fn test_through() {
+  f = fn(c: boolean) -> vector<integer> { r = keep(upto(2)); r };
+  for i in 0..2 {
+    x = f(true);
+    y = f(false);
+    assert("{x} {y}" == "[0,1] [0,1]", "{i}: {x} {y}");
+  }
+}
+
+fn test_early() {
+  f = fn(c: boolean) -> vector<integer> { if c { return upto(1); } r = upto(3); r };
+  for i in 0..2 {
+    x = f(true);
+    y = f(false);
+    assert("{x} {y}" == "[0] [0,1,2]", "{i}: {x} {y}");
+  }
+}
+
+fn test_early_append() {
+  f = fn(c: boolean) -> vector<integer> { if c { return upto(1); } r = upto(3); r += [7]; r };
+  for i in 0..2 {
+    x = f(true);
+    y = f(false);
+    assert("{x} {y}" == "[0] [0,1,2,7]", "{i}: {x} {y}");
+  }
+}
+
+fn test_early_literal() {
+  f = fn(c: boolean) -> vector<integer> { if c { return [5]; } r = upto(3); r };
+  for i in 0..2 {
+    x = f(true);
+    y = f(false);
+    assert("{x} {y}" == "[5] [0,1,2]", "{i}: {x} {y}");
+  }
+}
+
+fn test_block() {
+  f = fn(c: boolean) -> vector<integer> { { r = upto(3); r } };
+  for i in 0..2 {
+    x = f(true);
+    y = f(false);
+    assert("{x} {y}" == "[0,1,2] [0,1,2]", "{i}: {x} {y}");
+  }
+}
+
+fn test_early_block() {
+  f = fn(c: boolean) -> vector<integer> { if c { return upto(1); } { r = upto(3); r } };
+  for i in 0..2 {
+    x = f(true);
+    y = f(false);
+    assert("{x} {y}" == "[0] [0,1,2]", "{i}: {x} {y}");
+  }
+}
+
+fn test_returned() {
+  f = fn(c: boolean) -> vector<integer> { r = upto(3); return r; };
+  for i in 0..2 {
+    x = f(true);
+    y = f(false);
+    assert("{x} {y}" == "[0,1,2] [0,1,2]", "{i}: {x} {y}");
+  }
+}
+
+fn test_lines() {
+  f = fn(c: boolean) -> vector<integer> {
+    r = upto(3);
+    if c { r += [7]; }
+    r
+  };
+  x = f(true);
+  y = f(false);
+  assert("{x} {y}" == "[0,1,2,7] [0,1,2]", "{x} {y}");
+}
+
+fn test_function() {
+  x = named_function(true);
+  y = named_function(false);
+  assert("{x} {y}" == "[0,1,2,7] [0,1,2]", "{x} {y}");
+}
+
+fn main() {
+  test_named();
+  test_append();
+  test_write();
+  test_twice();
+  test_read();
+  test_loop();
+  test_branch();
+  test_texts();
+  test_records();
+  test_captured();
+  test_through();
+  test_early();
+  test_early_append();
+  test_early_literal();
+  test_block();
+  test_early_block();
+  test_returned();
+  test_lines();
+  test_function();
+}
