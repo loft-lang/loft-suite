@@ -1,0 +1,199 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// @FR-F-Ret, @FR-H-Drop — a function answers the value its last expression had, and the drop hooks of its locals run after
+// that expression.  A hook that writes the part of a parameter the function answers does not change the answer (loft#3632).
+//
+// Axes this file MOVES:  what is answered (an element, a field, an enum value, a `T?` field, a `T?` element); how (the tail,
+//                        a `return`, an early `return`, an arm of an `if`, an arm of a `match`, `??`, a method); how the hook
+//                        writes (a closure, a stored reference, one inside a list, a variant's hook); who hands the answer on
+//                        (a plain call, an arm, a `T?` answer, the function itself).
+// Axes it HOLDS FIXED:   the hook writes the answered part itself; the parameter is a record.
+//
+// @falsified-at: f460269edc — every test but the last two fails on both backends, reading what the hook wrote.
+//   CHANNEL: values, hand-computed.
+// WITNESS: `test_named` (the answer has a name first) and `test_no_writer` (the hook writes elsewhere) are right there.
+// HOLDS: the answer is the value before the hook, the parameter holds the value after it, each store is released once.
+// @caught-by: LOFT_NO_ANSWER_COPY — the answer is a view the hook writes; every store is still released once.
+// @ARMED: LOFT_POISON=1 LOFT_LEAK_CHECK=1 LOFT_NATIVE_LEAK_CHECK=1 LOFT_STRICT_STORES=1
+
+struct Item { n: integer }
+enum Kind { No { a: integer }, Yes { b: integer, c: integer } }
+struct Shelf { items: vector<Item>, one: Item, kind: Kind, maybe: Item?, some: vector<Item?> }
+struct Log { k: integer }
+
+struct Guard { g: fn(integer), n: integer }
+operator drop(self: Guard) { self.g(self.n); }
+
+struct Link { s: reference<Shelf>, n: integer }
+operator drop(self: Link) { self.s.one.n = self.n; }
+
+struct Links { l: vector<Link> }
+
+enum Holder { Empty { z: integer }, Full { s: reference<Shelf>, n: integer } }
+operator drop(self: Full) { self.s.one.n = self.n; }
+
+struct Count { log: reference<Log>, n: integer }
+operator drop(self: Count) { self.log.k += self.n; }
+
+fn shelf() -> Shelf {
+  Shelf { items: [Item { n: 1 }, Item { n: 2 }], one: Item { n: 3 }, kind: Yes { b: 4, c: 5 }, maybe: Item { n: 6 }, some: [Item { n: 7 }] }
+}
+
+fn guard(s: Shelf) -> Guard {
+  Guard {
+    g: fn(n: integer) {
+      s.items[0].n = n;
+      s.one.n = n;
+      s.kind = Yes { b: n, c: n };
+      s.maybe = Item { n: n };
+      s.some[0] = Item { n: n };
+    },
+    n: 77
+  }
+}
+
+fn element(s: Shelf) -> Item { g = guard(s); assert(g.n == 77, "guard"); s.items[0]! }
+
+fn field(s: Shelf) -> Item { g = guard(s); assert(g.n == 77, "guard"); return s.one; }
+
+fn kind(s: Shelf) -> Kind { g = guard(s); assert(g.n == 77, "guard"); s.kind }
+
+fn maybe(s: Shelf) -> Item? { g = guard(s); assert(g.n == 77, "guard"); s.maybe }
+
+fn some(s: Shelf, i: integer) -> Item? { g = guard(s); assert(g.n == 77, "guard"); s.some[i] }
+
+fn early(s: Shelf, i: integer) -> Item {
+  g = guard(s);
+  assert(g.n == 77, "guard");
+  if i == 0 { return s.items[0]!; }
+  s.one
+}
+
+fn arms(s: Shelf, i: integer) -> Item {
+  g = guard(s);
+  assert(g.n == 77, "guard");
+  match i { 0 => s.items[0]!, 1 => s.one, _ => Item { n: 9 } }
+}
+
+fn default(s: Shelf) -> Item { g = guard(s); assert(g.n == 77, "guard"); s.items[5] ?? s.one }
+
+fn own(self: Shelf) -> Item { g = guard(self); assert(g.n == 77, "guard"); self.one }
+
+fn through_link(s: Shelf) -> Item { l = Link { s: s, n: 77 }; assert(l.n == 77, "link"); s.one }
+
+fn through_links(s: Shelf) -> Item { l = Links { l: [Link { s: s, n: 77 }] }; assert(len(l.l) == 1, "links"); s.one }
+
+fn through_variant(s: Shelf) -> Item { h: Holder = Full { s: s, n: 77 }; assert(h is Full, "holder"); s.one }
+
+fn on(s: Shelf) -> Item { field(s) }
+
+fn on_arm(s: Shelf, b: boolean) -> Item { if b { field(s) } else { s.items[1]! } }
+
+fn on_maybe(s: Shelf, b: boolean) -> Item? { if b { return field(s); } null }
+
+fn down(s: Shelf, d: integer) -> Item {
+  g = guard(s);
+  assert(g.n == 77, "guard");
+  if d > 0 { x = down(s, d - 1); return x; }
+  s.items[1]!
+}
+
+fn named(s: Shelf) -> Item { g = guard(s); assert(g.n == 77, "guard"); x = s.one; x }
+
+fn linked_name(s: Shelf) -> Item { l = Link { s: s, n: 77 }; assert(l.n == 77, "link"); x = s.one; x }
+
+fn counted(s: Shelf, log: Log) -> Item { c = Count { log: log, n: 3 }; assert(c.n == 3, "count"); s.one }
+
+fn test_element() {
+  s = shelf();
+  x = element(s);
+  assert(x.n == 1 && s.items[0]!.n == 77, "{x.n} {s.items[0]!.n}");
+}
+
+fn test_field() {
+  s = shelf();
+  x = field(s);
+  assert(x.n == 3 && s.one.n == 77, "{x.n} {s.one.n}");
+  x.n = 8;
+  assert(s.one.n == 77 && field(s).n == 77, "the answer is the caller's own");
+}
+
+fn test_kind() {
+  s = shelf();
+  k = kind(s);
+  assert("{k}" == "Yes {{b:4,c:5}}" && "{s.kind}" == "Yes {{b:77,c:77}}", "{k} {s.kind}");
+}
+
+fn test_maybe() {
+  s = shelf();
+  x = maybe(s);
+  assert(x?.n == 6 && s.maybe?.n == 77, "{x} {s.maybe}");
+  t = shelf();
+  y = some(t, 0);
+  z = some(t, 4);
+  assert(y?.n == 7 && z == null && len(t.some) == 1, "{y} {z}");
+}
+
+fn test_exits() {
+  a = shelf();
+  b = shelf();
+  assert(early(a, 0).n == 1 && early(b, 1).n == 3, "early");
+  c = shelf();
+  d = shelf();
+  e = shelf();
+  assert(arms(c, 0).n == 1 && arms(d, 1).n == 3 && arms(e, 2).n == 9, "arms");
+  f = shelf();
+  g = shelf();
+  assert(default(f).n == 3 && g.own().n == 3, "default and method");
+}
+
+fn test_stored_reference() {
+  a = shelf();
+  b = shelf();
+  c = shelf();
+  assert(through_link(a).n == 3 && a.one.n == 77, "link");
+  assert(through_links(b).n == 3 && b.one.n == 77, "links");
+  assert(through_variant(c).n == 3 && c.one.n == 77, "variant");
+}
+
+fn test_handed_on() {
+  a = shelf();
+  b = shelf();
+  c = shelf();
+  d = shelf();
+  e = shelf();
+  assert(on(a).n == 3 && on_arm(b, true).n == 3 && on_arm(c, false).n == 2, "on");
+  assert(on_maybe(d, true)?.n == 3 && on_maybe(e, false) == null, "on, or nothing");
+  f = shelf();
+  assert(down(f, 3).n == 2 && f.items[0]!.n == 77, "down");
+  list: vector<Item> = [];
+  g = shelf();
+  for i in 0..3 {
+    list += [field(g)];
+    g.one.n = i + 5;
+  }
+  assert("{list}" == "[{{n:3}},{{n:5}},{{n:6}}]", "{list}");
+}
+
+// The two spellings of one answer, side by side.
+fn test_straight_and_named() {
+  a = shelf();
+  b = shelf();
+  assert("{field(a)} {named(b)}" == "{{n:3}} {{n:3}}", "{field(a)} {named(b)}");
+  c = shelf();
+  d = shelf();
+  assert(through_link(c).n == 3 && linked_name(d).n == 3 && c.one.n == d.one.n, "{c.one.n} {d.one.n}");
+}
+
+fn test_named() {
+  s = shelf();
+  x = named(s);
+  assert(x.n == 3 && s.one.n == 77, "{x.n} {s.one.n}");
+}
+
+fn test_no_writer() {
+  s = shelf();
+  log = Log { k: 0 };
+  assert(counted(s, log).n == 3 && log.k == 3, "{log.k}");
+}

@@ -1,0 +1,203 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-H-RefHome`, `@FR-H-RefSet`: a stored reference that names a record of a call's answer may be read
+// after that answer ended, once it was written anew.  Each reference of a record is judged apart, so
+// writing one says nothing about another, and reading one asks nothing of another.
+//
+// Axes moved: what is written anew (the reference, the struct it lies in, both structs, on both arms of an
+// `if`, in each pass), which name holds it (the copy, a copy of that copy, a part of it), when (before the
+// answer ends, after it, after a read in the same pass), where the name that took the answer lives (the
+// body, the loop), and what else the record holds (two references, a list, a variant). Held: the callee is
+// a choice between calls, and a fresh list and a fresh record are made before the last read.
+//
+// @falsified-at: none — each program answered right before `(H-RefHome)` was enforced for a callee that
+//   makes its answer anew; the cell holds that the refusal does not reach them
+// CHANNEL: the assertions, and LOFT_STRICT_STORES=1 (a read of a freed store).
+// ARMED: every function ends the answer the first reference named, and reads the reference after it.
+// WITNESS: with the write left out, each function is refused (the refusal cell of loft#3603 holds those).
+// HOLDS: the rule's text, "refused, unless that name is copied anew".
+
+struct Doc { n: integer }
+struct Hd { own: Doc, doc: reference<Doc>, two: reference<Doc>, k: integer }
+struct Bag { h: Hd, g: Hd, k: integer }
+enum Kind { Linked { doc: reference<Doc>, m: integer }, Plain { m: integer } }
+struct Mixed { doc: reference<Doc>, l: vector<Hd>, v: Kind, k: integer }
+
+fn lit(i: integer) -> Bag {
+  Bag {
+    h: Hd { own: Doc { n: i }, doc: Doc { n: i * 35 }, two: Doc { n: i * 1000 }, k: i },
+    g: Hd { own: Doc { n: i }, doc: Doc { n: i * 1000 + 1 }, two: Doc { n: i * 35 + 1 }, k: i },
+    k: i
+  }
+}
+fn pick(i: integer) -> Bag { match i { 1 => lit(1), 2 => lit(2), _ => lit(i) } }
+fn stir() -> integer { z = [Doc { n: 7 }, Doc { n: 1 }]; y = lit(5); z[0]!.n + y.k }
+
+fn test_the_reference() {
+  c = pick(1);
+  b = c;
+  c = pick(2);
+  b.h.doc = &c.h.doc;
+  assert(stir() == 12, "stir");
+  assert(b.h.doc.n == 70, "{b.h.doc.n}");
+}
+
+fn test_both_references() {
+  c = pick(1);
+  b = c;
+  c = pick(2);
+  b.h.doc = &c.h.doc;
+  b.h.two = &c.g.doc;
+  assert(stir() == 12, "stir");
+  assert(b.h.doc.n == 70 && b.h.two.n == 2001, "{b.h.doc.n} {b.h.two.n}");
+}
+
+fn test_before_the_answer_ends() {
+  c = pick(1);
+  b = c;
+  b.h.doc = &b.h.own;
+  c = pick(2);
+  assert(stir() == 12, "stir");
+  assert(b.h.doc.n == 1 && c.k == 2, "{b.h.doc.n} {c.k}");
+}
+
+fn test_the_struct_it_lies_in() {
+  c = pick(1);
+  b = c;
+  c = pick(2);
+  b.h = c.h;
+  assert(stir() == 12, "stir");
+  assert(b.h.doc.n == 70 && b.h.two.n == 2000, "{b.h.doc.n} {b.h.two.n}");
+}
+
+fn test_every_struct_and_then_handed_on() {
+  c = pick(1);
+  b = c;
+  c = pick(2);
+  b.h = c.h;
+  b.g = c.g;
+  assert(stir() == 12, "stir");
+  assert(shown(b) == "70 2000 2001 71", shown(b));
+}
+fn shown(b: Bag) -> text { "{b.h.doc.n} {b.h.two.n} {b.g.doc.n} {b.g.two.n}" }
+
+fn test_on_both_paths() {
+  q = stir();
+  c = pick(1);
+  b = c;
+  c = pick(2);
+  if q == 12 { b.h.doc = &c.h.doc; } else { b.h.doc = &c.g.doc; }
+  assert(stir() == 12, "stir");
+  assert(b.h.doc.n == 70, "{b.h.doc.n}");
+}
+
+fn test_in_each_pass() {
+  r = 0;
+  c = pick(3);
+  b = c;
+  for i in 1..3 {
+    c = pick(i);
+    b.h.doc = &c.h.doc;
+    r = r * 1000 + b.h.doc.n + stir() - 12;
+  }
+  assert(r == 35070, "{r}");
+}
+
+fn test_in_each_pass_from_a_name_of_the_pass() {
+  r = 0;
+  b = pick(5);
+  for i in 1..3 {
+    c = pick(i);
+    b.h.doc = &c.h.doc;
+    r = r * 1000 + b.h.doc.n + stir() - 12;
+  }
+  assert(r == 35070, "{r}");
+}
+
+fn test_from_a_name_of_the_pass_and_read_after_the_loop() {
+  b = pick(5);
+  for i in 1..3 { c = pick(i); b.h.doc = &c.h.doc; }
+  assert(stir() == 12, "stir");
+  assert(b.h.doc.n == 70, "{b.h.doc.n}");
+}
+
+fn test_read_before_the_next_answer() {
+  r = 0;
+  b = pick(5);
+  c = pick(3);
+  for i in 1..3 { r = r * 1000 + b.h.doc.n + stir() - 12; c = pick(i); b.h.doc = &c.h.doc; }
+  assert(r == 175035 && b.h.doc.n == 70, "{r} {b.h.doc.n}");
+}
+
+fn test_written_twice() {
+  b = pick(5);
+  c = pick(3);
+  b.h.doc = &c.h.doc;
+  first = b.h.doc.n;
+  c = pick(1);
+  b.h.doc = &c.h.doc;
+  assert(stir() == 12, "stir");
+  assert(first == 105 && b.h.doc.n == 35, "{first} {b.h.doc.n}");
+}
+
+fn test_another_reference_is_read() {
+  r = 0;
+  b = pick(5);
+  c = pick(3);
+  for i in 1..3 { c = pick(i); b.h.doc = &c.h.doc; r += b.h.two.n + stir() - 12; }
+  assert(r == 10000 && c.k == 2, "{r} {c.k}");
+}
+
+fn test_in_a_copy_of_the_copy() {
+  c = pick(1);
+  b = c;
+  c = pick(2);
+  d = b;
+  d.h.doc = &d.h.own;
+  assert(stir() == 12, "stir");
+  assert(d.h.doc.n == 1 && c.k == 2, "{d.h.doc.n} {c.k}");
+}
+
+fn test_and_then_copied() {
+  c = pick(1);
+  b = c;
+  c = pick(2);
+  b.h.doc = &c.h.doc;
+  d = b;
+  assert(stir() == 12, "stir");
+  assert(d.h.doc.n == 70, "{d.h.doc.n}");
+}
+
+fn test_in_a_part_taken_out() {
+  c = pick(1);
+  b = c;
+  c = pick(2);
+  e = b.h;
+  e.doc = &e.own;
+  assert(stir() == 12, "stir");
+  assert(e.doc.n == 1 && c.k == 2, "{e.doc.n} {c.k}");
+}
+
+fn test_a_part_with_no_reference_is_read() {
+  c = pick(1);
+  b = c;
+  c = pick(2);
+  w = b.h.own;
+  assert(stir() == 12, "stir");
+  assert(w.n == 1 && b.h.k == 1 && c.k == 2, "{w.n} {b.h.k} {c.k}");
+}
+
+fn mixed(i: integer) -> Mixed {
+  Mixed { doc: Doc { n: i * 35 }, l: [Hd { own: Doc { n: i }, doc: Doc { n: i * 7 }, two: Doc { n: 5 }, k: i }], v: Linked { doc: Doc { n: i * 11 }, m: i }, k: i }
+}
+fn chosen(i: integer) -> Mixed { match i { 1 => mixed(1), _ => mixed(i) } }
+
+fn test_beside_a_list_and_a_variant() {
+  c = chosen(1);
+  b = c;
+  c = chosen(2);
+  b.doc = &c.doc;
+  assert(stir() == 12, "stir");
+  assert(b.doc.n == 70 && b.k == 1, "{b.doc.n} {b.k}");
+}
