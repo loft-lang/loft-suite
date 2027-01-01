@@ -1,0 +1,151 @@
+// Copyright (c) 2027 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-R-CopyView`, `@FR-B-Copy` — A NULLABLE ANSWER THAT LIES IN AN ARGUMENT, WHERE THE COPY MAY BE A VIEW
+// (loft#3683).  `t = field(b)` with `fn field(b: Box) -> S? { b.o }` is a copy.  Where `t` is only read it may name
+// the place instead, and nobody may see it: an absent answer reads absent, and a value that was there at
+// the bind is still there after its place is emptied, given another value, removed or released.
+//
+// Axes it MOVES: what is answered (a nullable field, an item of a list of records or of nullable ones, one out of
+// range, a variant, a record of one number, a parameter itself), present or absent, and what happens between the
+// bind and the last read.
+//
+// @falsified-at: none — a nullable answer was always copied, so each build answers the same.  The control is a
+//   hand edit of one expected text of each function, which fails that function.
+//   CHANNEL: the asserts, on both backends.
+//   ARMED: no instrument.
+//   WITNESS: `LOFT_TRACE_COPY_VIEW=1` names the views: `r1`, `r13`, `r17`, `r23` and `r31`.
+//   HOLDS: leak and panic are clean on both backends.
+
+struct S { a: integer, t: text }
+struct Box { o: S?, l: vector<S>, n: vector<S?>, k: integer }
+enum E { A { x: integer }, B { y: text } }
+struct T { a: integer }
+struct BT { o: T?, k: integer }
+struct EB { e: E?, k: integer }
+fn mk(a: integer) -> S { S { a: a, t: "t{a}" } }
+fn box() -> Box { Box { o: mk(3), l: [mk(7), mk(8)], n: [mk(5), null], k: 1 } }
+fn first(p: vector<S>, ok: boolean) -> S? { p[if ok { 0 } else { 99 }] }
+fn field(b: Box) -> S? { b.o }
+fn item(b: Box, i: integer) -> S? { b.n[i] }
+fn relay(b: Box) -> S? { field(b) }
+fn either(b: Box, w: integer) -> S? { if w == 0 { b.o } else if w == 1 { b.l[0] } else if w == 2 { null } else { mk(99) } }
+fn ef(b: EB) -> E? { b.e }
+fn say(s: S?) -> text { if s == null { "absent" } else { "{s.a}{s.t}" } }
+fn wipe(b: Box) { b.o = null; }
+fn write(b: Box) { b.o = mk(40); }
+fn poke(b: Box) { b.l[0].a = 70; }
+
+fn r1(b: Box) -> text { t = field(b); say(t) }
+fn r2(b: Box) -> text { t = field(b); b.o = null; say(t) }
+fn r3(b: Box) -> text { t = field(b); b.o = mk(4); say(t) }
+fn r4(b: Box) -> text { t = field(b); wipe(b); say(t) }
+fn r5(b: Box) -> text { t = field(b); write(b); say(t) }
+fn r6(b: Box) -> text { t = first(b.l, true); poke(b); say(t) }
+fn r7(b: Box) -> text { t = first(b.l, true); b.l = []; say(t) }
+fn r8(b: Box) -> text { t = first(b.l, true); b.l.remove(0); say(t) }
+fn r9(b: Box) -> text { t = item(b, 0); b.n[0] = null; say(t) }
+fn r10(b: Box) -> text { t = item(b, 1); b.n[1] = mk(6); say(t) }
+fn r11(b: Box) -> text { t = item(b, 9); say(t) }
+fn r12(b: Box) -> text { t = field(b); t.a = 50; "{say(t)} {b.o.a}" }
+fn r13(b: Box) -> text { t = field(b); u = field(b); "{say(t)} {say(u)} {say(t) == say(u)}" }
+fn r14(b: Box) -> text { o = ""; for i in 0..3 { t = item(b, i); o += say(t); } o }
+fn r15(b: Box) -> text { t = relay(b); say(t) }
+fn r16(b: Box, w: integer) -> text { t = either(b, w); say(t) }
+fn r17(a: S?) -> text { t = a; say(t) }
+fn r18() -> text { b = box(); t = field(b); b = box(); b.o = mk(44); say(t) }
+fn r19(b: Box) -> S? { t = field(b); t }
+fn r20(b: Box) -> S? { t = field(b); b.o = null; t }
+fn r21(b: Box) -> text { t = field(b); c = Box { o: t, l: [], n: [], k: 0 }; c.o = mk(60); "{say(t)} {c.o.a} {b.o.a}" }
+fn r22(b: EB) -> text { t = ef(b); b.e = null; match t { A { x } => "A{x}", B { y } => "B{y}", null => "none" } }
+fn r23(b: EB) -> text { t = ef(b); match t { A { x } => "A{x}", B { y } => "B{y}", null => "none" } }
+fn r24(b: Box) -> text { t = field(b) ?? mk(0); b.o = null; say(t) }
+fn r25(b: Box) -> text { t = field(b); if t != null { b.k = t.a; } "{b.k} {t?.a}" }
+fn r26(b: Box) -> text { t = field(b); f = fn() -> text { say(t) }; b.o = null; f() }
+fn r28(b: Box) -> text { l: vector<S?> = []; t = item(b, 0); l += [t]; l += [item(b, 1)]; b.n = []; "{say(l[0])} {say(l[1])} {say(t)}" }
+fn absent() -> Box { Box { o: null, l: [], n: [null], k: 2 } }
+fn bare(b: BT) -> T? { b.o }
+fn tell(t: T?) -> text { if t == null { "absent" } else { "{t.a}" } }
+fn r29(b: BT) -> text { t = bare(b); b.o = null; tell(t) }
+fn r30(b: BT) -> text { t = bare(b); b.o = T { a: 9 }; tell(t) }
+fn r31(b: BT) -> text { t = bare(b); tell(t) }
+
+#test
+fn test_only_read() {
+  s1 = "{r1(box())} {r1(absent())}";
+  assert(s1 == "3t3 absent", "r1: {s1}");
+  s11 = "{r11(box())} {r11(absent())}";
+  assert(s11 == "absent absent", "r11: {s11}");
+  s13 = "{r13(box())} {r13(absent())}";
+  assert(s13 == "3t3 3t3 true absent absent true", "r13: {s13}");
+  s14 = "{r14(box())} {r14(absent())}";
+  assert(s14 == "5t5absentabsent absentabsentabsent", "r14: {s14}");
+  s15 = "{r15(box())} {r15(absent())}";
+  assert(s15 == "3t3 absent", "r15: {s15}");
+  s16 = "{r16(box(), 0)} {r16(box(), 1)} {r16(box(), 2)} {r16(box(), 3)}";
+  assert(s16 == "3t3 7t7 absent 99t99", "r16: {s16}");
+  s17 = "{r17(mk(2))} {r17(null)}";
+  assert(s17 == "2t2 absent", "r17: {s17}");
+  s23 = "{r23(EB { e: A { x: 1 }, k: 1 })} {r23(EB { e: B { y: "q" }, k: 1 })} {r23(EB { e: null, k: 1 })}";
+  assert(s23 == "A1 Bq none", "r23: {s23}");
+  s31 = "{r31(BT { o: T { a: 3 }, k: 1 })} {r31(BT { o: null, k: 1 })}";
+  assert(s31 == "3 absent", "r31: {s31}");
+}
+
+#test
+fn test_its_place_written_or_emptied() {
+  s2 = "{r2(box())} {r2(absent())}";
+  assert(s2 == "3t3 absent", "r2: {s2}");
+  s3 = "{r3(box())} {r3(absent())}";
+  assert(s3 == "3t3 absent", "r3: {s3}");
+  s9 = "{r9(box())} {r9(absent())}";
+  assert(s9 == "5t5 absent", "r9: {s9}");
+  s10 = "{r10(box())}";
+  assert(s10 == "absent", "r10: {s10}");
+  s22 = "{r22(EB { e: A { x: 1 }, k: 1 })} {r22(EB { e: B { y: "q" }, k: 1 })} {r22(EB { e: null, k: 1 })}";
+  assert(s22 == "A1 Bq none", "r22: {s22}");
+  s25 = "{r25(box())} {r25(absent())}";
+  assert(s25 == "3 3 2 0", "r25: {s25}");
+  s29 = "{r29(BT { o: T { a: 3 }, k: 1 })} {r29(BT { o: null, k: 1 })}";
+  assert(s29 == "3 absent", "r29: {s29}");
+  s30 = "{r30(BT { o: T { a: 3 }, k: 1 })} {r30(BT { o: null, k: 1 })}";
+  assert(s30 == "3 absent", "r30: {s30}");
+}
+
+#test
+fn test_its_list_or_its_holder_replaced() {
+  s7 = "{r7(box())} {r7(absent())}";
+  assert(s7 == "7t7 absent", "r7: {s7}");
+  s8 = "{r8(box())}";
+  assert(s8 == "7t7", "r8: {s8}");
+  s18 = "{r18()}";
+  assert(s18 == "3t3", "r18: {s18}");
+  s24 = "{r24(box())} {r24(absent())}";
+  assert(s24 == "3t3 0t0", "r24: {s24}");
+  s28 = "{r28(box())}";
+  assert(s28 == "5t5 absent 5t5", "r28: {s28}");
+}
+
+#test
+fn test_written_by_a_call() {
+  s4 = "{r4(box())} {r4(absent())}";
+  assert(s4 == "3t3 absent", "r4: {s4}");
+  s5 = "{r5(box())} {r5(absent())}";
+  assert(s5 == "3t3 absent", "r5: {s5}");
+  s6 = "{r6(box())}";
+  assert(s6 == "7t7", "r6: {s6}");
+}
+
+#test
+fn test_written_answered_or_captured() {
+  s12 = "{r12(box())}";
+  assert(s12 == "50t3 3", "r12: {s12}");
+  s19 = "{say(r19(box()))} {say(r19(absent()))}";
+  assert(s19 == "3t3 absent", "r19: {s19}");
+  s20 = "{say(r20(box()))} {say(r20(absent()))}";
+  assert(s20 == "3t3 absent", "r20: {s20}");
+  s21 = "{r21(box())}";
+  assert(s21 == "3t3 60 3", "r21: {s21}");
+  s26 = "{r26(box())} {r26(absent())}";
+  assert(s26 == "3t3 absent", "r26: {s26}");
+}
