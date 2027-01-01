@@ -1,0 +1,119 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// @FR-G-Own, @FR-H-DropOnce, @FR-H-FreeTwice — a list that a generator yields passes to the consumer whole: the generator
+// releases no part of it, each step has a list of its own, and the hook of each item runs once, when the consumer's
+// name for the list ends.
+//
+// Axes this file MOVES:  what is yielded (a literal, a call's answer, a call that fills a local, one with two exits, one
+//                        through another, a function value's answer, a member of a tuple); the items (numbers, records,
+//                        records with a hook); how the step is taken (a walk, a walk left early, `#next`, a list built
+//                        from the walk, a name kept past it, the walk of a returned list).
+// Axes it HOLDS FIXED:   the list is made at the `yield`; the hook records its number.
+//
+// @catches: LOFT_NO_YIELD_LIST_BUFFER
+// @catches: LOFT_NO_STEP_LIST_HOOK
+// @falsified-at: eae5f7867a — interpreted, eight of the nine tests fail: a store freed twice, or one read after its
+//   release; the compiled run does not end.  With the first switch the same; with the second the hooks of a walked list,
+//   of one left early and of a step taken by name do not run, on both backends.
+// CHANNEL: what the lists hold, the log that the hooks write; a store freed twice.
+// WITNESS: `yield numbers(1); yield numbers(5);` walked frees the first list twice.
+// HOLDS: `3701-a-tuple-a-call-answered-is-handed-over-whole.loft` holds the lists of a tuple a call answers.
+// @ARMED: LOFT_POISON=1 LOFT_LEAK_CHECK=1 LOFT_NATIVE_LEAK_CHECK=1 LOFT_STRICT_STORES=1
+
+struct R { a: integer }
+struct Log { s: text }
+struct D { n: integer, log: reference<Log> }
+operator drop(self: D) { self.log.s += "d{self.n} "; }
+
+fn numbers(k: integer) -> vector<integer> { [k, k + 1] }
+fn filled(k: integer) -> vector<integer> { l: vector<integer> = []; for i in 0..k { l += [i + k]; } l }
+fn two_exits(k: integer) -> vector<integer> { if k > 1 { return [k]; } filled(k) }
+fn through(k: integer) -> vector<integer> { two_exits(k) }
+fn records(k: integer) -> vector<R> { [R { a: k }, R { a: k + 1 }] }
+fn one(k: integer, g: reference<Log>) -> vector<D> { [D { n: k, log: g }] }
+fn some(k: integer, g: reference<Log>) -> vector<D> { l: vector<D> = []; for i in 0..k { l += [D { n: k * 10 + i, log: g }]; } l }
+
+fn twice() -> iterator<vector<integer>> { yield numbers(1); yield numbers(5); }
+fn each_way() -> iterator<vector<integer>> { for i in 1..4 { yield filled(i); yield two_exits(i); yield through(i); } }
+fn of_records() -> iterator<vector<R>> { for i in 0..3 { yield records(i * 10); } }
+fn answered(f: fn(integer) -> vector<integer>) -> iterator<vector<integer>> { for i in 0..3 { yield f(i); } }
+
+fn literal(g: reference<Log>) -> iterator<vector<D>> { for i in 1..4 { yield [D { n: i, log: g }]; } }
+fn called(g: reference<Log>) -> iterator<vector<D>> { for i in 1..4 { yield one(i, g); } }
+fn grown(g: reference<Log>) -> iterator<vector<D>> { for i in 1..3 { yield some(i, g); } }
+fn in_a_tuple(g: reference<Log>) -> iterator<(vector<D>, integer)> { for i in 1..4 { yield (one(i, g), i); } }
+
+fn digits(l: vector<integer>) -> integer { s = 0; for x in l { s = s * 10 + x; } s }
+
+fn test_lists_of_numbers() {
+  out = "";
+  for v in twice() { out += "{digits(v)} "; }
+  for v in each_way() { out += "{digits(v)} "; }
+  for v in answered(numbers) { out += "{digits(v)} "; }
+  assert(out == "12 56 1 1 1 23 2 2 345 3 3 1 12 23 ", "numbers {out}");
+}
+
+fn test_steps_kept_side_by_side() {
+  c = each_way();
+  a = c#next;
+  b = c#next;
+  for _ in 0..2 { c#next; }
+  assert(digits(a!) == 1 && digits(b!) == 1, "the first two after the fourth");
+}
+
+fn test_lists_of_records() {
+  out = "";
+  for v in of_records() { others = records(7000); out += "{v[0]!.a},{v[1]!.a},{others[1]!.a} "; }
+  assert(out == "0,1,7001 10,11,7001 20,21,7001 ", "records {out}");
+}
+
+fn walked(w: integer, g: reference<Log>) {
+  if w == 0 { for v in literal(g) { g.s += "w{v[0]!.n} "; } }
+  if w == 1 { for v in called(g) { g.s += "w{v[0]!.n} "; } }
+  if w == 2 { for v in grown(g) { g.s += "w{len(v)} "; } }
+  if w == 3 { for t in in_a_tuple(g) { g.s += "w{t.0[0]!.n}{t.1} "; } }
+}
+
+fn test_each_hook_runs_once_in_a_walk() {
+  out = "";
+  for w in 0..4 { g = Log { s: "" }; walked(w, g); out += "{g.s}| "; }
+  assert(out == "w1 d1 w2 d2 w3 d3 | w1 d1 w2 d2 w3 d3 | w1 d10 w2 d20 d21 | w11 d1 w22 d2 w33 d3 | ", "walks {out}");
+}
+
+fn left(g: reference<Log>) { for v in called(g) { if v[0]!.n == 2 { break; } } g.s += "left "; }
+fn stepped(g: reference<Log>) { c = called(g); a = c#next; b = c#next; g.s += "s{a![0]!.n}{b![0]!.n} "; }
+fn handed_out(g: reference<Log>) -> vector<D> { for v in called(g) { return v; } [] }
+fn collected(g: reference<Log>) { l = [for v in called(g) { v }]; g.s += "l{len(l)} "; }
+fn kept(g: reference<Log>) { k = one(8, g); for v in called(g) { k = v; } g.s += "k{k[0]!.n} "; }
+
+fn test_a_walk_left_early() {
+  g = Log { s: "" };
+  left(g);
+  assert(g.s == "d1 d2 left ", "left {g.s}");
+}
+
+fn test_steps_by_name() {
+  g = Log { s: "" };
+  stepped(g);
+  s = g.s;
+  assert(s == "s12 d1 d2 " || s == "s12 d2 d1 ", "stepped {s}");
+}
+
+fn test_a_list_handed_out() {
+  g = Log { s: "" };
+  { x = handed_out(g); g.s += "x{x[0]!.n} "; }
+  assert(g.s == "x1 d1 ", "handed out {g.s}");
+}
+
+fn test_a_list_of_the_lists() {
+  g = Log { s: "" };
+  collected(g);
+  assert(g.s == "l3 d1 d2 d3 ", "collected {g.s}");
+}
+
+fn test_a_name_kept_past_the_walk() {
+  g = Log { s: "" };
+  kept(g);
+  assert(g.s == "d8 d1 d2 k3 d3 ", "kept {g.s}");
+}
