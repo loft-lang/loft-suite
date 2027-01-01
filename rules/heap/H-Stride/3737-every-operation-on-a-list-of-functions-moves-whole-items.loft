@@ -1,0 +1,427 @@
+// Copyright (c) 2027 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// @FR-H-Stride, @FR-G-Mono — an item of a list of functions is as wide as it is stored, whichever operation moves,
+// reads or writes it (loft#3737).
+//
+// Axes it MOVES:         the operation (insert, reverse, a slice, a comprehension, a write by index, a list pattern, a
+//                        filter), where the function comes from (a name, a local, a call, a choice, a lambda, the list
+//                        itself), where the list stands (a local, a field, a list, a `&` parameter), and the same
+//                        operations in a generic function.
+// Axes it HOLDS FIXED:   no function captures anything; the refusal of one that does is `3737b-…` in L-Escape.
+//
+// Values hand-computed: a function is told by what it answers for 10.  Cross-backend; `main` runs every cell twice so
+// the leak gate reads the file.
+//
+// CHANNEL: the values, and a stop of the interpreter or the C compiler.
+// ARMED: each list is read whole after the operation, with its length.
+// WITNESS: on the receipt's build `f.insert(0, tri)` reads `30 20 30 10 4` for `30 10 20 30 4`.
+// HOLDS: a literal, `+=` and `remove` were right before.
+
+fn one(n: integer) -> integer { n }
+fn two(n: integer) -> integer { n * 2 }
+fn tri(n: integer) -> integer { n * 3 }
+struct B { l: vector<fn(integer) -> integer> }
+fn say(f: vector<fn(integer) -> integer>) -> text { t = ""; for g in f { t += "{g(10)} "; } "{t}{len(f)}" }
+fn all3() -> vector<fn(integer) -> integer> { [one, two, tri] }
+fn pick(c: boolean) -> fn(integer) -> integer { if c { one } else { tri } }
+fn yes() -> boolean { true }
+fn ap<T>(v: vector<T>, x: T) -> vector<T> { r: vector<T> = []; r += [x]; r += [v[1]!]; y = v[0]!; r += [y]; r }
+fn gs<T>(v: vector<T>) -> vector<T> { r = v[0..]; r.insert(1, v[0]!); y = v[1]!; r.insert(0, y); r[1] = y; r }
+fn gc<T>(v: vector<T>) -> vector<T> { r = [for e in rev(v) { e }]; r }
+fn rot<T>(v: vector<T>) -> vector<T> { r = v[1..]; r += [v[0]!]; r }
+struct U { l: vector<u8> }
+fn cl(n: integer) -> fn(integer) -> integer { q = [n]; fn(k: integer) -> integer { k + q[0]! } }
+fn chg(f: &vector<fn(integer) -> integer>) { f.insert(0, two); f.reverse(); }
+fn up(t: text) -> text { t + "+" }
+fn dn(t: text) -> text { t + "-" }
+
+fn c_ins0() {
+  o: vector<text> = [];
+  f: vector<fn(integer) -> integer> = [one, two, tri];
+  f.insert(0, tri); o += [say(f)];
+  assert(o.join("/") == "30 10 20 30 4", "ins0: {o.join("/")}");
+}
+
+fn c_ins3() {
+  o: vector<text> = [];
+  f: vector<fn(integer) -> integer> = [one, two, tri];
+  f.insert(3, one); o += [say(f)];
+  assert(o.join("/") == "10 20 30 10 4", "ins3: {o.join("/")}");
+}
+
+fn c_insvar() {
+  o: vector<text> = [];
+  f: vector<fn(integer) -> integer> = [one, two, tri];
+  h = two; f.insert(1, h); o += [say(f)];
+  assert(o.join("/") == "10 20 20 30 4", "insvar: {o.join("/")}");
+}
+
+fn c_inscall() {
+  o: vector<text> = [];
+  f: vector<fn(integer) -> integer> = [one, two, tri];
+  f.insert(1, pick(false)); o += [say(f)];
+  assert(o.join("/") == "10 30 20 30 4", "inscall: {o.join("/")}");
+}
+
+fn c_inself() {
+  o: vector<text> = [];
+  f: vector<fn(integer) -> integer> = [one, two, tri];
+  f.insert(0, f[2]!); o += [say(f)];
+  assert(o.join("/") == "30 10 20 30 4", "inself: {o.join("/")}");
+}
+
+fn c_insif() {
+  o: vector<text> = [];
+  f: vector<fn(integer) -> integer> = [one, two, tri];
+  f.insert(0, if yes() { two } else { one }); o += [say(f)];
+  assert(o.join("/") == "20 10 20 30 4", "insif: {o.join("/")}");
+}
+
+fn c_inslam() {
+  o: vector<text> = [];
+  f: vector<fn(integer) -> integer> = [one, two, tri];
+  f.insert(0, fn(n: integer) -> integer { n + 1 }); o += [say(f)];
+  assert(o.join("/") == "11 10 20 30 4", "inslam: {o.join("/")}");
+}
+
+fn c_rev() {
+  o: vector<text> = [];
+  f: vector<fn(integer) -> integer> = [one, two, tri];
+  f.reverse(); o += [say(f)];
+  assert(o.join("/") == "30 20 10 3", "rev: {o.join("/")}");
+}
+
+fn c_slice() {
+  o: vector<text> = [];
+  f: vector<fn(integer) -> integer> = [one, two, tri];
+  f = f[1..]; o += [say(f)];
+  assert(o.join("/") == "20 30 2", "slice: {o.join("/")}");
+}
+
+fn c_slice2() {
+  o: vector<text> = [];
+  f: vector<fn(integer) -> integer> = [one, two, tri];
+  g = f[0..2]; o += [say(g)]; o += [say(f)];
+  assert(o.join("/") == "10 20 2/10 20 30 3", "slice2: {o.join("/")}");
+}
+
+fn c_sliceneg() {
+  o: vector<text> = [];
+  f: vector<fn(integer) -> integer> = [one, two, tri];
+  g = f[-2..]; o += [say(g)];
+  assert(o.join("/") == "20 30 2", "sliceneg: {o.join("/")}");
+}
+
+fn c_slicearg() {
+  o: vector<text> = [];
+  f: vector<fn(integer) -> integer> = [one, two, tri];
+  o += [say(f[1..])];
+  assert(o.join("/") == "20 30 2", "slicearg: {o.join("/")}");
+}
+
+fn c_sliceapp() {
+  o: vector<text> = [];
+  f: vector<fn(integer) -> integer> = [one, two, tri];
+  f += f[1..]; o += [say(f)];
+  assert(o.join("/") == "10 20 30 20 30 5", "sliceapp: {o.join("/")}");
+}
+
+fn c_set() {
+  o: vector<text> = [];
+  f: vector<fn(integer) -> integer> = [one, two, tri];
+  f[0] = f[2]!; o += [say(f)];
+  assert(o.join("/") == "30 20 30 3", "set: {o.join("/")}");
+}
+
+fn c_setif() {
+  o: vector<text> = [];
+  f: vector<fn(integer) -> integer> = [one, two, tri];
+  f[0] = if yes() { two } else { one }; o += [say(f)];
+  assert(o.join("/") == "20 20 30 3", "setif: {o.join("/")}");
+}
+
+fn c_setcall() {
+  o: vector<text> = [];
+  f: vector<fn(integer) -> integer> = [one, two, tri];
+  f[0] = pick(false); o += [say(f)];
+  assert(o.join("/") == "30 20 30 3", "setcall: {o.join("/")}");
+}
+
+fn c_comp() {
+  o: vector<text> = [];
+  f: vector<fn(integer) -> integer> = [one, two, tri];
+  f = [for g in f if g(1) > 1 { g }]; o += [say(f)];
+  assert(o.join("/") == "20 30 2", "comp: {o.join("/")}");
+}
+
+fn c_comprev() {
+  o: vector<text> = [];
+  f: vector<fn(integer) -> integer> = [one, two, tri];
+  f = [for g in rev(f) { g }]; o += [say(f)];
+  assert(o.join("/") == "30 20 10 3", "comprev: {o.join("/")}");
+}
+
+fn c_compif() {
+  o: vector<text> = [];
+  f = [for i in 0..3 { if i == 1 { two } else { one } }]; o += [say(f)];
+  assert(o.join("/") == "10 20 10 3", "compif: {o.join("/")}");
+}
+
+fn c_compcall() {
+  o: vector<text> = [];
+  f = [for i in 0..3 { pick(i == 0) }]; o += [say(f)];
+  assert(o.join("/") == "10 30 30 3", "compcall: {o.join("/")}");
+}
+
+fn c_compname() {
+  o: vector<text> = [];
+  f = [for i in 0..2 { tri }]; o += [say(f)];
+  assert(o.join("/") == "30 30 2", "compname: {o.join("/")}");
+}
+
+fn c_lit() {
+  o: vector<text> = [];
+  f: vector<fn(integer) -> integer> = [one, two, tri];
+  g = [f[2]!, f[0]!]; o += [say(g)];
+  assert(o.join("/") == "30 10 2", "lit: {o.join("/")}");
+}
+
+fn c_litif() {
+  o: vector<text> = [];
+  g = [if yes() { two } else { one }, tri]; o += [say(g)];
+  assert(o.join("/") == "20 30 2", "litif: {o.join("/")}");
+}
+
+fn c_app() {
+  o: vector<text> = [];
+  f: vector<fn(integer) -> integer> = [one, two, tri];
+  f += [f[1]!]; o += [say(f)];
+  assert(o.join("/") == "10 20 30 20 4", "app: {o.join("/")}");
+}
+
+fn c_appif() {
+  o: vector<text> = [];
+  f: vector<fn(integer) -> integer> = [one, two, tri];
+  f += [if yes() { two } else { one }]; o += [say(f)];
+  assert(o.join("/") == "10 20 30 20 4", "appif: {o.join("/")}");
+}
+
+fn c_concat() {
+  o: vector<text> = [];
+  f: vector<fn(integer) -> integer> = [one, two, tri];
+  g = f + f; o += [say(g)];
+  assert(o.join("/") == "10 20 30 10 20 30 6", "concat: {o.join("/")}");
+}
+
+fn c_remove() {
+  o: vector<text> = [];
+  f: vector<fn(integer) -> integer> = [one, two, tri];
+  f.remove(0); o += [say(f)];
+  assert(o.join("/") == "20 30 2", "remove: {o.join("/")}");
+}
+
+fn c_field() {
+  o: vector<text> = [];
+  b = B { l: [one, two, tri] }; b.l.insert(0, tri); b.l.reverse(); b.l[1] = b.l[3]!; o += [say(b.l)]; b.l = b.l[1..3]; o += [say(b.l)];
+  assert(o.join("/") == "30 30 10 30 4/30 10 2", "field: {o.join("/")}");
+}
+
+fn c_nest() {
+  o: vector<text> = [];
+  n: vector<vector<fn(integer) -> integer>> = [[one, two], [tri]]; n[0]!.insert(0, tri); n[1]!.insert(1, one); n.reverse(); o += [say(n[0]!)]; o += [say(n[1]!)];
+  assert(o.join("/") == "30 10 2/30 10 20 3", "nest: {o.join("/")}");
+}
+
+fn c_param() {
+  o: vector<text> = [];
+  f: vector<fn(integer) -> integer> = [one, two, tri];
+  chg(f); o += [say(f)];
+  assert(o.join("/") == "30 20 10 20 4", "param: {o.join("/")}");
+}
+
+fn c_fn() {
+  o: vector<text> = [];
+  o += [say(all3()[1..])]; g = all3(); g.reverse(); o += [say(g)];
+  assert(o.join("/") == "20 30 2/30 20 10 3", "fn: {o.join("/")}");
+}
+
+fn c_find() {
+  o: vector<text> = [];
+  f: vector<fn(integer) -> integer> = [one, two, tri];
+  g = f[2]!; o += ["{g(10)}"]; 
+  assert(o.join("/") == "30", "find: {o.join("/")}");
+}
+
+fn c_map() {
+  o: vector<text> = [];
+  f: vector<fn(integer) -> integer> = [one, two, tri];
+  o += ["{map(f, |g| { g(10) })}"]; o += [say(filter(f, |g| { g(1) > 1 }))];
+  assert(o.join("/") == "[10,20,30]/20 30 2", "map: {o.join("/")}");
+}
+
+fn c_pat() {
+  o: vector<text> = [];
+  f: vector<fn(integer) -> integer> = [one, two, tri];
+  match f { [a, .., z] => o += ["{a(10)} {z(10)}"], _ => o += ["no"] }
+  assert(o.join("/") == "10 30", "pat: {o.join("/")}");
+}
+
+fn c_swap() {
+  o: vector<text> = [];
+  f: vector<fn(integer) -> integer> = [one, two, tri];
+  (f[0], f[2]) = (f[2]!, f[0]!); o += [say(f)];
+  assert(o.join("/") == "30 20 10 3", "swap: {o.join("/")}");
+}
+
+fn c_loopset() {
+  o: vector<text> = [];
+  f: vector<fn(integer) -> integer> = [one, two, tri];
+  for i in 0..2 { f[i] = f[i + 1]!; } o += [say(f)];
+  assert(o.join("/") == "20 30 30 3", "loopset: {o.join("/")}");
+}
+
+fn c_u8f() {
+  o: vector<text> = [];
+  u = U { l: [1 as u8, 2 as u8, 3 as u8, 4 as u8] }; u.l = u.l[1..3]; o += ["{u.l}"]; u.l = [for x in u.l { x }]; o += ["{u.l}"];
+  assert(o.join("/") == "[2,3]/[2,3]", "u8f: {o.join("/")}");
+}
+
+fn c_patrest() {
+  o: vector<text> = [];
+  f: vector<fn(integer) -> integer> = [one, two, tri];
+  match f { [a, ..r] => { o += ["{a(10)}"]; o += [say(r)]; }, _ => o += ["no"] }
+  assert(o.join("/") == "10/20 30 2", "patrest: {o.join("/")}");
+}
+
+fn c_inloop() {
+  o: vector<text> = [];
+  f: vector<fn(integer) -> integer> = [one, two, tri];
+  for i in 0..3 { f.insert(i, tri); } o += [say(f)];
+  assert(o.join("/") == "30 30 30 10 20 30 6", "inloop: {o.join("/")}");
+}
+
+fn c_inself2() {
+  o: vector<text> = [];
+  f: vector<fn(integer) -> integer> = [one, two, tri];
+  f.insert(1, if f[0]!(1) == 1 { f[2]! } else { f[0]! }); o += [say(f)];
+  assert(o.join("/") == "10 30 20 30 4", "inself2: {o.join("/")}");
+}
+
+fn c_patmid() {
+  o: vector<text> = [];
+  f: vector<fn(integer) -> integer> = [one, two, tri];
+  match f { [..r, z] => { o += [say(r)]; o += ["{z(10)}"]; }, _ => o += ["no"] }
+  assert(o.join("/") == "10 20 2/30", "patmid: {o.join("/")}");
+}
+
+fn c_foldl() {
+  o: vector<text> = [];
+  f: vector<fn(integer) -> integer> = [one, two, tri];
+  s = 0; for g in f[1..] { s += g(1); } o += ["{s}"];
+  assert(o.join("/") == "5", "foldl: {o.join("/")}");
+}
+
+fn c_gen() {
+  o: vector<text> = [];
+  f: vector<fn(integer) -> integer> = [one, two, tri];
+  g = rot(f); o += [say(g)];
+  assert(o.join("/") == "20 30 10 3", "gen: {o.join("/")}");
+}
+
+fn c_hold() {
+  o: vector<text> = [];
+  bs = [B { l: [one, two] }]; bs[0]!.l.insert(1, tri); bs[0]!.l = [for g in bs[0]!.l if g(1) != 1 { g }]; o += [say(bs[0]!.l)];
+  assert(o.join("/") == "30 20 2", "hold: {o.join("/")}");
+}
+
+fn c_big() {
+  o: vector<text> = [];
+  f: vector<fn(integer) -> integer> = []; for i in 0..40 { f.insert(0, if i % 2 == 0 { one } else { two }); } f.reverse(); g = f[38..]; o += [say(g)]; o += ["{len(f)}"];
+  assert(o.join("/") == "10 20 2/40", "big: {o.join("/")}");
+}
+
+fn c_gap() {
+  o: vector<text> = [];
+  f: vector<fn(integer) -> integer> = [one, two, tri];
+  o += [say(ap(f, two))];
+  assert(o.join("/") == "20 20 10 3", "gap: {o.join("/")}");
+}
+
+fn c_gset() {
+  o: vector<text> = [];
+  f: vector<fn(integer) -> integer> = [one, two, tri];
+  o += [say(gs(f))];
+  assert(o.join("/") == "20 20 10 20 30 5", "gset: {o.join("/")}");
+}
+
+fn c_gcomp() {
+  o: vector<text> = [];
+  f: vector<fn(integer) -> integer> = [one, two, tri];
+  o += [say(gc(f))];
+  assert(o.join("/") == "30 20 10 3", "gcomp: {o.join("/")}");
+}
+
+fn c_pop() {
+  o: vector<text> = [];
+  f: vector<fn(integer) -> integer> = [one, two, tri];
+  x = f[0]!; f.remove(0); f += [x]; o += [say(f)];
+  assert(o.join("/") == "20 30 10 3", "pop: {o.join("/")}");
+}
+
+fn run() {
+  c_ins0();
+  c_ins3();
+  c_insvar();
+  c_inscall();
+  c_inself();
+  c_insif();
+  c_inslam();
+  c_rev();
+  c_slice();
+  c_slice2();
+  c_sliceneg();
+  c_slicearg();
+  c_sliceapp();
+  c_set();
+  c_setif();
+  c_setcall();
+  c_comp();
+  c_comprev();
+  c_compif();
+  c_compcall();
+  c_compname();
+  c_lit();
+  c_litif();
+  c_app();
+  c_appif();
+  c_concat();
+  c_remove();
+  c_field();
+  c_nest();
+  c_param();
+  c_fn();
+  c_find();
+  c_map();
+  c_pat();
+  c_swap();
+  c_loopset();
+  c_u8f();
+  c_patrest();
+  c_inloop();
+  c_inself2();
+  c_patmid();
+  c_foldl();
+  c_gen();
+  c_hold();
+  c_big();
+  c_gap();
+  c_gset();
+  c_gcomp();
+  c_pop();
+}
+
+fn main() {
+  run();
+  run();
+}
