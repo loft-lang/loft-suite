@@ -1,0 +1,185 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-B-Copy`, `@FR-F-ParamHeap`, `@FR-L-CapWrite`, `@FR-R-CopyView` — a value read before a call
+// keeps what it held, where the called function gives the place to a function it was handed: what
+// that function writes counts, whether it is written out at the call, named, chosen or held.
+//
+// Axes it MOVES: what the given function does (reads, writes, writes a capture, hands it on), how
+// it comes to the call (a lambda, a name, a choice, a field, a parameter), how the routine passes
+// it on (once, to itself, round a circle, crossed with a second one), and what the routine does
+// with the part itself.  Each is read as a part and as the whole list.
+//
+// @falsified-at: none — the copies were kept before too; the cell holds which of them a reading function saves.
+//   CHANNEL: assertion, and the leak check.
+//   WITNESS: with every function a call writes out taken for one that only reads, five of the seven tests
+//   fail on both backends (`a lambda that writes, got 9a12 9`); with every other function taken for one,
+//   two do (`a name for a function, got 9a12 9`).
+//   HOLDS: the routine's own writes, and the same record under a second parameter.
+//   ARMED: every case reads the record after the call, so a write that did not happen fails too.
+
+struct It { k: integer, t: text }
+struct H { l: vector<It>, n: integer }
+struct Box { it: It }
+struct Fn { f: fn(It) }
+struct Call { f: fn() }
+
+fn mh() -> H { H { l: [It { k: 1, t: "a" }, It { k: 2, t: "b" }], n: 0 } }
+
+fn give(i: It, f: fn(It)) { f(i); }
+fn on(i: It, f: fn(It)) { give(i, f); }
+fn walk(i: It, d: integer, f: fn(It)) { f(i); if d > 0 { walk(i, d - 1, f); } }
+fn ping(i: It, d: integer, f: fn(It)) { if d > 0 { pong(i, d - 1, f); } else { f(i); } }
+fn pong(i: It, d: integer, f: fn(It)) { if d > 0 { ping(i, d - 1, f); } else { f(i); } }
+fn two(i: It, f: fn(It), g: fn(It)) { f(i); g(i); }
+fn swap(i: It, f: fn(It), g: fn(It)) { two(i, g, f); }
+fn deep(i: It, d: integer, f: fn(It), g: fn(It)) { f(i); if d > 0 { deep(i, d - 1, g, f); } }
+fn also(i: It, f: fn(It)) { f(i); i.k = 9; }
+fn boxed(i: It, f: fn(It)) { b = Box { it: i }; f(i); b.it.k = 9; }
+fn other(i: It, f: fn(It)) { f(i); g = wr; g(i); }
+fn held(i: It, h: Fn) { g = h.f; g(i); }
+fn link(i: &It, f: fn(&It)) { f(i); }
+fn kept(i: It, f: fn(It), to: vector<It>) { f(i); to += [i]; }
+fn inside(i: It, f: fn(It)) { c = fn(x: It) { f(x); }; c(i); }
+
+fn rd(i: It) { _ = i.k; }
+fn wr(i: It) { i.k = 9; }
+fn wr_on(i: It) { give(i, wr); }
+fn rd_on(i: It) { give(i, rd); }
+
+// Each gives a part of `h`, under a name of its own, to a routine with a function to call.
+fn a1(h: H) { e = &h.l[0]!; give(e, |x| { _ = x.k; }); }
+fn a2(h: H) { e = &h.l[0]!; give(e, |x| { x.k = 9; }); }
+fn a3(h: H) { for e in h.l { give(e, fn(x: It) { x.k = 9; }); } }
+fn a4(h: H) { e = &h.l[0]!; on(e, |x| { x.k = 9; }); }
+fn a5(h: H) { e = &h.l[0]!; walk(e, 3, |x| { x.k = 9; }); }
+fn a6(h: H) { e = &h.l[0]!; ping(e, 3, |x| { x.k = 9; }); }
+fn b1(h: H) { e = &h.l[0]!; give(e, |x| { h.l[0]!.k = 8 + x.k; }); }
+fn b2(h: H) { e = &h.l[0]!; give(e, |x| { e.k = 8 + x.k; }); }
+fn b3(h: H) { e = &h.l[0]!; give(e, fn(x: It) { give(x, |y| { y.k = 9; }); }); }
+fn b4(h: H) { e = &h.l[0]!; g = fn(x: It) { x.k = 9; }; give(e, fn(x: It) { g(x); }); }
+fn c1(h: H) { e = &h.l[0]!; also(e, |x| { _ = x.k; }); }
+fn c2(h: H) { e = &h.l[0]!; boxed(e, |x| { _ = x.k; }); }
+fn c3(h: H) { e = &h.l[0]!; to: vector<It> = []; kept(e, |x| { _ = x.k; }, to); to[0]!.k = 9; }
+fn d1(h: H) { e = &h.l[0]!; two(e, |x| { _ = x.k; }, |x| { x.k = 9; }); }
+fn d2(h: H) { e = &h.l[0]!; swap(e, |x| { x.k = 9; }, |x| { _ = x.k; }); }
+fn d3(h: H) { e = &h.l[0]!; deep(e, 1, rd, wr); }
+fn d4(h: H) { e = &h.l[0]!; other(e, |x| { _ = x.k; }); }
+fn d5(h: H) { e = &h.l[0]!; held(e, Fn { f: wr }); }
+fn d6(h: H) { e = &h.l[0]!; link(e, fn(x: &It) { x = It { k: 9, t: "n" }; }); }
+fn d7(h: H) { e = &h.l[0]!; inside(e, |x| { x.k = 9; }); }
+fn e1(h: H) { e = &h.l[0]!; f = wr; give(e, f); }
+fn e2(h: H) { e = &h.l[0]!; give(e, if h.n == 0 { wr } else { rd }); }
+fn e3(h: H) { e = &h.l[0]!; give(e, wr); }
+fn e4(h: H) { e = &h.l[0]!; give(e, wr_on); }
+fn e5(h: H, f: fn(It)) { e = &h.l[0]!; give(e, f); }
+fn e6(h: H) { e5(h, wr); }
+fn e7(h: H) { e5(h, |x| { x.k = 9; }); }
+fn f1(h: H) { e = &h.l[0]!; give(e, rd); give(e, |x| { _ = x.k; }); on(e, rd_on); walk(e, 2, rd); two(e, rd, rd_on); }
+fn f2(h: H) { e = &h.l[0]!; walk(e, 2, rd); walk(e, 2, wr); }
+fn f3(h: H) -> integer { e = &h.l[0]!; n = [0]; walk(e, 2, |x| { n += [x.k]; }); n[1]! + n[2]! + n[3]! }
+
+fn check(how: text, got: text, h: H, want: integer) {
+  assert("{got} {h.l[0]!.k}" == "1a12 {want}", "{how}, got {got} {h.l[0]!.k}");
+}
+
+fn ra1(h: H) -> text { q = h.l[0]!; l = h.l; a1(h); "{q.k}{q.t}{l[0]!.k}{len(l)}" }
+fn ra2(h: H) -> text { q = h.l[0]!; l = h.l; a2(h); "{q.k}{q.t}{l[0]!.k}{len(l)}" }
+fn ra3(h: H) -> text { q = h.l[0]!; l = h.l; a3(h); "{q.k}{q.t}{l[0]!.k}{len(l)}" }
+fn ra4(h: H) -> text { q = h.l[0]!; l = h.l; a4(h); "{q.k}{q.t}{l[0]!.k}{len(l)}" }
+fn ra5(h: H) -> text { q = h.l[0]!; l = h.l; a5(h); "{q.k}{q.t}{l[0]!.k}{len(l)}" }
+fn ra6(h: H) -> text { q = h.l[0]!; l = h.l; a6(h); "{q.k}{q.t}{l[0]!.k}{len(l)}" }
+
+fn test_a_lambda_that_is_handed_the_part() {
+  h = mh(); check("a lambda that reads", ra1(h), h, 1);
+  h = mh(); check("a lambda that writes", ra2(h), h, 9);
+  h = mh(); check("the item of a loop", ra3(h), h, 9);
+  h = mh(); check("handed on once", ra4(h), h, 9);
+  h = mh(); check("handed on to itself", ra5(h), h, 9);
+  h = mh(); check("a circle of two", ra6(h), h, 9);
+}
+
+fn rb1(h: H) -> text { q = h.l[0]!; l = h.l; b1(h); "{q.k}{q.t}{l[0]!.k}{len(l)}" }
+fn rb2(h: H) -> text { q = h.l[0]!; l = h.l; b2(h); "{q.k}{q.t}{l[0]!.k}{len(l)}" }
+fn rb3(h: H) -> text { q = h.l[0]!; l = h.l; b3(h); "{q.k}{q.t}{l[0]!.k}{len(l)}" }
+fn rb4(h: H) -> text { q = h.l[0]!; l = h.l; b4(h); "{q.k}{q.t}{l[0]!.k}{len(l)}" }
+
+fn test_a_lambda_that_reaches_the_record_otherwise() {
+  h = mh(); check("its captured record", rb1(h), h, 9);
+  h = mh(); check("its captured link", rb2(h), h, 9);
+  h = mh(); check("a lambda of its own", rb3(h), h, 9);
+  h = mh(); check("a captured function", rb4(h), h, 9);
+}
+
+fn rc1(h: H) -> text { q = h.l[0]!; l = h.l; c1(h); "{q.k}{q.t}{l[0]!.k}{len(l)}" }
+fn rc2(h: H) -> text { q = h.l[0]!; l = h.l; c2(h); "{q.k}{q.t}{l[0]!.k}{len(l)}" }
+fn rc3(h: H) -> text { q = h.l[0]!; l = h.l; c3(h); "{q.k}{q.t}{l[0]!.k}{len(l)}" }
+
+fn test_the_routine_itself() {
+  h = mh(); check("writes it after", rc1(h), h, 9);
+  h = mh(); check("writes a copy of it", rc2(h), h, 1);
+  h = mh(); check("keeps it in a list", rc3(h), h, 1);
+}
+
+fn rd1(h: H) -> text { q = h.l[0]!; l = h.l; d1(h); "{q.k}{q.t}{l[0]!.k}{len(l)}" }
+fn rd2(h: H) -> text { q = h.l[0]!; l = h.l; d2(h); "{q.k}{q.t}{l[0]!.k}{len(l)}" }
+fn rd3(h: H) -> text { q = h.l[0]!; l = h.l; d3(h); "{q.k}{q.t}{l[0]!.k}{len(l)}" }
+fn rd4(h: H) -> text { q = h.l[0]!; l = h.l; d4(h); "{q.k}{q.t}{l[0]!.k}{len(l)}" }
+fn rd5(h: H) -> text { q = h.l[0]!; l = h.l; d5(h); "{q.k}{q.t}{l[0]!.k}{len(l)}" }
+fn rd6(h: H) -> text { q = h.l[0]!; l = h.l; d6(h); "{q.k}{q.t}{l[0]!.k}{len(l)}" }
+fn rd7(h: H) -> text { q = h.l[0]!; l = h.l; d7(h); "{q.k}{q.t}{l[0]!.k}{len(l)}" }
+
+fn test_two_functions_and_a_held_one() {
+  h = mh(); check("the second writes", rd1(h), h, 9);
+  h = mh(); check("crossed on the way", rd2(h), h, 9);
+  h = mh(); check("crossed in a circle", rd3(h), h, 9);
+  h = mh(); check("another function beside it", rd4(h), h, 9);
+  h = mh(); check("a function in a field", rd5(h), h, 9);
+  h = mh(); check("a link parameter", rd6(h), h, 9);
+  h = mh(); check("called inside a lambda", rd7(h), h, 9);
+}
+
+fn re1(h: H) -> text { q = h.l[0]!; l = h.l; e1(h); "{q.k}{q.t}{l[0]!.k}{len(l)}" }
+fn re2(h: H) -> text { q = h.l[0]!; l = h.l; e2(h); "{q.k}{q.t}{l[0]!.k}{len(l)}" }
+fn re3(h: H) -> text { q = h.l[0]!; l = h.l; e3(h); "{q.k}{q.t}{l[0]!.k}{len(l)}" }
+fn re4(h: H) -> text { q = h.l[0]!; l = h.l; e4(h); "{q.k}{q.t}{l[0]!.k}{len(l)}" }
+fn re6(h: H) -> text { q = h.l[0]!; l = h.l; e6(h); "{q.k}{q.t}{l[0]!.k}{len(l)}" }
+fn re7(h: H) -> text { q = h.l[0]!; l = h.l; e7(h); "{q.k}{q.t}{l[0]!.k}{len(l)}" }
+
+fn test_a_function_by_name_or_choice() {
+  h = mh(); check("a name for a function", re1(h), h, 9);
+  h = mh(); check("a choice", re2(h), h, 9);
+  h = mh(); check("a function that writes", re3(h), h, 9);
+  h = mh(); check("a function that hands it to one that writes", re4(h), h, 9);
+  h = mh(); check("a parameter of the caller", re6(h), h, 9);
+  h = mh(); check("a parameter of the caller, a lambda", re7(h), h, 9);
+}
+
+fn rf1(h: H) -> text { q = h.l[0]!; l = h.l; f1(h); "{q.k}{q.t}{l[0]!.k}{len(l)}" }
+fn rf2(h: H) -> text { q = h.l[0]!; l = h.l; f2(h); "{q.k}{q.t}{l[0]!.k}{len(l)}" }
+fn rf3(h: H) -> text { q = h.l[0]!; l = h.l; _ = f3(h); "{q.k}{q.t}{l[0]!.k}{len(l)}" }
+
+fn test_a_reading_one_beside_a_writing_one() {
+  h = mh(); check("all of them read", rf1(h), h, 1);
+  h = mh(); check("the second call writes", rf2(h), h, 9);
+  h = mh(); check("a lambda that gathers", rf3(h), h, 1);
+  assert(f3(mh()) == 3, "what it gathered, got {f3(mh())}");
+}
+
+// The given function reads what it is handed, and the record is written under the name of a second
+// parameter that is the same one.
+fn g1(h: H, o: H) { give(h.l[0]!, |x| { o.l[0]!.k = 8 + x.k; }); }
+fn g2(h: H, o: H) { c = fn() { o.l[0]!.k = 9; }; give(h.l[0]!, |x| { _ = x.k; c(); }); }
+fn g3(h: H, o: Call) { give(h.l[0]!, |x| { _ = x.k; o.f(); }); }
+
+fn rg1(h: H, o: H) -> text { q = h.l[0]!; l = h.l; g1(h, o); "{q.k}{q.t}{l[0]!.k}{len(l)}" }
+fn rg2(h: H, o: H) -> text { q = h.l[0]!; l = h.l; g2(h, o); "{q.k}{q.t}{l[0]!.k}{len(l)}" }
+fn rg3(h: H, o: Call) -> text { q = h.l[0]!; l = h.l; g3(h, o); "{q.k}{q.t}{l[0]!.k}{len(l)}" }
+fn rg4(h: H, v: vector<It>) -> text { q = h.l[0]!; l = h.l; give(h.l[0]!, |x| { v[0]!.k = 8 + x.k; }); "{q.k}{q.t}{l[0]!.k}{len(l)}" }
+
+fn test_the_same_record_by_another_parameter() {
+  h = mh(); check("a captured parameter", rg1(h, h), h, 9);
+  h = mh(); check("a captured function that writes one", rg2(h, h), h, 9);
+  h = mh(); check("the list as the other parameter", rg4(h, h.l), h, 9);
+  k = mh(); z = &k; c = Call { f: fn() { z.l[0]!.k = 9; } }; check("a function in a field", rg3(k, c), k, 9);
+}
