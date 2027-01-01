@@ -1,0 +1,69 @@
+// Copyright (c) 2027 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// @FR-H-Move @FR-H-DropOnce @FR-E-Left — a value that can leave the statement is built ahead of
+// the write (`v = { if q { return; } w }`), and the write takes its items: each item's hook runs once.
+// @falsified-at: eae5f7867a — both backends, 2 of 3 tests fail: the replaced list's hook runs at the
+//   end of the function.  With LOFT_NO_HELD_VALUE_MOVE=1 the same two run the new item's hook twice.
+// @caught-by: LOFT_NO_HELD_VALUE_MOVE — the run: the hooks run twice; every store is still released once.
+// CHANNEL: the log of the drop hooks.
+// WITNESS: the calls that leave early, where nothing is written.
+// HOLDS: the order, so the list that is replaced ends at the write and not with the function.
+// AXES moved: the value is another local, a local of the block, the local itself; made by a call or
+// by a literal; the exit is a `return`, or a `continue` of a loop.
+
+struct Log { s: text }
+struct D { id: integer, log: reference<Log> }
+operator drop(self: D) { self.log.s += "d{self.id} "; }
+
+fn made(log: Log, i: integer) -> vector<D> { [D { id: i, log: log }] }
+
+fn another(log: Log, q: boolean) {
+  v = made(log, 1);
+  w = made(log, 2);
+  v = { if q { return; } w };
+  log.s += "={v[0]!.id} ";
+}
+fn of_the_block(log: Log, q: boolean) {
+  v = made(log, 1);
+  v = { w = made(log, 2); if q { return; } w };
+  log.s += "={v[0]!.id} ";
+}
+fn itself(log: Log, q: boolean) {
+  v = [D { id: 1, log: log }];
+  v = { v = [D { id: 2, log: log }]; if q { return; } v };
+  log.s += "={v[0]!.id} ";
+}
+fn in_a_loop(log: Log) {
+  v = made(log, 1);
+  for k in 2..5 { v = { w = made(log, k); if k == 3 { continue; } w }; }
+  log.s += "={v[0]!.id} ";
+}
+
+fn test_it_is_written() {
+  log = Log { s: "" };
+  another(log, false);
+  assert(log.s == "d1 =2 d2 ", "another {log.s}");
+  log.s = "";
+  of_the_block(log, false);
+  assert(log.s == "d1 =2 d2 ", "of the block {log.s}");
+  log.s = "";
+  itself(log, false);
+  assert(log.s == "d1 =2 d2 ", "itself {log.s}");
+}
+
+fn test_it_is_left() {
+  log = Log { s: "" };
+  another(log, true);
+  of_the_block(log, true);
+  assert(log.s == "d2 d1 d2 d1 ", "left {log.s}");
+  log.s = "";
+  itself(log, true);
+  assert(log.s == "d1 d2 ", "itself {log.s}");
+}
+
+fn test_in_a_loop() {
+  log = Log { s: "" };
+  in_a_loop(log);
+  assert(log.s == "d1 d3 d2 =4 d4 ", "a loop {log.s}");
+}
