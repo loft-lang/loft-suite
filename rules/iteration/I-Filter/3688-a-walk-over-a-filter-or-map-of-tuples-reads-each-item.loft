@@ -1,0 +1,174 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @catches: LOFT_NO_STOP_TUPLE_MEMBERS — a walk left early leaves the record in the item the filter held.
+//
+// loft#3688 — `@FR-I-Filter`, `@FR-I-Map`, `@FR-T-Cons`: A WALK OVER THE ANSWER OF `filter` OR `map`
+// READS EACH ITEM THAT IS A TUPLE, and releases it once.
+//
+// The walk takes the cursor of the chain, and a cursor hands a tuple over as a value.  The loop
+// variable had the type of a walk over a list, where a tuple is a view of its stored form, so its
+// members were read through a reference that named nothing.
+//
+// Axes this file MOVES:  the stage (`filter`, `map`, two behind one another); what the tuple holds (numbers,
+//   a text, a list, a record, a tuple, a tuple with a text); the source (a local, a literal, a
+//   parameter, a field, a call); the walk (to its end, `break`, `continue`, `return`, inside
+//   another loop, in a comprehension); what is done with the item (read, written, kept, answered).
+// Axes it HOLDS FIXED:   the callback is a short lambda; the walk is direct (the bound form is the
+//   control `test_bound_first`).
+// @falsified-at: f460269edc — every function but the controls, by hand, each alone on both backends.
+//   CHANNEL: the exit code (a double free, a read out of bounds) and VALUE (`test_left_early`); the C
+//   backend refused each; the file as a whole was refused for a list two tuples deep.
+//   ARMED: `LOFT_STRICT_STORES=1`.
+//   WITNESS: `for t in v.filter(|y| { y.1 > 0 }) { n = n * 10 + t.0; }`, a store freed twice.
+//   HOLDS: `test_bound_first`, `test_items_that_are_records`.
+
+struct R { a: integer, b: integer, s: text }
+struct Box { l: vector<(integer, integer)>, w: vector<(R, integer)> }
+
+fn ints() -> vector<(integer, integer)> { [(1, 2), (3, 0), (5, 6)] }
+fn recs() -> vector<R> { [R { a: 1, b: 2, s: "x" }, R { a: 3, b: 0, s: "y" }, R { a: 5, b: 6, s: "z" }] }
+fn held() -> vector<(R, integer)> {
+  [(R { a: 1, b: 2, s: "x" }, 2), (R { a: 3, b: 0, s: "y" }, 0), (R { a: 5, b: 6, s: "z" }, 6)]
+}
+
+fn test_stages() {
+  v = ints();
+  r = recs();
+  n = 0;
+  for t in v.filter(|y| { y.1 > 0 }) { n = n * 10 + t.0; }
+  assert(n == 15, "filter {n}");
+  n = 0;
+  for t in r.map(|y| { (y.a, y.b) }) { n = n * 10 + t.0 + t.1; }
+  assert(n == 341, "map {n}");
+  n = 0;
+  for t in r.map(|y| { (y.a, y.b) }).filter(|y| { y.1 > 0 }) { n = n * 100 + t.0 * 10 + t.1; }
+  assert(n == 1256, "map, filter {n}");
+  n = 0;
+  for t in v.filter(|y| { y.1 > 0 }).map(|y| { (y.1, y.0) }) { n = n * 100 + t.0 * 10 + t.1; }
+  assert(n == 2165, "filter, map {n}");
+  n = 0;
+  for t in v.filter(|y| { y.1 > 0 }).filter(|y| { y.0 > 1 }) { n = n * 100 + t.0 * 10 + t.1; }
+  assert(n == 56, "filter, filter {n}");
+  n = 0;
+  for t in v.filter(|y| { y.1 > 99 }) { n += t.0 + 1; }
+  assert(n == 0 && len(v) == 3, "none {n} {len(v)}");
+}
+
+fn test_what_the_tuple_holds() {
+  r = recs();
+  o = "";
+  texts = [(1, "a"), (2, "bb"), (3, "c")];
+  for t in texts.filter(|y| { y.0 != 2 }) { o += t.1; o += "{t.0}"; }
+  for t in r.map(|y| { (y.s + "q", y.a) }) { o += t.0; o += "{t.1}"; }
+  assert(o == "a1c3xq1yq3zq5" && texts[1]!.1 == "bb", "text {o}");
+  n = 0;
+  lists = [(1, [7, 8]), (2, [9])];
+  for t in lists.filter(|y| { y.0 > 0 }) { n = n * 100 + len(t.1) * 10 + t.1[0]!; }
+  assert(n == 2719, "list {n}");
+  n = 0;
+  for t in r.map(|y| { (y.a, [y.b, 4]) }) { n = n * 100 + t.1[0]! * 10 + t.1[1]!; }
+  assert(n == 240464, "new list {n}");
+  n = 0;
+  h = held();
+  for t in h.filter(|y| { y.1 > 0 }) { n = n * 100 + t.0.a * 10 + t.1; }
+  assert(n == 1256 && h[2]!.0.s == "z", "record {n}");
+  n = 0;
+  for t in r.map(|y| { (R { a: y.b, b: 1, s: "n" }, y.a) }) { n = n * 100 + t.0.a * 10 + t.1; }
+  assert(n == 210365, "new record {n}");
+  n = 0;
+  for t in r.map(|y| { (y, y.a) }) { n = n * 100 + t.0.b * 10 + t.1; }
+  assert(n == 210365 && r[2]!.s == "z", "the item itself {n}");
+}
+
+fn test_a_tuple_in_the_tuple() {
+  n = 0;
+  v = [(1, (2, 3)), (4, (5, 6))];
+  for t in v.filter(|y| { y.0 > 0 }) { n = n * 100 + t.1.0 * 10 + t.1.1; }
+  assert(n == 2356, "numbers {n}");
+  o = "";
+  for t in recs().map(|y| { (y.a, (y.s, y.b)) }) { o += t.1.0; o += "{t.1.1}"; }
+  assert(o == "x2y0z6", "a text {o}");
+  for t in [7].map(|y| { ((y, [y, 8]), 1) }) { o += "{t.0.1}"; }
+  assert(o == "x2y0z6[7,8]", "a list {o}");
+}
+
+fn of_parameter(v: vector<(integer, integer)>) -> integer {
+  n = 0;
+  for t in v.filter(|y| { y.1 > 0 }) { n = n * 10 + t.0; }
+  n
+}
+
+fn test_sources() {
+  got = of_parameter(ints());
+  assert(got == 15, "parameter {got}");
+  n = 0;
+  b = Box { l: ints(), w: held() };
+  for t in b.l.filter(|y| { y.1 > 0 }) { n = n * 10 + t.0; }
+  for t in b.w.filter(|y| { y.1 > 0 }) { n = n * 10 + t.0.b; }
+  assert(n == 1526 && len(b.w) == 3, "field {n}");
+  n = 0;
+  for t in ints().filter(|y| { y.1 > 0 }) { n = n * 10 + t.0; }
+  for t in held().filter(|y| { y.1 > 0 }) { n = n * 10 + t.0.b; }
+  for t in [(1, 2), (3, 4)].filter(|y| { y.1 > 2 }) { n = n * 10 + t.0; }
+  assert(n == 15263, "call {n}");
+}
+
+fn answered(v: vector<(R, integer)>) -> integer {
+  for t in v.filter(|y| { y.1 > 0 }) { if t.1 == 6 { return t.0.a; } }
+  -1
+}
+
+fn item_answered(v: vector<(R, integer)>) -> (R, integer) {
+  for t in v.filter(|y| { y.1 > 0 }) { if t.1 == 6 { return t; } }
+  (R { a: 0, b: 0, s: "" }, 0)
+}
+
+fn test_left_early() {
+  v = held();
+  n = 0;
+  for t in v.filter(|y| { y.1 > 0 }) { n += t.0.b; break; }
+  for t in v.filter(|y| { y.1 >= 0 }) { if t.1 == 0 { continue; } n = n * 10 + t.0.b; }
+  assert(n == 226, "break, continue {n}");
+  got = answered(v);
+  assert(got == 5, "return {got}");
+  t = item_answered(v);
+  assert(t.0.s == "z" && t.1 == 6, "the item returned {t.0.s}");
+  n = 0;
+  for i in 0..3 { for u in held().filter(|y| { y.1 > i }) { n = n * 10 + u.0.a; } }
+  assert(n == 15155, "in a loop {n}");
+}
+
+fn test_comprehensions() {
+  v = ints();
+  l = [for t in v.filter(|y| { y.1 > 0 }) { t.0 }];
+  assert("{l}" == "[1,5]", "filter {l}");
+  l = [for t in recs().map(|y| { (y.s, y.b) }) { t.1 }];
+  assert("{l}" == "[2,0,6]", "map {l}");
+  l = [for t in v.filter(|y| { y.1 > 0 }) if t.0 > 1 { t.1 }];
+  assert("{l}" == "[6]", "with a condition {l}");
+  whole = [for t in v.filter(|y| { y.1 > 0 }) { t }];
+  assert(len(whole) == 2 && whole[1]!.1 == 6, "the item {len(whole)}");
+}
+
+fn test_written_and_kept() {
+  v = ints();
+  n = 0;
+  for t in v.filter(|y| { y.1 > 0 }) { t.0 = 9; n += t.0; }
+  assert(n == 18 && v[0]!.0 == 1, "written {n} {v[0]!.0}");
+  k = (R { a: 0, b: 0, s: "" }, 0);
+  for t in held().filter(|y| { y.1 > 0 }) { k = t; }
+  assert(k.0.s == "z" && k.1 == 6, "kept {k.0.s}");
+}
+
+fn test_bound_first() {
+  f = held().filter(|y| { y.1 > 0 });
+  n = 0;
+  for t in f { n = n * 10 + t.0.a; }
+  assert(n == 15, "bound {n}");
+}
+
+fn test_items_that_are_records() {
+  n = 0;
+  for t in recs().filter(|y| { y.b > 0 }) { n = n * 10 + t.a; }
+  assert(n == 15, "records {n}");
+}

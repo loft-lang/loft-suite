@@ -1,0 +1,95 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-B-Copy`, `@FR-B-Disturb` — a write into a copy nothing reads again is reported (`lost-write`), also where a
+// later statement holds a loop inside an expression, as `"{[for d in ds { d.n }]}"` does.  Such a loop jumps to
+// itself; that was read as a way back to the copy, and nothing was said.
+//
+// Axes it MOVES:         where the copy is bound (a walk, a statement), what the later statement is (a text, a sum,
+//                        a list with a condition, a loop in a loop), whether it names the copy, and whether it
+//                        jumps out, to a pass that reads the copy.
+// Axes it HOLDS FIXED:   a record copied because its list is cut in a call.
+//
+// @falsified-at: f5688e67f3 — interpret exit 1 -> 0, native exit 1 -> 0
+// CHANNEL: diagnostic (the three expected warnings), and value (the asserts).
+// ARMED: nothing to arm.
+// WITNESS: `x.n += 10` in the walk compiles without a word.
+// @falsify-entry: tests
+// HOLDS: the three functions `read_…`, whose copy is read: they are silent with and without the cure.
+struct D { n: integer }
+struct E { ds: vector<D> }
+fn cut(e: E) { e.ds.remove(0); }
+fn cut_two(e: E) { e.ds.remove(0); e.ds.remove(0); }
+fn four() -> E { E { ds: [for i in 1..5 { D { n: i } }] } }
+
+fn a_walk() -> text {
+  e = four();
+  // @EXPECT_WARNING: 'x' holds a COPY, and nothing reads it after this write
+  for x in e.ds { cut_two(e); x.n += 10; }
+  "{[for d in e.ds { d.n }]}"
+}
+
+fn a_statement() -> integer {
+  e = four();
+  x = e.ds[1];
+  cut(e);
+  s = 0;
+  if x != null {
+    s = x.n;
+    // @EXPECT_WARNING: 'x' holds a COPY, and nothing reads it after this write
+    x.n = 50;
+  }
+  s + len([for d in e.ds if d.n > 2 { d.n }])
+}
+
+fn a_loop_in_a_loop() -> text {
+  e = four();
+  x = e.ds[1];
+  cut(e);
+  s = 0;
+  if x != null {
+    s = x.n;
+    // @EXPECT_WARNING: 'x' holds a COPY, and nothing reads it after this write
+    x.n = 50;
+  }
+  "{s} {[for d in e.ds { len([for k in 0..d.n if k > 1 { k }]) }]}"
+}
+
+fn read_in_it() -> text {
+  e = four();
+  x = e.ds[1];
+  cut(e);
+  if x != null { x.n = 50; }
+  "{[for d in e.ds { d.n + (x?.n ?? 0) }]}"
+}
+
+fn read_next_pass() -> integer {
+  e = four();
+  x = e.ds[1];
+  cut(e);
+  s = 0;
+  for i in 0..3 {
+    s += x?.n ?? 0;
+    if x != null { x.n = 50; }
+    s += len([for d in e.ds { d.n }]) + (if i < 2 { continue } else { 1 });
+  }
+  s
+}
+
+fn read_past_it() -> integer {
+  e = four();
+  x = e.ds[1];
+  cut(e);
+  if x != null { x.n = 50; }
+  s = len([for d in e.ds { d.n }]);
+  s + (x?.n ?? 0)
+}
+
+fn main() {
+  assert(a_statement() == 4, "a statement {a_statement()}");
+  assert(a_loop_in_a_loop() == "2 [0,1,2]", "a loop in a loop {a_loop_in_a_loop()}");
+  assert(read_in_it() == "[52,53,54]", "read in it {read_in_it()}");
+  assert(read_next_pass() == 106, "read in the next pass {read_next_pass()}");
+  assert(read_past_it() == 53, "read past it {read_past_it()}");
+  assert(len(a_walk()) > 0, "a walk");
+}
