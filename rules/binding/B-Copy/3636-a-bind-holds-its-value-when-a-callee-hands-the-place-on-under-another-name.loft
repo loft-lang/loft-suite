@@ -1,0 +1,222 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-B-Copy`, `@FR-B-View`, `@FR-I-Item`, `@FR-P-Cap-View`, `@FR-F-ParamRef` — a record bound out of a
+// value with a plain name keeps what it held, where a called function writes that place through a name of
+// its own: a link, a loop's variable, a pattern's capture, or a `&` parameter further down (loft#3636).
+//
+// Axes it MOVES: the name the called function hands on (a link, a link bound twice, a loop variable over a
+// list, over a list in a list and over a hash, a capture of a record and of a choice), what it hands it to
+// (a function, a function value, a `&` parameter of a record, a list and a number), and a circle of calls,
+// asked from either side.
+//
+// @falsified-at: f460269edc — eleven tests fail on both backends (loft#3636)
+//   CHANNEL: assertion.
+//   WITNESS: `the value at the bind, got 9 and 9` for 1 and 9.
+//   HOLDS: the hash, the function value, the circle, the plain copy the called function makes, and the write
+//   it makes under the parameter's own name.
+//   ARMED: every test reads the place after the call, so a write that did not happen fails too.
+
+struct Item { n: integer, k: integer }
+struct Row { n: integer, k: integer }
+struct Box { items: vector<Item>, one: Item, rows: hash<Row[k]>, lists: vector<vector<Item>> }
+enum Choice { Full { it: Item }, Empty }
+struct Holder { c: Choice }
+
+fn box() -> Box {
+  Box {
+    items: [Item { n: 1, k: 2 }, Item { n: 3, k: 4 }],
+    one: Item { n: 1, k: 2 },
+    rows: [Row { n: 1, k: 2 }],
+    lists: [[Item { n: 1, k: 2 }]]
+  }
+}
+
+fn write(it: Item) { it.n = 9; }
+fn write_row(r: Row) { r.n = 9; }
+fn write_first(l: vector<Item>) { l[0].n = 9; }
+
+fn check(bound: integer, place: integer) {
+  assert(bound == 1 && place == 9, "the value at the bind, got {bound} and {place}");
+}
+
+fn by_a_link(b: Box) { x = &b.items[0]; write(x); }
+
+#test
+fn test_a_link() {
+  b = box();
+  a = b.items[0]!;
+  by_a_link(b);
+  check(a.n, b.items[0]!.n);
+}
+
+fn by_a_link_bound_twice(b: Box, second: boolean) {
+  x = &b.one;
+  if second { x = &b.items[0]; }
+  write(x);
+}
+
+#test
+fn test_a_link_bound_twice() {
+  b = box();
+  a = b.items[0]!;
+  c = b.one;
+  by_a_link_bound_twice(b, true);
+  check(a.n, b.items[0]!.n);
+  assert(c.n == 1 && b.one.n == 1, "the other place stays, got {c.n} and {b.one.n}");
+}
+
+fn by_a_link_to_a_list(b: Box) { l = &b.items; write_first(l); }
+
+#test
+fn test_a_link_to_a_list() {
+  b = box();
+  a = b.items[0]!;
+  by_a_link_to_a_list(b);
+  check(a.n, b.items[0]!.n);
+}
+
+fn by_a_loop(b: Box) { for it in b.items { write(it); } }
+
+#test
+fn test_a_loop() {
+  b = box();
+  a = b.items[0]!;
+  by_a_loop(b);
+  check(a.n, b.items[0]!.n);
+}
+
+fn by_a_loop_over_a_hash(b: Box) { for r in b.rows { write_row(r); } }
+
+#test
+fn test_a_loop_over_a_hash() {
+  b = box();
+  a = b.rows[2]!;
+  by_a_loop_over_a_hash(b);
+  check(a.n, b.rows[2]!.n);
+}
+
+fn by_a_loop_in_a_loop(b: Box) { for l in b.lists { for it in l { write(it); } } }
+
+#test
+fn test_a_loop_in_a_loop() {
+  b = box();
+  a = b.lists[0]!;
+  by_a_loop_in_a_loop(b);
+  check(a[0]!.n, b.lists[0]![0]!.n);
+}
+
+fn by_a_function_value(b: Box, f: fn(Item)) { for it in b.items { f(it); } }
+
+#test
+fn test_a_function_value() {
+  b = box();
+  a = b.items[0]!;
+  by_a_function_value(b, fn(it: Item) { it.n = 9; });
+  check(a.n, b.items[0]!.n);
+}
+
+fn by_a_capture(b: Box) { match b { Box { one } => write(one) } }
+
+#test
+fn test_a_capture() {
+  b = box();
+  a = b.one;
+  by_a_capture(b);
+  check(a.n, b.one.n);
+}
+
+fn by_a_written_capture(b: Box) { match b { Box { one } => { one.n = 9; } } }
+
+#test
+fn test_a_capture_written_itself() {
+  b = box();
+  a = b.one;
+  by_a_written_capture(b);
+  check(a.n, b.one.n);
+}
+
+fn by_a_capture_of_a_choice(h: Holder) { match h.c { Full { it } => write(it), Empty => {} } }
+
+fn number(c: Choice) -> integer { match c { Full { it } => it.n, Empty => 0 } }
+
+#test
+fn test_a_capture_of_a_choice() {
+  h = Holder { c: Full { it: Item { n: 1, k: 2 } } };
+  a = h.c;
+  by_a_capture_of_a_choice(h);
+  check(number(a), number(h.c));
+}
+
+fn write_link(it: &Item) { it.n = 9; }
+fn write_list_link(l: &vector<Item>) { l[0].n = 9; }
+fn write_number(n: &integer) { n = 9; }
+
+fn to_a_link(b: Box) { write_link(b.items[0]); }
+fn to_a_list_link(b: Box) { write_list_link(b.items); }
+fn to_a_number(b: Box) { write_number(b.one.n); }
+
+#test
+fn test_a_link_parameter() {
+  b = box();
+  a = b.items[0]!;
+  to_a_link(b);
+  check(a.n, b.items[0]!.n);
+}
+
+#test
+fn test_a_link_parameter_of_a_list() {
+  b = box();
+  a = b.items[0]!;
+  to_a_list_link(b);
+  check(a.n, b.items[0]!.n);
+}
+
+#test
+fn test_a_link_parameter_of_a_number() {
+  b = box();
+  a = b.one;
+  to_a_number(b);
+  check(a.n, b.one.n);
+}
+
+// Each writes what the other is handed: asked about `up` first, `down` still writes.
+fn up(b: Box, steps: integer) {
+  if steps == 0 { b.one.n = 9; } else { down(b, steps - 1); }
+}
+
+fn down(b: Box, steps: integer) {
+  if steps > 0 { up(b, steps - 1); }
+}
+
+#test
+fn test_a_circle_of_calls() {
+  b = box();
+  a = b.one;
+  up(b, 2);
+  check(a.n, b.one.n);
+  d = box();
+  c = d.one;
+  down(d, 1);
+  check(c.n, d.one.n);
+}
+
+fn by_a_copy(b: Box) { x = b.one; write(x); }
+
+#test
+fn test_a_copy_of_the_callee() {
+  b = box();
+  a = b.one;
+  by_a_copy(b);
+  assert(a.n == 1 && b.one.n == 1, "the callee writes its own copy, got {a.n} and {b.one.n}");
+}
+
+fn by_its_own_name(b: Box) { write(b.one); }
+
+#test
+fn test_the_parameters_own_name() {
+  b = box();
+  a = b.one;
+  by_its_own_name(b);
+  check(a.n, b.one.n);
+}
