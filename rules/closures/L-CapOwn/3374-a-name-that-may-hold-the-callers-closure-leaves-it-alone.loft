@@ -1,0 +1,140 @@
+// Copyright (c) 2027 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// @FR-L-CapOwn — a name is given the caller's closure on one path and one the function makes on another.  The caller
+// releases its own and the function the one it made, whichever of the two the name holds at the end.
+//
+// Axes it MOVES:         which of the two comes first, where they meet (an `if`, a `match`, an arm, a loop), what makes the
+//                        closure (a call, a lambda written in place), how many are given and made, and what is done with
+//                        the name (called, handed to a function, given to another name, never called).
+// Axes it HOLDS FIXED:   the closures answer a number, and no name leaves the function.
+//
+// Values hand-computed.  Cross-backend; `main` runs every cell twice so the leak gate reads the file.
+//
+// @catches: LOFT_NO_MADE_OWNER
+// @falsified-at: f5688e67f3 — interpret exit 1 -> 0, native exit 1 -> 0
+// CHANNEL: the store's second release, which stops the program, and the leak gate.
+// ARMED: `LOFT_NO_MADE_OWNER=1` leaves such a name to own what it is given, or nothing.
+// WITNESS: `later(true, f)` answers 2, and `f()` still 4 after it.
+// HOLDS: `twogiven(0, f, g)` and `(1, f, g)`, which make nothing and let go of nothing.
+
+struct P { a: integer }
+
+fn made(j: integer) -> fn() -> integer {
+  p = P { a: j };
+  fn() -> integer { p.a }
+}
+
+fn num(j: integer) -> fn() -> integer { fn() -> integer { j } }
+
+fn run1(f: fn() -> integer) -> integer { f() }
+
+fn pair(j: integer) -> (fn() -> integer, integer) { (fn() -> integer { j }, j) }
+
+fn later(c: boolean, f: fn() -> integer) -> integer { n = f; if c { n = made(2); } n() }
+
+fn choice(c: boolean, f: fn() -> integer) -> integer { n = if c { f } else { made(2) }; n() }
+
+fn rebound(c: boolean, f: fn() -> integer) -> integer { n = if c { f } else { made(2) }; if c { n = made(9); } n() }
+
+fn back(c: boolean, f: fn() -> integer) -> integer { n = made(2); if c { n = f; } n() }
+
+fn lambda(c: boolean, f: fn() -> integer, k: integer) -> integer { n = f; if c { n = fn() -> integer { k }; } n() }
+
+fn plainfn(c: boolean, f: fn() -> integer) -> integer { n = f; if c { n = fn() -> integer { 6 }; } n() }
+
+fn inloop(f: fn() -> integer) -> integer { s = 0; for i in 0..4 { n = f; if i % 2 == 1 { n = made(i); } s = s * 10 + n(); } s }
+
+fn outloop(f: fn() -> integer) -> integer { n = f; s = 0; for i in 0..4 { s = s * 10 + n(); n = made(i); } s * 10 + n() }
+
+fn outloop2(f: fn() -> integer) -> integer { n = f; s = 0; for i in 0..4 { n = if i % 2 == 0 { f } else { made(i) }; s = s * 10 + n(); } s }
+
+fn twosites(f: fn() -> integer) -> integer { n = f; s = 0; for i in 0..3 { n = made(i); s = s * 10 + n(); n = num(i + 5); s = s * 10 + n(); } s }
+
+fn never(c: boolean, f: fn() -> integer) -> integer { n = f; if c { n = made(2); } if c { n() } else { 0 } }
+
+fn early(c: boolean, f: fn() -> integer) -> integer { n = f; if c { n = made(2); return n(); } n() }
+
+fn passed(c: boolean, f: fn() -> integer) -> integer { n = f; if c { n = made(2); } run1(n) }
+
+fn twogiven(c: integer, f: fn() -> integer, g: fn() -> integer) -> integer { n = if c == 0 { f } else if c == 1 { g } else { made(2) }; n() }
+
+fn amatch(c: integer, f: fn() -> integer, g: fn() -> integer) -> integer { n = match c { 0 => f, 1 => g, _ => made(2) }; n() }
+
+fn named(c: boolean, f: fn() -> integer) -> integer { m = made(2); n = f; if c { n = m; } n() + m() }
+
+fn alias(c: boolean, f: fn() -> integer) -> integer { n = f; if c { n = made(2); } e = n; n = made(3); e() * 10 + n() }
+
+fn block(c: boolean, f: fn() -> integer) -> integer { s = 0; if c { n = f; s = n(); n = made(3); s = s * 10 + n(); } s }
+
+fn armloop3(f: fn() -> integer) -> integer { n = f; s = 0; for i in 0..6 { n = if i % 3 == 0 { f } else if i % 3 == 1 { made(i) } else { num(i) }; s = s * 10 + n(); } s }
+
+fn lamloop(f: fn() -> integer) -> integer { n = f; s = 0; for i in 0..4 { s = s * 10 + n(); n = fn() -> integer { i }; } s * 10 + n() }
+
+fn look1(f: fn() -> integer) -> integer { n = f; s = 0; for i in 0..3 { if i > 0 { n = made(i); } e = n; s = s * 10 + e(); } s }
+
+fn own(f: fn() -> integer) -> fn() -> integer { fn() -> integer { f() } }
+
+fn own_first(f: fn() -> integer) -> integer { n = own(f); s = 0; for i in 0..3 { e = n; n = made(i); s = s * 100 + e() * 10 + n(); } s }
+
+fn cells(f: fn() -> integer, g: fn() -> integer) {
+  got = "{later(true, f)} {later(false, f)}";
+  assert(got == "2 4", "later: {got}");
+  got = "{choice(true, f)} {choice(false, f)}";
+  assert(got == "4 2", "choice: {got}");
+  got = "{rebound(true, f)} {rebound(false, f)}";
+  assert(got == "9 2", "rebound: {got}");
+  got = "{back(true, f)} {back(false, f)}";
+  assert(got == "4 2", "back: {got}");
+  got = "{lambda(true, f, 6)} {lambda(false, f, 6)}";
+  assert(got == "6 4", "lambda: {got}");
+  got = "{plainfn(true, f)} {plainfn(false, f)}";
+  assert(got == "6 4", "plainfn: {got}");
+  got = "{inloop(f)}";
+  assert(got == "4143", "inloop: {got}");
+  got = "{outloop(f)}";
+  assert(got == "40123", "outloop: {got}");
+  got = "{outloop2(f)}";
+  assert(got == "4143", "outloop2: {got}");
+  got = "{twosites(f)}";
+  assert(got == "51627", "twosites: {got}");
+  got = "{never(true, f)} {never(false, f)}";
+  assert(got == "2 0", "never: {got}");
+  got = "{early(true, f)} {early(false, f)}";
+  assert(got == "2 4", "early: {got}");
+  got = "{passed(true, f)} {passed(false, f)}";
+  assert(got == "2 4", "passed: {got}");
+  got = "{twogiven(0, f, g)} {twogiven(1, f, g)} {twogiven(2, f, g)}";
+  assert(got == "4 9 2", "twogiven: {got}");
+  got = "{amatch(0, f, g)} {amatch(1, f, g)} {amatch(2, f, g)}";
+  assert(got == "4 9 2", "amatch: {got}");
+  got = "{named(true, f)} {named(false, f)}";
+  assert(got == "4 6", "named: {got}");
+  got = "{alias(true, f)} {alias(false, f)}";
+  assert(got == "23 43", "alias: {got}");
+  got = "{block(true, f)} {block(false, f)}";
+  assert(got == "43 0", "block: {got}");
+  got = "{armloop3(f)}";
+  assert(got == "412445", "armloop3: {got}");
+  got = "{lamloop(f)}";
+  assert(got == "40123", "lamloop: {got}");
+  got = "{look1(f)}";
+  assert(got == "412", "look1: {got}");
+  got = "{own_first(f)}";
+  assert(got == "400112", "own_first: {got}");
+}
+
+fn round() {
+  f = made(4);
+  g = num(9);
+  cells(f, g);
+  // What the caller lent is still its own, and no store made since took its place.
+  q = P { a: 77 };
+  r = made(8);
+  assert(f() == 4 && g() == 9 && q.a == 77 && r() == 8, "after: {f()} {g()} {q.a} {r()}");
+}
+
+fn main() {
+  round();
+  round();
+}

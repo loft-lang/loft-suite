@@ -1,0 +1,90 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// @FR-I-Comp, @FR-G-Own, @FR-H-Drop, @FR-H-Move — a list built from a generator takes what each step hands over: a record
+// with a drop hook keeps its fields in the list, and its hook runs once, when the list ends (loft#3700).  A record the body
+// builds is as whole as one built anywhere else, and the step it read ends with its turn (loft#3695).
+//
+// Axes this file MOVES:  the body (the step itself, a new record that reads it, a number, a tuple, a tuple's member); the
+//                        list (bound, answered by a function); a filter; the generator's turns.
+// Axes it HOLDS FIXED:   the generator builds each record at its `yield`; the hook records its number.
+//
+// @caught-by: LOFT_NO_BLOCK_LOCAL_BIND — each hook runs twice, over stores that are each released once
+// @catches: LOFT_NO_BLOCK_BIND_DECLARED — the slot ends with an inner block and the list copies from it after that, so it holds zeroed records
+// @caught-by: LOFT_NO_TUPLE_COLLECT_MOVE — the tuple of the walk is refused
+// @falsified-at: eae5f7867a — the file is refused on both backends, for the tuple of the walk.
+// CHANNEL: the records' numbers and the log that the hooks write.
+// WITNESS: with the first switch the log reads `d1 d2 | d1 d2`, with the second the records are `0 0`.
+// HOLDS: `rules/iteration/I-Map/3695-a-callback-may-answer-a-record-with-a-drop-hook.loft` holds the same with `map`.
+// @ARMED: LOFT_POISON=1 LOFT_LEAK_CHECK=1 LOFT_NATIVE_LEAK_CHECK=1 LOFT_STRICT_STORES=1
+
+struct Log { s: text }
+struct D { id: integer, log: reference<Log> }
+operator drop(self: D) { self.log.s += "d{self.id} "; }
+
+fn g(log: const Log) -> iterator<D> { for i in 1..3 { yield D { id: i, log: log }; } }
+fn pairs(log: const Log) -> iterator<(D, integer)> { for i in 1..3 { yield (D { id: i, log: log }, i * 5); } }
+fn answered(log: const Log) -> vector<D> { [for x in g(log) { x }] }
+
+fn whole(log: Log) -> text {
+  v = [for x in g(log) { x }];
+  log.s += "| ";
+  "{len(v)} {v[0]!.id} {v[1]!.id}"
+}
+
+#test
+fn test_the_step_itself() {
+  log = Log { s: "" };
+  got = whole(log);
+  assert(got == "2 1 2", "records {got}");
+  assert(log.s == "| d1 d2 ", "hooks {log.s}");
+}
+
+fn built(log: Log) -> text {
+  v = [for x in g(log) { D { id: x.id + 4, log: log } }];
+  log.s += "| ";
+  "{v[0]!.id} {v[1]!.id}"
+}
+
+#test
+fn test_a_record_the_body_builds() {
+  log = Log { s: "" };
+  got = built(log);
+  assert(got == "5 6", "records {got}");
+  assert(log.s == "d1 d2 | d5 d6 ", "hooks {log.s}");
+}
+
+#test
+fn test_a_number_and_a_filter() {
+  log = Log { s: "" };
+  v = [for x in g(log) if x.id > 1 { x.id * 3 }];
+  assert("{v}" == "[6]", "list {v}");
+  assert(log.s == "d1 d2 ", "hooks {log.s}");
+}
+
+fn from_answer(log: Log) -> integer {
+  v = answered(log);
+  log.s += "| ";
+  v[0]!.id + v[1]!.id
+}
+
+#test
+fn test_a_function_that_answers_the_list() {
+  log = Log { s: "" };
+  n = from_answer(log);
+  assert(n == 3 && log.s == "| d1 d2 ", "{n} {log.s}");
+}
+
+fn of_tuples(log: Log) -> text {
+  v = [for t in pairs(log) { t }];
+  log.s += "| ";
+  "{v[0]!.0.id} {v[0]!.1} {v[1]!.0.id} {v[1]!.1}"
+}
+
+#test
+fn test_tuples() {
+  log = Log { s: "" };
+  got = of_tuples(log);
+  assert(got == "1 5 2 10", "tuples {got}");
+  assert(log.s == "| d1 d2 ", "hooks {log.s}");
+}
