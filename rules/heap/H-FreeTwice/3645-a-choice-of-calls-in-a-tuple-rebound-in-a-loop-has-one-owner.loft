@@ -1,0 +1,68 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// A tuple bound ahead of a loop and given a new one in it, by a choice whose arms are calls,
+// releases what it made and never what it only names (`@FR-H-FreeTwice`, `@FR-O-Latest`,
+// loft#3645).
+//
+// AXES MOVED: the arms (a call that answers its argument, one that makes a record, one that does
+//   either, a `??` of two calls, a choice inside the choice); an enum whose variants hold fields,
+//   a struct; the bind ahead of the loop (a name, a call that makes); what follows the loop (a
+//   read, a write of the member).
+// AXES HELD: the member is the first of two; the list the tuple names is read at the end.
+//
+// @falsified-at: 0a1dcdde88 — interpret and native: both tests stop, the list `s` released under
+//   the reads after the loops.
+// CHANNEL: the assertions and the stop of a read of a released store; the leak check.
+// ARMED: the elements of the list are read after every loop, so one released early is seen.
+// WITNESS: element 6 takes the first arm and elements 1 and 9 the second.
+// HOLDS: `LOFT_NO_TUPLE_MEMBER_HOLD=1` brings the second release back.
+// @catches: LOFT_NO_TUPLE_MEMBER_HOLD
+
+enum E { Z, A { n: integer } }
+struct R { n: integer }
+
+fn num(e: E) -> integer { match e { A { n } => n, _ => -1 } }
+fn same(e: E) -> E { e }
+fn made(e: E) -> E { A { n: num(e) + 1 } }
+fn either(e: E) -> E { if num(e) > 7 { e } else { A { n: num(e) + 100 } } }
+fn may(e: E) -> E? { if num(e) > 7 { e } else { null } }
+
+fn rsame(r: R) -> R { r }
+fn rmade(r: R) -> R { R { n: r.n + 1 } }
+fn rmay(r: R) -> R? { if r.n > 7 { r } else { null } }
+
+fn enum_arms() -> text {
+  s = [A { n: 1 }, A { n: 6 }, A { n: 9 }];
+  out = "";
+  for x in s {
+    p = (x, 1);
+    for i in 0..2 { p = (if num(x) == 6 { made(x) } else { same(x) }, i); }
+    q = (made(x), 1);
+    for i in 0..2 { q = (if num(x) == 6 { either(x) } else { may(x) ?? made(x) }, i); }
+    r = (x, 1);
+    for i in 0..2 { r = (if num(x) == 6 { if i == 1 { same(x) } else { made(x) } } else { either(x) }, i); }
+    out += "{num(p.0)} {num(q.0)} {num(r.0)}, ";
+  }
+  "{out}{num(s[0]!)} {num(s[1]!)} {num(s[2]!)}"
+}
+
+fn struct_arms() -> text {
+  s = [R { n: 1 }, R { n: 6 }, R { n: 9 }];
+  out = "";
+  for x in s {
+    p = (x, 1);
+    for i in 0..2 { p = (if x.n == 6 { rmay(x) ?? rmade(x) } else { rsame(x) }, i); }
+    q = (rmade(x), 1);
+    for i in 0..2 { q = (if x.n == 6 { rmade(x) } else { rmay(x) ?? rsame(x) }, i); }
+    out += "{p.0.n} {q.0.n}, ";
+  }
+  "{out}{s[0]!.n} {s[1]!.n} {s[2]!.n}"
+}
+
+fn test_an_enum_a_choice_of_calls_answers() {
+  assert(enum_arms() == "1 2 101, 7 106 6, 9 9 9, 1 6 9", enum_arms());
+}
+
+fn test_a_struct_a_choice_of_calls_answers() {
+  assert(struct_arms() == "1 1, 7 7, 9 9, 1 6 9", struct_arms());
+}
