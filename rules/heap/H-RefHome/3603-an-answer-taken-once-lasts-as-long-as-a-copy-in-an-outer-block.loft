@@ -1,0 +1,96 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// AN ANSWER THAT IS TAKEN ONCE LASTS AS LONG AS A COPY OF IT IN AN OUTER BLOCK (`@FR-H-RefHome`).
+// `c = f(2); b = c` in an inner block, `b` declared outside: the reference in `b` names a record in
+// `c`.  `c` gets no other value, so its record is kept as long as `b`.  How the answer came to `c`
+// makes no difference: a function by its name, a function value, a lambda, a choice, a `??`.
+//
+// Values by hand: `lit(i)` holds a record of i * 35, so 2 gives 70, 1 gives 35, 3 gives 105.
+//
+// Axes this file MOVES: how the answer is made; what takes the copy (a local, a field, two locals
+// in a row); the block between (an `if`, two, a pass of a loop).
+// Axes it HOLDS FIXED: one assignment of the inner variable; the reference is read at the end.
+//
+// @ARMED: LOFT_STRICT_STORES=1 LOFT_POISON=1
+// @falsified-at: f460269edc — both backends: refused at compile time, "would outlive the record it
+//   names: that record lives in `c`, which ends when it is given another value", where it gets none.
+//   CHANNEL: the program compiles.
+//   HOLDS: the answer of a function called by its name.
+
+struct Doc { n: integer }
+struct Held { label: text, doc: reference<Doc> }
+struct Bag { h: Held, k: integer }
+struct Out { b: Bag, z: integer }
+
+fn lit(i: integer) -> Bag { Bag { h: Held { label: "m", doc: Doc { n: i * 35 } }, k: 5 } }
+fn pick(i: integer) -> Bag { match i { 1 => lit(1), 2 => lit(2), _ => lit(3) } }
+fn opt(i: integer) -> Bag? { if i == 0 { null } else { lit(i) } }
+
+// Records made after the answer, that a released one would be read as.
+fn fill() -> integer {
+  z = [Doc { n: 7 }, Doc { n: 1 }];
+  y = lit(9);
+  len(z) + y.k
+}
+
+fn test_by_name() {
+  b = lit(0);
+  if b.k == 5 { c = pick(2); b = c; }
+  assert(fill() == 7 && b.h.doc.n == 70, "by name: {b.h.doc.n}");
+}
+
+fn test_a_function_value() {
+  f = pick;
+  b = lit(0);
+  if b.k == 5 { c = f(2); b = c; }
+  assert(fill() == 7 && b.h.doc.n == 70, "a function value: {b.h.doc.n}");
+}
+
+fn test_a_lambda() {
+  f = fn(i: integer) -> Bag { lit(i) };
+  b = lit(0);
+  if b.k == 5 { c = f(3); b = c; }
+  assert(fill() == 7 && b.h.doc.n == 105, "a lambda: {b.h.doc.n}");
+}
+
+fn test_a_choice() {
+  b = lit(0);
+  if b.k == 5 { c = if b.h.doc.n == 0 { lit(1) } else { pick(2) }; b = c; }
+  assert(fill() == 7 && b.h.doc.n == 35, "a choice: {b.h.doc.n}");
+}
+
+fn test_a_default() {
+  o = Out { b: lit(0), z: 1 };
+  if o.z == 1 { d = opt(0) ?? lit(2); o.b = d; }
+  assert(fill() == 7 && o.b.h.doc.n == 70 && o.z == 1, "a default: {o.b.h.doc.n}");
+}
+
+fn test_two_blocks_and_two_copies() {
+  f = pick;
+  b = lit(0);
+  d = lit(0);
+  if b.k == 5 {
+    c = f(2);
+    if c.k == 5 { b = c; d = b; }
+  }
+  assert(fill() == 7 && b.h.doc.n == 70 && d.h.doc.n == 70, "two copies: {b.h.doc.n} {d.h.doc.n}");
+}
+
+fn test_the_block_is_not_entered() {
+  f = pick;
+  b = lit(1);
+  if b.k == 6 { c = f(2); b = c; }
+  assert(fill() == 7 && b.h.doc.n == 35, "not entered: {b.h.doc.n}");
+}
+
+fn test_a_copy_read_in_the_same_pass() {
+  f = pick;
+  b = lit(0);
+  got = "";
+  for i in 1..4 {
+    if i < 9 { c = f(i); b = c; }
+    got += "{fill()}:{b.h.doc.n} ";
+  }
+  assert(got == "7:35 7:70 7:105 ", "in a loop: {got}");
+}
