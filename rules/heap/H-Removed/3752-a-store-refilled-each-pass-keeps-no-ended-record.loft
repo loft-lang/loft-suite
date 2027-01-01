@@ -1,0 +1,138 @@
+// Copyright (c) 2027 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @ARMED: LOFT_MEMORY_LIMIT=60K
+//
+// `@FR-H-Removed`, `@FR-R-Reuse` — a loop makes a value again each pass, and the records of the
+// value name each other through `reference` fields.  Nothing outside the value names one, so every
+// reference ends with the pass: the store keeps no position for it, and a later pass costs what
+// the first did.  A kept position cost a walk over all of them each pass.
+//
+// Each form runs 150 passes of 30 records and 30 references under the store ceiling `@ARMED` sets:
+// kept, the positions of the passes do not fit in it.  The sum over the passes is
+// 30 * (0 + … + 149) + 150 * (0 + … + 29) = 400500; of a ring, whose last record names no other and
+// counts 1, 29 * 11175 + 150 * 435 + 150 = 389475.
+//
+// - `g = frame(i)`: a record of a hash and a vector, built by a call;
+// - `g = flat(i)`: a record of two vectors, built by a call;
+// - `ns = ring(i)`: a vector whose records name each other, built by a call;
+// - `g = V {…}`, made again in place and filled through a `&` parameter;
+// - `ns = []`: a vector emptied and filled again;
+// - a literal bound to a new local each pass (as many positions, in a store that ends each pass).
+//
+// What a reference from OUTSIDE reads after the refill:
+// `3752-a-reference-from-outside-a-refilled-store-reads-null.loft`.
+//
+// @falsified-at: eae5f7867a — interpret FAIL 5 of 6 -> 0, native FAIL 5 of 6 -> 0
+//   CHANNEL: the store ceiling of `@ARMED`, which ends the run, on both backends.
+//   ARMED: `LOFT_MEMORY_LIMIT=60K`.
+//   WITNESS: `store memory limit reached — 59.4 KiB in use` in the first five forms.
+//   HOLDS: the literal bound to a new local passes on both trees.
+
+struct P { id: integer, v: integer }
+struct L { p: reference<P>? }
+struct G { ps: hash<P[id]>, ls: vector<L> }
+struct V { ps: vector<P>, ls: vector<L> }
+struct N { v: integer, next: reference<N>? }
+
+PASSES = 150;
+SUM = 400500;
+// The last of a ring names no other and counts 1: the sum of v 1 … 29 above `i`, and 1.
+RING = 389475;
+
+fn frame(i: integer) -> G {
+  g = G { ps: [], ls: [] };
+  for k in 0..30 { g.ps += [P { id: k, v: i + k }]; }
+  for k in 0..30 { g.ls += [L { p: &g.ps[k] }]; }
+  g
+}
+
+fn flat(i: integer) -> V {
+  g = V { ps: [], ls: [] };
+  for k in 0..30 { g.ps += [P { id: k, v: i + k }]; }
+  for k in 0..30 { g.ls += [L { p: &g.ps[k] }]; }
+  g
+}
+
+fn ring(i: integer) -> vector<N> {
+  ns: vector<N> = [];
+  for k in 0..30 { ns += [N { v: i + k, next: null }]; }
+  for k in 0..29 { ns[k].next = &ns[k + 1]; }
+  ns
+}
+
+fn fill(g: &V, i: integer) {
+  for k in 0..30 { g.ps += [P { id: k, v: i + k }]; }
+  for k in 0..30 { g.ls += [L { p: &g.ps[k] }]; }
+}
+
+fn total(ls: const vector<L>) -> integer {
+  t = 0;
+  for l in ls { t += l.p!.v; }
+  t
+}
+
+#test
+fn a_record_of_a_hash_and_a_vector_a_call_builds() {
+  t = 0;
+  for i in 0..PASSES {
+    g = frame(i);
+    for l in g.ls { t += l.p!.v; }
+  }
+  assert(t == SUM, "hash: {t}");
+}
+
+#test
+fn a_record_of_two_vectors_a_call_builds() {
+  t = 0;
+  for i in 0..PASSES {
+    g = flat(i);
+    for l in g.ls { t += l.p!.v; }
+  }
+  assert(t == SUM, "vectors: {t}");
+}
+
+#test
+fn a_vector_a_call_builds() {
+  t = 0;
+  for i in 0..PASSES {
+    ns = ring(i);
+    for l in ns { t += l.next.v ?? 1; }
+  }
+  assert(t == RING, "ring: {t}");
+}
+
+#test
+fn a_record_made_again_in_place() {
+  t = 0;
+  g = V { ps: [], ls: [] };
+  for i in 0..PASSES {
+    g = V { ps: [], ls: [] };
+    fill(g, i);
+    for l in g.ls { t += l.p!.v; }
+  }
+  assert(t == SUM, "in place: {t}");
+}
+
+#test
+fn a_vector_emptied_and_filled_again() {
+  t = 0;
+  ns: vector<N> = [];
+  for i in 0..PASSES {
+    ns = [];
+    for k in 0..30 { ns += [N { v: i + k, next: null }]; }
+    for k in 0..29 { ns[k].next = &ns[k + 1]; }
+    for l in ns { t += l.next.v ?? 1; }
+  }
+  assert(t == RING, "emptied: {t}");
+}
+
+#test
+fn a_literal_bound_to_a_new_local() {
+  t = 0;
+  for i in 0..PASSES {
+    g = V { ps: [], ls: [] };
+    fill(g, i);
+    t += total(g.ls);
+  }
+  assert(t == SUM, "literal: {t}");
+}

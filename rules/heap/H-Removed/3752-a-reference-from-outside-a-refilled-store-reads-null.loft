@@ -1,0 +1,221 @@
+// Copyright (c) 2027 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-H-Removed` — a store that a loop refills keeps the position of every record a reference from
+// outside it may still name: read after the refill, that reference is null, and never a record of
+// the new pass.  Each form takes a reference to record 1 of the value of pass `i` (v = 10 * i + 1)
+// and reads it in the next pass, after the value is made again:
+//
+// - held in a field of a record: null after `g = V {…}` and after `ns = []`; the one taken in the
+//   last pass reads 21, since nothing refilled the store after it;
+// - held in a field, the value built by a call into the buffer the passes share: the same;
+// - held in a list of records: every earlier one null, the last 21;
+// - two records taking turns, `b` naming the records of `a`: null once `a` is made again, and the
+//   new `b` reads the new `a`;
+// - captured by a closure: the holder record read through the closure;
+// - written by another: a call handed both, one that answers the holder, a function value, a loop over
+//   the holders; and the holder a part of a record, a variant, a copy of the value's own list, or a
+//   parameter: null after every refill.
+//
+// @falsified-at: none — the store kept these positions on every earlier build, so none answers
+//   otherwise.  The control is a build whose test for a holder outside the store (`named_outside` of
+//   `src/scopes/fresh_passes.rs`) always says no: 13 of 15 fail on it, interpret and native.
+//   CHANNEL: the asserts, on both backends.
+//   ARMED: no instrument.
+//   WITNESS: `null,1 11,11 21,21 21` for `null,1 null,11 null,21 21`.
+//   HOLDS: `a_field_beside_a_vector_emptied` and `a_field_beside_a_value_a_call_builds` pass on both.
+
+struct P { id: integer, v: integer }
+struct L { p: reference<P>? }
+struct G { ps: vector<P>, ls: vector<L> }
+struct H { r: reference<P>? }
+struct Hs { l: vector<L> }
+
+fn fill(g: &G, i: integer) {
+  for k in 0..3 { g.ps += [P { id: k, v: i * 10 + k }]; }
+  for k in 0..3 { g.ls += [L { p: &g.ps[k] }]; }
+}
+
+fn frame(i: integer) -> G {
+  g = G { ps: [], ls: [] };
+  for k in 0..3 { g.ps += [P { id: k, v: i * 10 + k }]; }
+  for k in 0..3 { g.ls += [L { p: &g.ps[k] }]; }
+  g
+}
+
+fn all(ls: const vector<L>) -> text {
+  out = "";
+  for l in ls { out += "{l.p.v} "; }
+  out
+}
+
+#test
+fn a_field_beside_a_record_made_again() {
+  h = H { r: null };
+  g = G { ps: [], ls: [] };
+  said = "";
+  for i in 0..3 {
+    g = G { ps: [], ls: [] };
+    fill(g, i);
+    said += "{h.r.v},{g.ls[1].p.v} ";
+    h.r = &g.ps[1];
+  }
+  assert("{said}{h.r.v}" == "null,1 null,11 null,21 21", "{said}{h.r.v}");
+}
+
+#test
+fn a_field_beside_a_vector_emptied() {
+  h = H { r: null };
+  ps: vector<P> = [];
+  ls: vector<L> = [];
+  said = "";
+  for i in 0..3 {
+    ls = [];
+    ps = [];
+    for k in 0..3 { ps += [P { id: k, v: i * 10 + k }]; }
+    for k in 0..3 { ls += [L { p: &ps[k] }]; }
+    said += "{h.r.v},{ls[1].p.v} ";
+    h.r = &ps[1];
+  }
+  assert("{said}{h.r.v}" == "null,1 null,11 null,21 21", "{said}{h.r.v}");
+}
+
+#test
+fn a_field_beside_a_value_a_call_builds() {
+  h = H { r: null };
+  said = "";
+  for i in 0..3 {
+    g = frame(i);
+    said += "{h.r.v},{g.ls[1].p.v} ";
+    h.r = &g.ps[1];
+  }
+  assert("{said}{h.r.v}" == "null,1 null,11 null,21 21", "{said}{h.r.v}");
+}
+
+#test
+fn a_list_of_holders() {
+  hs = Hs { l: [] };
+  g = G { ps: [], ls: [] };
+  said = "";
+  for i in 0..3 {
+    g = G { ps: [], ls: [] };
+    fill(g, i);
+    said += "{all(hs.l)}| ";
+    hs.l += [L { p: &g.ps[1] }];
+  }
+  assert("{said}{all(hs.l)}" == "| null | null null | null null 21 ", "{said}{all(hs.l)}");
+}
+
+#test
+fn two_records_taking_turns() {
+  a = G { ps: [], ls: [] };
+  b = G { ps: [], ls: [] };
+  said = "";
+  for i in 0..3 {
+    a = G { ps: [], ls: [] };
+    for k in 0..2 { a.ps += [P { id: k, v: i * 10 + k }]; }
+    said += "{all(b.ls)}| ";
+    b = G { ps: [], ls: [] };
+    for k in 0..2 { b.ls += [L { p: &a.ps[k] }]; }
+    said += "{all(b.ls)}";
+  }
+  assert(said == "| 0 1 null null | 10 11 null null | 20 21 ", said);
+}
+
+#test
+fn a_holder_a_closure_captured() {
+  h = H { r: null };
+  seen = fn() -> integer { h.r.v ?? -1 };
+  g = G { ps: [], ls: [] };
+  said = "";
+  for i in 0..3 {
+    g = G { ps: [], ls: [] };
+    fill(g, i);
+    said += "{seen()} ";
+    h.r = &g.ps[1];
+  }
+  assert("{said}{seen()}" == "-1 -1 -1 21", "{said}{seen()}");
+}
+
+struct Deep { inner: H, n: integer }
+enum E { Non, Has { r: reference<P>? } }
+
+fn keep(h: H, g: G) { h.r = &g.ps[1]; }
+fn keep_all(hs: Hs, g: G) { hs.l += [L { p: &g.ps[1] }]; }
+fn holder(g: G) -> H { H { r: &g.ps[1] } }
+
+#test
+fn by_a_call() {
+  h = H { r: null }; g = G { ps: [], ls: [] }; s = "";
+  for i in 0..3 { g = G { ps: [], ls: [] }; fill(g, i); s += "{h.r.v} "; keep(h, g); }
+  assert(s == "null null null ", s);
+}
+
+#test
+fn by_a_call_into_a_list() {
+  hs = Hs { l: [] }; g = G { ps: [], ls: [] }; s = "";
+  for i in 0..3 { g = G { ps: [], ls: [] }; fill(g, i); for x in hs.l { s += "{x.p.v} "; } keep_all(hs, g); }
+  assert(s == "null null null ", s);
+}
+
+#test
+fn by_a_function_value() {
+  h = H { r: null }; g = G { ps: [], ls: [] }; s = ""; f = keep;
+  for i in 0..3 { g = G { ps: [], ls: [] }; fill(g, i); s += "{h.r.v} "; f(h, g); }
+  assert(s == "null null null ", s);
+}
+
+#test
+fn in_a_nested_record() {
+  d = Deep { inner: H { r: null }, n: 1 }; g = G { ps: [], ls: [] }; s = "";
+  for i in 0..3 { g = G { ps: [], ls: [] }; fill(g, i); s += "{d.inner.r.v} "; d.inner.r = &g.ps[1]; }
+  assert(s == "null null null ", s);
+}
+
+#test
+fn in_an_answered_holder() {
+  h = H { r: null }; g = G { ps: [], ls: [] }; s = "";
+  for i in 0..3 { g = G { ps: [], ls: [] }; fill(g, i); s += "{h.r.v} "; h = holder(g); }
+  assert(s == "null null null ", s);
+}
+
+#test
+fn in_an_enum() {
+  h: E = Non; g = G { ps: [], ls: [] }; s = "";
+  for i in 0..3 {
+    g = G { ps: [], ls: [] }; fill(g, i);
+    match h { Has { r } => { s += "{r.v} "; } Non => { s += "- "; } }
+    h = Has { r: &g.ps[1] };
+  }
+  assert(s == "- null null ", s);
+}
+
+#test
+fn through_a_loop_variable() {
+  hs = Hs { l: [L { p: null }, L { p: null }] }; g = G { ps: [], ls: [] }; s = "";
+  for i in 0..3 {
+    g = G { ps: [], ls: [] }; fill(g, i);
+    for x in hs.l { s += "{x.p.v} "; x.p = &g.ps[1]; }
+  }
+  assert(s == "null null null null null null ", s);
+}
+
+#test
+fn a_taken_list_of_the_value() {
+  kept: vector<L> = []; g = G { ps: [], ls: [] }; s = "";
+  for i in 0..3 {
+    g = G { ps: [], ls: [] }; fill(g, i);
+    for x in kept { s += "{x.p.v} "; }
+    kept = g.ls;
+  }
+  assert(s == "null null null null null null ", s);
+}
+
+fn work(h: H) -> text {
+  g = G { ps: [], ls: [] }; s = "";
+  for i in 0..3 { g = G { ps: [], ls: [] }; fill(g, i); s += "{h.r.v} "; h.r = &g.ps[1]; }
+  s
+}
+
+#test
+fn in_a_parameter() { h = H { r: null }; s = work(h); assert("{s}{h.r.v}" == "null null null 21", "{s}{h.r.v}"); }
