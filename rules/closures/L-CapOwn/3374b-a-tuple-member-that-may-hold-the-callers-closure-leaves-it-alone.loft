@@ -1,0 +1,107 @@
+// Copyright (c) 2027 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// @FR-L-CapOwn, @FR-G-Own — the member of a tuple is given the caller's closure on one path and one the function makes on
+// another, and so is a name of a generator, which may be stopped while it holds either.
+//
+// Axes it MOVES:         how the member is written (with the tuple, by itself, out of an arm, in a loop), what is read off it (a
+//                        call, a name, a second tuple), and for a generator whether it runs out or is stopped.
+// Axes it HOLDS FIXED:   the closures answer a number, and no tuple leaves the function.
+//
+// Values hand-computed.  Cross-backend; `main` runs every cell twice so the leak gate reads the file.
+//
+// @catches: LOFT_NO_MADE_OWNER
+// @falsified-at: f5688e67f3 — interpret exit 1 -> 0, native exit 1 -> 0
+// CHANNEL: the store's second release, which stops the program, and the leak gate.
+// ARMED: `LOFT_NO_MADE_OWNER=1` leaves such a name to own what it is given, or nothing.
+// WITNESS: `tuple(true, f)` answers 22, and `f()` still 4 after it.
+// HOLDS: `genback`, stopped while the name still holds the one it made.
+
+struct P { a: integer }
+
+fn made(j: integer) -> fn() -> integer {
+  p = P { a: j };
+  fn() -> integer { p.a }
+}
+
+fn num(j: integer) -> fn() -> integer { fn() -> integer { j } }
+
+fn run1(f: fn() -> integer) -> integer { f() }
+
+fn pair(j: integer) -> (fn() -> integer, integer) { (fn() -> integer { j }, j) }
+
+fn tuple(c: boolean, f: fn() -> integer) -> integer { t = (f, 1); if c { t = (made(2), 2); } t.0() * 10 + t.1 }
+
+fn tuple2(c: boolean, f: fn() -> integer) -> integer { t = (made(2), 2); if c { t = (f, 1); } t.0() * 10 + t.1 }
+
+fn member(c: boolean, f: fn() -> integer) -> integer { t = (f, 1); if c { t.0 = made(2); } t.0() * 10 + t.1 }
+
+fn tuplearm(c: boolean, f: fn() -> integer) -> integer { t = (if c { f } else { made(2) }, 1); t.0() * 10 + t.1 }
+
+fn tupleloop(f: fn() -> integer) -> integer { s = 0; t = (f, 0); for i in 1..4 { s = s * 10 + t.0(); t = (made(i), i); } s * 10 + t.0() }
+
+fn tuplename(c: boolean, f: fn() -> integer) -> integer { t = (f, 1); if c { t = (made(2), 2); } n = t.0; u = t; n() * 10 + u.0() }
+
+fn twotuples(c: boolean, f: fn() -> integer) -> integer { t = (f, made(5)); if c { t = (t.1, made(3)); } t.0() * 10 + t.1() }
+
+fn tuplecall(c: boolean, f: fn() -> integer) -> integer { t = (f, 1); if c { t = pair(2); } t.0() * 10 + t.1 }
+
+fn tupleboth(c: boolean, f: fn() -> integer) -> integer { t = (f, made(5)); if c { t = (made(2), f); } t.0() * 10 + t.1() }
+
+fn look3(f: fn() -> integer) -> integer { t = (f, 1); s = 0; for i in 0..3 { e = t.0; s = s * 10 + e(); t = (made(i), i); } s }
+
+fn steps_gen(f: fn() -> integer) -> iterator<integer> { h = f; for i in 0..3 { yield h(); h = made(i); } }
+fn gen(f: fn() -> integer) -> integer { s = 0; #ends "three steps"
+ for x in steps_gen(f) { s = s * 10 + x; } s }
+
+fn steps_genstop(f: fn() -> integer) -> iterator<integer> { h = f; for i in 0..3 { yield h(); h = made(i); } }
+fn genstop(f: fn() -> integer) -> integer { s = 0; c = 0; #ends "three steps"
+ for x in steps_genstop(f) { s = s * 10 + x; c += 1; if c == 2 { break; } } s }
+
+fn steps_genback(f: fn() -> integer) -> iterator<integer> { h = made(2); for i in 0..3 { yield h(); h = f; } }
+fn genback(f: fn() -> integer) -> integer { s = 0; #ends "three steps"
+ for x in steps_genback(f) { s = s * 10 + x; break; } s }
+
+fn cells(f: fn() -> integer, g: fn() -> integer) {
+  got = "{tuple(true, f)} {tuple(false, f)}";
+  assert(got == "22 41", "tuple: {got}");
+  got = "{tuple2(true, f)} {tuple2(false, f)}";
+  assert(got == "41 22", "tuple2: {got}");
+  got = "{member(true, f)} {member(false, f)}";
+  assert(got == "21 41", "member: {got}");
+  got = "{tuplearm(true, f)} {tuplearm(false, f)}";
+  assert(got == "41 21", "tuplearm: {got}");
+  got = "{tupleloop(f)}";
+  assert(got == "4123", "tupleloop: {got}");
+  got = "{tuplename(true, f)} {tuplename(false, f)}";
+  assert(got == "22 44", "tuplename: {got}");
+  got = "{twotuples(true, f)} {twotuples(false, f)}";
+  assert(got == "53 45", "twotuples: {got}");
+  got = "{tuplecall(true, f)} {tuplecall(false, f)}";
+  assert(got == "22 41", "tuplecall: {got}");
+  got = "{tupleboth(true, f)} {tupleboth(false, f)}";
+  assert(got == "24 45", "tupleboth: {got}");
+  got = "{look3(f)}";
+  assert(got == "401", "look3: {got}");
+  got = "{gen(f)}";
+  assert(got == "401", "gen: {got}");
+  got = "{genstop(f)}";
+  assert(got == "40", "genstop: {got}");
+  got = "{genback(f)}";
+  assert(got == "2", "genback: {got}");
+}
+
+fn round() {
+  f = made(4);
+  g = num(9);
+  cells(f, g);
+  // What the caller lent is still its own, and no store made since took its place.
+  q = P { a: 77 };
+  r = made(8);
+  assert(f() == 4 && g() == 9 && q.a == 77 && r() == 8, "after: {f()} {g()} {q.a} {r()}");
+}
+
+fn main() {
+  round();
+  round();
+}
