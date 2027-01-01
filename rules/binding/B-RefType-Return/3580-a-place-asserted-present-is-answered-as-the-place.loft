@@ -1,0 +1,90 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// @FR-B-RefType-Return, @FR-N-Present — a `-> &T` function that ends on a place read with `!`
+// answers that place: a write through the call lands there, as it does without the `!`.  An
+// index that is a call is read once.  By hand: each write changes the one place its function
+// names and nothing beside it.
+//
+// @falsified-at: 29a6a9d1f5 — the number that was read stood for the address: `second(h) = 9` wrote `h.a`.
+// CHANNEL: assertions + store leak check on both backends.
+// HOLDS: every assertion passes and no store leaks on either backend.
+
+enum Hue { Red, Green, Blue }
+struct Key { a: integer, c: integer }
+struct Part { a: integer, c: integer, b: text, o: integer? }
+struct Box {
+  a: integer, l: vector<integer>, t: vector<text>, r: vector<Part>, o: integer?, q: text?,
+  f: vector<float>, e: vector<Hue>, b: vector<boolean>, k: hash<Key[a]>, n: integer
+}
+
+fn made() -> Box {
+  Box {
+    a: 1, l: [1, 2, 3], t: ["p", "q"],
+    r: [Part { a: 1, c: 2, b: "x", o: 7 }, Part { a: 3, c: 4, b: "y", o: 8 }],
+    o: 5, q: "qq", f: [0.5, 1.5], e: [Red, Green], b: [true, false], k: [Key { a: 4, c: 6 }], n: 0
+  }
+}
+
+fn second(h: Box) -> &integer { h.l[1]! }
+fn second_returned(h: Box) -> &integer { return h.l[1]!; }
+fn at(h: Box, i: integer) -> &integer { h.l[i]! }
+fn of_list(v: &vector<integer>) -> &integer { v[1]! }
+fn part_c(h: Box) -> &integer { h.r[1]!.c }
+fn part_b(h: Box, i: integer) -> &text { h.r[i]!.b }
+fn part_o(h: Box, i: integer) -> &integer { h.r[i]!.o! }
+fn a_text(h: Box) -> &text { h.t[1]! }
+fn an_optional(h: Box) -> &integer { h.o! }
+fn an_optional_text(h: Box) -> &text { h.q! }
+fn a_float(h: Box) -> &float { h.f[1]! }
+fn a_hue(h: Box) -> &Hue { h.e[1]! }
+fn a_boolean(h: Box) -> &boolean { h.b[1]! }
+fn by_key(h: Box) -> &integer { h.k[4]!.c }
+fn next(h: Box) -> integer { h.n += 1; h.n }
+fn at_next(h: Box) -> &integer { h.l[next(h)]! }
+fn either(h: Box, c: boolean) -> &integer { if c { h.l[0]! } else { h.r[0]!.c } }
+fn passed_on(h: Box) -> &integer { second(h)! }
+
+#test
+fn test_an_element() {
+  h = made();
+  second(h) = 9; assert("{h.l} {h.a}" == "[1,9,3] 1", "written: {h.l} {h.a}");
+  second_returned(h) += 1; assert("{h.l}" == "[1,10,3]", "added to: {h.l}");
+  at(h, 2) = 8; of_list(h.l) = 7; assert("{h.l} {h.a}" == "[1,7,8] 1", "by a parameter: {h.l} {h.a}");
+  assert(second(h) + at(h, 0) == 8, "read: {second(h)} {at(h, 0)}");
+}
+
+#test
+fn test_a_field_of_a_record_asserted_present() {
+  h = made();
+  part_c(h) = 40; part_b(h, 0) = "w"; part_b(h, 1) += "w"; part_o(h, 1) = 80;
+  assert("{h.r}" == "[{{a:1,c:2,b:\"w\",o:7}},{{a:3,c:40,b:\"yw\",o:80}}]", "{h.r}");
+  by_key(h) = 60;
+  assert(h.k[4]!.c == 60, "behind a key: {h.k}");
+}
+
+#test
+fn test_every_kind_of_value() {
+  h = made();
+  a_text(h) = "zz"; a_text(h) += "y"; an_optional(h) = 50; an_optional_text(h) = "qz";
+  assert("{h.t[0]!} {h.t[1]!} {h.o!} {h.q!}" == "p zzy 50 qz", "{h.t} {h.o!} {h.q!}");
+  a_float(h) = 2.5; a_hue(h) = Blue; a_boolean(h) = true;
+  assert("{h.f} {h.e} {h.b}" == "[0.5,2.5] [Red,Blue] [true,true]", "{h.f} {h.e} {h.b}");
+}
+
+#test
+fn test_an_index_that_is_a_call_is_read_once() {
+  h = made();
+  at_next(h) = 9;
+  assert("{h.l} {h.n}" == "[1,9,3] 1", "{h.l} {h.n}");
+}
+
+#test
+fn test_branches_links_and_a_call_passed_on() {
+  h = made();
+  either(h, true) = 7; either(h, false) = 6; passed_on(h) = 5;
+  assert("{h.l} {h.r[0]!.c}" == "[7,5,3] 6", "{h.l} {h.r[0]!.c}");
+  x = &second(h);
+  x = 55;
+  assert("{h.l}" == "[7,55,3]", "through a link: {h.l}");
+}
