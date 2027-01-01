@@ -1,0 +1,147 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-H-RefHome`, `@FR-R-Reuse` — EACH PASS OF A LOOP COPIES ITS OWN RECORD OUT TO THE HOLDER (loft#3740).
+//
+// `p = mk(i); h.r = &p` with `h` a parameter: `p`'s record goes into `h`'s store at the end of the pass.
+// A call in a loop answers in one buffer, kept from pass to pass.  The record in it is another one each
+// time, so a buffer whose record is copied out is not kept.  A release that stands under a test, as a choice
+// of two calls makes one, has the copy before it too.
+//
+// Axes it MOVES: what is called (a function, one that may answer null, a call of a call, two in a choice, two
+// arms of a `match`),
+// how many references and holders there are, which passes store one, and how deep the loop lies.
+//
+// @falsified-at: a8005957d7 — both backends: eleven of the thirteen tests read an earlier pass's record, or a freed one.
+// CHANNEL: the asserts, and the strict store check.
+// WITNESS: `test_one_call_each_time` passes there, as each call of the function makes a buffer of its own, and
+// `test_a_match_of_calls`, where each arm runs once.
+// HOLDS: the reference names the record of the last pass that stored one.
+
+struct P { k: integer, t: text }
+struct R { r: reference<P>? }
+struct Pair { a: reference<P>?, b: reference<P>? }
+
+fn mk(k: integer) -> P { P { k: k, t: "t{k}" } }
+fn mo(k: integer) -> P? { if k == 6 { null } else { mk(k) } }
+fn via(k: integer) -> P { mk(k + 1) }
+fn show(h: R) -> text { "{h.r!.k}{h.r!.t}" }
+
+fn a_call(h: R) { for i in 0..3 { p = mk(5 + i); h.r = &p; } }
+
+#test
+fn test_a_call() {
+  h = R { r: null };
+  a_call(h);
+  assert_eq(show(h), "7t7", "the last record");
+}
+
+fn written_in_the_pass(h: R) { for i in 0..3 { p = mk(5); p.k += i; h.r = &p; h.r!.t += "x"; } }
+
+#test
+fn test_written_in_the_pass() {
+  h = R { r: null };
+  written_in_the_pass(h);
+  assert_eq(show(h), "7t5x", "the last record");
+}
+
+fn a_call_that_may_answer_nothing(h: R) { for i in 0..3 { p = mo(5 + i); if p != null { h.r = &p; } } }
+
+#test
+fn test_a_call_that_may_answer_nothing() {
+  h = R { r: null };
+  a_call_that_may_answer_nothing(h);
+  assert_eq(show(h), "7t7", "the last record");
+}
+
+fn a_call_of_a_call(h: R) { for i in 0..3 { p = via(5 + i); h.r = &p; } }
+
+#test
+fn test_a_call_of_a_call() {
+  h = R { r: null };
+  a_call_of_a_call(h);
+  assert_eq(show(h), "8t8", "the last record");
+}
+
+fn the_pass_before(h: R, s: R) { for i in 0..3 { s.r = h.r; p = mk(5 + i); h.r = &p; } }
+
+#test
+fn test_the_pass_before() {
+  h = R { r: null };
+  s = R { r: null };
+  the_pass_before(h, s);
+  assert_eq(show(h) + show(s), "7t76t6", "the last record");
+}
+
+fn not_in_every_pass(h: R, l: vector<integer>) { for i in l { p = mk(i); if i != 9 { h.r = &p; } } }
+
+#test
+fn test_not_in_every_pass() {
+  h = R { r: null };
+  not_in_every_pass(h, [5, 6, 9]);
+  assert_eq(show(h), "6t6", "the last record");
+}
+
+fn two_fields_of_the_holder(h: Pair) { for i in 0..3 { p = mk(5 + i); h.a = &p; h.b = h.a; } }
+
+#test
+fn test_two_fields_of_the_holder() {
+  h = Pair { a: null, b: null };
+  two_fields_of_the_holder(h);
+  h.b!.k += 1;
+  assert_eq("{h.a!.k}{h.b!.k}{h.a!.t}", "88t7", "the last record");
+}
+
+fn two_calls(h: Pair) { for i in 0..3 { p = mk(5 + i); h.a = &p; q = mk(i); h.b = &q; } }
+
+#test
+fn test_two_calls() {
+  h = Pair { a: null, b: null };
+  two_calls(h);
+  assert_eq("{h.a!.k}{h.b!.k}{h.a!.t}{h.b!.t}", "72t7t2", "the last record");
+}
+
+fn a_choice_of_calls(h: R) { for i in 0..3 { p = if i == 0 { mk(1) } else { mk(5 + i) }; h.r = &p; } }
+
+#test
+fn test_a_choice_of_calls() {
+  h = R { r: null };
+  a_choice_of_calls(h);
+  assert_eq(show(h), "7t7", "the last record");
+}
+
+fn a_loop_in_a_loop(h: R) { for i in 0..2 { for j in 0..2 { p = mk(i * 10 + j); h.r = &p; } } }
+
+#test
+fn test_a_loop_in_a_loop() {
+  h = R { r: null };
+  a_loop_in_a_loop(h);
+  assert_eq(show(h), "11t11", "the last record");
+}
+
+fn one_call_each_time(h: R) { p = mk(5); h.r = &p; }
+
+#test
+fn test_one_call_each_time() {
+  h = R { r: null };
+  for i in 0..3 { one_call_each_time(h); h.r!.k += i; }
+  assert_eq(show(h), "7t5", "the last record");
+}
+
+fn a_match_of_calls(h: R) { for i in 0..3 { p = match i { 0 => mk(1), 1 => mk(2), _ => mk(3) }; h.r = &p; } }
+
+#test
+fn test_a_match_of_calls() {
+  h = R { r: null };
+  a_match_of_calls(h);
+  assert_eq(show(h), "3t3", "the last record");
+}
+
+fn left_early(h: R) { for i in 0..3 { p = if i == 0 { mk(1) } else { mk(5 + i) }; h.r = &p; if i == 1 { return; } } }
+
+#test
+fn test_left_early() {
+  h = R { r: null };
+  left_early(h);
+  assert_eq(show(h), "6t6", "the record of the pass that returned");
+}
