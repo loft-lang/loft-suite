@@ -1,0 +1,79 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @catches: LOFT_NO_STOP_TUPLE_MEMBERS — the record, the list and the droppable value in a generator's tuple stay when the walk stops.
+//
+// loft#3688 — `@FR-G-Hold`, `@FR-H-Drop`, `@FR-H-FreeTwice`: A GENERATOR THAT IS LEFT BEFORE ITS END RELEASES
+// WHAT THE MEMBERS OF ITS TUPLES HOLD, once, with the drop routine where the type has one.
+//
+// Its end releases `x.0` of a tuple it took from another generator; a stop released only the locals that
+// are a record or a list themselves.
+//
+// Axes this file MOVES:  what the member holds (a record, a list, two records, a tuple with a text, a
+//   droppable value); where the tuple comes from (another generator, a literal, a call, both on
+//   different lines in either order, each round of a loop); where the walk stops.
+// Axes it HOLDS FIXED:   the walk stops by `break`.
+// @falsified-at: f460269edc — `test_from_another_generator` and `test_the_drop_routine`, by hand, on both backends.
+//   CHANNEL: LEAK (`LOFT_STRICT_STORES=1`), and for the droppable value the text it writes.
+//   ARMED: `LOFT_STRICT_STORES=1`; the drop routine needs nothing armed.
+//   WITNESS: `for x in c { if x.1 > 0 { yield x; } }` left after one item.
+//   HOLDS: the literal and the call, whose work reference releases the record.
+
+struct R { a: integer, b: integer, s: text }
+struct Log { said: text }
+struct D { n: integer, log: reference<Log> }
+operator drop(self: D) { self.log.said += "d{self.n} "; }
+
+fn mk(k: integer) -> (R, integer) { (R { a: k, b: 5, s: "m" }, 1) }
+
+fn records(c: iterator<(R, integer)>) -> iterator<(R, integer)> { for x in c { if x.1 > 0 { yield x; } } }
+fn lists(c: iterator<(vector<integer>, integer)>) -> iterator<(vector<integer>, integer)> { for x in c { if x.1 > 0 { yield x; } } }
+fn pairs(c: iterator<(R, integer, R)>) -> iterator<(R, integer, R)> { for x in c { if x.1 > 0 { yield x; } } }
+fn nested(c: iterator<((R, text), integer)>) -> iterator<((R, text), integer)> { for x in c { if x.1 > 0 { yield x; } } }
+
+fn test_from_another_generator() {
+  n = 0;
+  v = [(R { a: 1, b: 2, s: "x" }, 2), (R { a: 3, b: 1, s: "y" }, 4)];
+  for t in records(v as iterator<(R, integer)>) { n += t.0.b; break; }
+  l = [([1, 2], 2), ([3], 4)];
+  for t in lists(l as iterator<(vector<integer>, integer)>) { n = n * 10 + len(t.0); break; }
+  p = [(R { a: 1, b: 2, s: "x" }, 2, R { a: 7, b: 8, s: "y" })];
+  for t in pairs(p as iterator<(R, integer, R)>) { n = n * 10 + t.2.b; break; }
+  q = [((R { a: 1, b: 3, s: "x" }, "text"), 2)];
+  for t in nested(q as iterator<((R, text), integer)>) { n = n * 10 + t.0.0.b + len(t.0.1); break; }
+  assert(n == 2287, "got {n}");
+}
+
+fn literal_then_call(k: integer) -> iterator<(R, integer)> { x = (R { a: k, b: 2, s: "q" }, 3); yield x; x = mk(4); yield x; yield x; }
+fn call_then_literal(k: integer) -> iterator<(R, integer)> { x = mk(k); yield x; x = (R { a: 9, b: 2, s: "q" }, 3); yield x; yield x; }
+fn each_round(k: integer) -> iterator<(R, integer)> { for i in 0..5 { x = (R { a: i + k, b: 2, s: "q" }, 3); yield x; } }
+fn after_a_loop(k: integer) -> iterator<(R, integer)> {
+  for i in 0..2 { x = mk(i); yield x; }
+  s = "a longer text {k}";
+  yield (R { a: k, b: len(s), s: s }, 2);
+  yield (R { a: k, b: 1, s: s }, 2);
+}
+
+fn walked(c: iterator<(R, integer)>, most: integer) -> integer {
+  n = 0;
+  i = 0;
+  for t in c { n = n * 10 + t.0.b; i += 1; if i == most { break; } }
+  n
+}
+
+fn test_one_owner_at_each_stop() {
+  got = "";
+  for most in 1..4 {
+    got += "{walked(literal_then_call(1), most)} {walked(call_then_literal(1), most)} ";
+    got += "{walked(each_round(1), most)} {walked(after_a_loop(1), most)};";
+  }
+  assert(got == "2 5 2 5;25 52 22 55;255 522 222 565;", "got {got}");
+}
+
+fn made(log: Log) -> iterator<(D, integer)> { yield (D { n: 1, log: &log }, 1); yield (D { n: 2, log: &log }, 1); }
+fn numbers(c: iterator<(D, integer)>) -> iterator<integer> { for x in c { yield x.0.n; } }
+
+fn test_the_drop_routine() {
+  log = Log { said: "" };
+  for t in numbers(made(log)) { log.said += "{t} "; break; }
+  assert(log.said == "1 d1 ", "got {log.said}");
+}
