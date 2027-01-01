@@ -1,0 +1,100 @@
+// Copyright (c) 2027 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// @FR-O-Complete, @FR-O-Owner — a call answers a record it made on one path and one of a list on the next, and the
+// caller's bind copies it: the copy gives up a record the call made, and leaves one that lies in the list alone.
+// Which of the two it was is asked of each list the call was handed.  A list behind a `&` parameter that the function
+// hands on as it is counted as one nobody could ask, so the record the call made was never given up.
+//
+// Axes it MOVES:         where the answer comes from (made, the first list, the second), what the link names (a list, a
+//                        keyed list, a record), what the caller does with it (returned early, written, in a loop).
+// Axes it HOLDS FIXED:   every list is handed on by its bare name; the answer is a record with a text.
+//
+// Values hand-computed.  Cross-backend; `main` runs every cell twice so the leak gate reads the file.
+//
+// @catches: LOFT_NO_LINK_HANDED_ON
+// @falsified-at: f5688e67f3 — interpret leaked kt=102 Row×12, kt=103 Item×2 -> clean, native leaked kt=102 Row×12, kt=103 Item×2 -> clean
+// CHANNEL: the leak gate, and the store's second release, which stops the program.
+// ARMED: `LOFT_NO_LINK_HANDED_ON=1` counts such a list as one nobody can ask.
+// WITNESS: `step(3, a)` answers 4 through three calls of `relay`, each with a record to give up.
+// HOLDS: `c[0]` and `d[0]`, answered by `either` and written by the caller, are 10 and 20 after it.
+
+struct Row { n: integer, why: text }
+struct Item { k: integer, why: text }
+
+fn mk(n: integer, why: text) -> Row { Row { n: n, why: why } }
+
+// Two functions that call each other, and one returns the other's answer early.
+fn relay(k: integer, c: &vector<Row>) -> Row {
+  under = step(k - 1, c);
+  if under.why != "" { return under; }
+  mk(under.n + 1, "")
+}
+fn step(k: integer, c: &vector<Row>) -> Row {
+  if k == 0 { return mk(1, ""); }
+  if k == 9 { return mk(2, "none"); }
+  c += [mk(k, "row")];
+  relay(k, c)
+}
+
+// Two lists: either may hold the answer.
+fn either(k: integer, c: &vector<Row>, d: &vector<Row>) -> Row {
+  if k == 0 { return mk(1, ""); }
+  if k == 20 { return c[0]!; }
+  if k == 30 { return d[0]!; }
+  c += [mk(k, "c")];
+  d += [mk(k, "d")];
+  mk(2, "made")
+}
+fn first(k: integer, c: &vector<Row>, d: &vector<Row>) -> integer { u = either(k, c, d); u.n += 100; u.n }
+fn passes(k: integer, c: &vector<Row>, d: &vector<Row>) -> integer {
+  s = 0;
+  for i in 0..3 { u = either(k + i * 10, c, d); u.n += 1; s = s * 100 + u.n; }
+  s
+}
+
+// The lists are keyed.
+fn keyed(k: integer, c: &hash<Item[k]>, d: &hash<Item[k]>) -> Item {
+  if k == 20 { return c[10]!; }
+  if k == 30 { return d[11]!; }
+  c += [Item { k: k, why: "new" }];
+  d += [Item { k: k, why: "new" }];
+  Item { k: k, why: "made" }
+}
+fn by_key(k: integer, c: &hash<Item[k]>, d: &hash<Item[k]>) -> text { u = keyed(k, c, d); u.why += "!"; "{u.k}{u.why}" }
+
+// What the link names is a record.
+fn whole(k: integer, c: &Row, d: &Row) -> Row {
+  if k == 20 { return c; }
+  if k == 30 { return d; }
+  c.n += 1;
+  d.n += 1;
+  mk(k, "made")
+}
+fn by_record(k: integer, c: &Row, d: &Row) -> integer { u = whole(k, c, d); u.n += 1000; u.n }
+
+fn round() {
+  a: vector<Row> = [];
+  r = step(3, a);
+  got = "{r} {len(a)}";
+  assert(got == "{{n:4,why:\"\"}} 3", got);
+  c = [mk(10, "c")];
+  d = [mk(20, "d")];
+  got = "{first(2, c, d)} {first(20, c, d)} {first(30, c, d)} {passes(10, c, d)}";
+  assert(got == "102 110 120 31121", got);
+  got = "{c[0]} {d[0]} {len(c)} {len(d)}";
+  assert(got == "{{n:10,why:\"c\"}} {{n:20,why:\"d\"}} 3 3", got);
+  h: hash<Item[k]> = [Item { k: 10, why: "h" }];
+  i: hash<Item[k]> = [Item { k: 11, why: "i" }];
+  got = "{by_key(2, h, i)} {by_key(20, h, i)} {by_key(30, h, i)} {h[10]} {i[11]}";
+  assert(got == "2made! 10h! 11i! {{k:10,why:\"h\"}} {{k:11,why:\"i\"}}", got);
+  x = mk(30, "x");
+  y = mk(40, "y");
+  got = "{by_record(2, x, y)} {by_record(20, x, y)} {by_record(30, x, y)} {x} {y}";
+  assert(got == "1002 1031 1041 {{n:31,why:\"x\"}} {{n:41,why:\"y\"}}", got);
+}
+
+fn main() {
+  round();
+  round();
+}
