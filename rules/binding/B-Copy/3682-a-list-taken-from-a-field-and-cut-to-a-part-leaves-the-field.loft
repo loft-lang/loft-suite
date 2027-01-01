@@ -1,0 +1,124 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A LIST TAKEN OUT OF A PLACE IS CUT AND GROWN ON ITS OWN (`@FR-B-Copy`, `@FR-Slice-Value`).
+// `w = h.steps` holds a copy.  `w = w[a..b]` keeps a part of that copy, and `w += v[a..b]` adds
+// a part of a list to it; the field keeps every element it had.  The compiler may read the
+// field through `w` only while nothing writes `w`, and both forms write it.
+//
+// Values by hand, from the list 4 7 9 (texts: a b c):
+//   cut to 1..2          7        the field 4 7 9
+//   cut to -2..          7 9      the field 4 7 9
+//   grown by 1..2        4 7 9 7  the field 4 7 9
+//
+// Axes this file MOVES: the form (cut in place, grown by a part of the same place, of another
+// list); the place (field of an element, of a local record, of a loop's element, of a
+// parameter, an element of a list of lists, a field two deep); under a condition or not; the
+// element type (integer, float, text, record).
+// Axes it HOLDS FIXED: the list's length; one write of each name.
+//
+// @ARMED: LOFT_STRICT_STORES=1 LOFT_POISON=1
+// @falsified-at: f460269edc — both backends: `a cut leaves the field` reads 1 for 3, the
+//   field cut with the variable.
+//   CHANNEL: the assertions.
+//   WITNESS: the length of the field after the variable was cut.
+//   HOLDS: the cut inside a function that is handed the record.
+
+struct Way { steps: vector<integer>, name: integer }
+struct Real { steps: vector<float> }
+struct Word { steps: vector<text> }
+struct Step { n: integer }
+struct Path { steps: vector<Step> }
+struct Trip { way: Way }
+
+fn ways() -> vector<Way> { [Way { steps: [4, 7, 9], name: 1 }, Way { steps: [4, 7, 9], name: 2 }] }
+
+fn digits(v: vector<integer>) -> integer {
+  s = 0;
+  for x in v { s = s * 10 + x; }
+  s
+}
+
+fn cut_of(w: Way) -> integer {
+  part = w.steps;
+  part = part[1..2];
+  digits(part)
+}
+
+fn cut_marked(all: vector<Way>, mark: integer) -> integer {
+  got = 0;
+  for w in all {
+    now = w.steps;
+    if w.name == mark {
+      now = now[0..len(now) - 1];
+    }
+    got = got * 1000 + digits(now);
+  }
+  got
+}
+
+fn test_a_cut_leaves_the_field() {
+  all = ways();
+  w = all[0]!.steps;
+  w = w[1..2];
+  assert(digits(w) == 7, "the cut: {w}");
+  assert(len(all[0]!.steps) == 3, "a cut leaves the field: {len(all[0]!.steps)}");
+  assert(digits(all[0]!.steps) == 479, "the field's values: {all[0]!.steps}");
+}
+
+fn test_a_cut_from_the_end() {
+  all = ways();
+  w = all[1]!.steps;
+  w = w[-2..];
+  assert(digits(w) == 79 && digits(all[1]!.steps) == 479, "from the end: {w} {all[1]!.steps}");
+}
+
+fn test_a_cut_under_a_condition_in_a_loop() {
+  all = ways();
+  assert(cut_marked(all, 2) == 479047, "the loop: {cut_marked(all, 2)}");
+  assert(digits(all[0]!.steps) == 479 && digits(all[1]!.steps) == 479, "after the loop: {all[1]!.steps}");
+}
+
+fn test_a_cut_in_a_function() {
+  all = ways();
+  assert(cut_of(all[0]!) == 7, "the answer");
+  assert(digits(all[0]!.steps) == 479, "the caller's field: {all[0]!.steps}");
+}
+
+fn test_a_cut_of_a_list_of_lists_and_two_deep() {
+  rows = [[4, 7, 9], [1]];
+  r = rows[0]!;
+  r = r[1..2];
+  assert(digits(r) == 7 && digits(rows[0]!) == 479 && len(rows) == 2, "a row: {r} {rows}");
+  trips = [Trip { way: Way { steps: [4, 7, 9], name: 3 } }];
+  d = trips[0]!.way.steps;
+  d = d[0..2];
+  assert(digits(d) == 47 && digits(trips[0]!.way.steps) == 479, "two deep: {d} {trips[0]!.way.steps}");
+}
+
+fn test_grown_by_a_part() {
+  all = ways();
+  w = all[0]!.steps;
+  w += all[0]!.steps[1..2];
+  assert(digits(w) == 4797 && digits(all[0]!.steps) == 479, "by its own part: {w} {all[0]!.steps}");
+  other = [1, 2, 3];
+  o = all[1]!.steps;
+  o += other[0..2];
+  assert(digits(o) == 47912 && digits(all[1]!.steps) == 479 && len(other) == 3, "by another's: {o} {all[1]!.steps}");
+}
+
+fn test_other_element_types() {
+  reals = [Real { steps: [4.5, 7.5, 9.5] }];
+  f = reals[0]!.steps;
+  f = f[1..2];
+  assert(len(f) == 1 && f[0]! == 7.5 && len(reals[0]!.steps) == 3, "floats: {f} {reals[0]!.steps}");
+  words = [Word { steps: ["a", "b", "c"] }];
+  t = words[0]!.steps;
+  t = t[1..2];
+  t += words[0]!.steps[2..3];
+  assert("{t}" == "[\"b\",\"c\"]" && len(words[0]!.steps) == 3, "texts: {t} {words[0]!.steps}");
+  paths = [Path { steps: [Step { n: 4 }, Step { n: 7 }] }];
+  p = paths[0]!.steps;
+  p = p[1..2];
+  assert(len(p) == 1 && p[0]!.n == 7 && len(paths[0]!.steps) == 2, "records: {p} {paths[0]!.steps}");
+}
