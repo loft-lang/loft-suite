@@ -1,0 +1,165 @@
+// Copyright (c) 2027 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// @FR-F-Ret, @FR-B-Copy — a function that answers the list behind its `&` parameter, or a list in the record behind it,
+// answers a fresh value: a write into the answer does not reach the caller's own list, as it does not when the
+// parameter is taken by value.
+//
+// Axes it MOVES:         where the parameter stands in the body (the last expression, a `return` at the end, in an
+//                        `if` and in a loop, an arm of an `if` and of a `match`, behind `??`), what is answered (the
+//                        list, a field, an element, a list of a case of an enum), `vector<T>?`, two `&` parameters,
+//                        a method, a generic, a call to itself and through another function, and what the caller does
+//                        with the answer (a name, a walk, an argument, a field, its own list again).
+// Axes it HOLDS FIXED:   every function is called by name; 3716 in O-Opaque calls them through a value.
+//
+// Values hand-computed.  Cross-backend; `main` runs every cell twice so the leak gate reads the file.
+//
+// @falsified-at: f5688e67f3 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 1 assertion failures -> 0
+// CHANNEL: the values.
+// ARMED: each answer is written to (`99`) before the caller's own list is read.
+// WITNESS: on the receipt's build `tail` reads `[7,1,99] [7,1,99]` for `[7,1,99] [7,1]`.
+// HOLDS: a list written through the parameter still reaches the caller: `+= [k]` stands in each of them.
+struct W { l: vector<integer> }
+struct P { n: integer, why: text }
+enum N { A { l: vector<integer> }, B }
+
+fn tail(c: &vector<integer>, k: integer) -> vector<integer> { c += [k]; c }
+fn at_end(c: &vector<integer>, k: integer) -> vector<integer> { c += [k]; return c; }
+fn early(c: &vector<integer>, k: integer) -> vector<integer> { c += [k]; if k == 1 { return c; } [k] }
+fn looped(c: &vector<integer>, k: integer) -> vector<integer> { for i in 0..3 { c += [k]; if i == 0 { return c; } } [k] }
+fn arm(c: &vector<integer>, k: integer) -> vector<integer> { c += [k]; if k == 1 { c } else { [k] } }
+fn arm_late(c: &vector<integer>, k: integer) -> vector<integer> { c += [k]; if k != 1 { [k] } else { c } }
+fn chosen(c: &vector<integer>, k: integer) -> vector<integer> { c += [k]; return if k == 1 { c } else { [k] }; }
+fn matched(c: &vector<integer>, k: integer) -> vector<integer> { c += [k]; match k { 1 => c, _ => [k] } }
+fn again(c: &vector<integer>, k: integer) -> vector<integer> { if k > 0 { c += [k]; return again(c, k - 1); } c }
+fn handed(c: &vector<integer>, k: integer) -> vector<integer> { c += [k]; tail(c, k) }
+fn field(c: &W, k: integer) -> vector<integer> { c.l += [k]; c.l }
+fn field_early(c: &W, k: integer) -> vector<integer> { c.l += [k]; if k == 1 { return c.l; } [k] }
+fn element(c: &vector<vector<integer>>, k: integer) -> vector<integer> { c += [[k]]; c[0]! }
+fn of_case(c: &N, k: integer) -> vector<integer> { if k == 9 { c = B; } match c { A { l } => l, B => [k] } }
+fn add(self: &W, k: integer) -> vector<integer> { self.l += [k]; self.l }
+fn any<T>(c: &vector<T>, k: T) -> vector<T> { c += [k]; c }
+fn either(a: &vector<integer>, b: &vector<integer>, k: integer) -> vector<integer> { a += [k]; b += [k]; if k == 1 { a } else { b } }
+fn absent(c: &vector<integer>, k: integer) -> vector<integer>? { c += [k]; if k == 2 { return null; } c }
+fn absent_link(c: &vector<integer>?, k: integer) -> vector<integer>? { if k == 2 { c = [5]; } c }
+fn behind(c: &vector<integer>?, e: &vector<integer>, k: integer) -> vector<integer> {
+  if k == 2 { c = null; }
+  if k == 9 { e += [0]; }
+  c ?? e
+}
+fn names(c: &vector<text>, k: integer) -> vector<text> { c += ["n{k}"]; c }
+fn records(c: &vector<P>, k: integer) -> vector<P> { c += [P { n: k, why: "r{k}" }]; c }
+fn longer(v: vector<integer>) -> integer { v += [1]; len(v) }
+
+fn standing() {
+  for w in 0..8 {
+    c = [7];
+    s = match w {
+      0 => tail(c, 1),
+      1 => at_end(c, 1),
+      2 => early(c, 1),
+      3 => looped(c, 1),
+      4 => arm(c, 1),
+      5 => arm_late(c, 1),
+      6 => chosen(c, 1),
+      _ => matched(c, 1)
+    };
+    s += [99];
+    assert("{s} {c}" == "[7,1,99] [7,1]", "the whole list, {w}: {s} {c}");
+  }
+  c = [7];
+  s = tail(c, 1);
+  s += [99];
+  assert("{s} {c}" == "[7,1,99] [7,1]", "a name of its own: {s} {c}");
+  s = again(c, 2);
+  s += [99];
+  assert("{s} {c}" == "[7,1,2,1,99] [7,1,2,1]", "by a call to itself: {s} {c}");
+  d = [7];
+  s = handed(d, 1);
+  s += [99];
+  assert("{s} {d}" == "[7,1,1,99] [7,1,1]", "through another function: {s} {d}");
+}
+
+fn members() {
+  w = W { l: [7] };
+  s = field(w, 1);
+  s += [99];
+  assert("{s} {w.l}" == "[7,1,99] [7,1]", "a field: {s} {w.l}");
+  s = field_early(w, 1);
+  s += [99];
+  assert("{s} {w.l}" == "[7,1,1,99] [7,1,1]", "a field at a `return`: {s} {w.l}");
+  s = w.add(2);
+  s += [99];
+  assert("{s} {w.l}" == "[7,1,1,2,99] [7,1,1,2]", "a method: {s} {w.l}");
+  v = [[7]];
+  s = element(v, 1);
+  s += [99];
+  assert("{s} {v}" == "[7,99] [[7],[1]]", "an element: {s} {v}");
+  n: N = A { l: [7] };
+  s = of_case(n, 1);
+  s += [99];
+  none = [0];
+  assert("{s} {match n { A { l } => l, B => none }}" == "[7,99] [7]", "a list of a case: {s}");
+}
+
+fn kinds() {
+  a = [7];
+  b = [8];
+  for k in 1..3 {
+    s = either(a, b, k);
+    s += [99];
+    assert(len(s) == k + 2 && len(a) == k + 1 && len(b) == k + 1, "one of two, {k}: {s} {a} {b}");
+  }
+  c = [7];
+  s = any(c, 1);
+  s += [99];
+  assert("{s} {c}" == "[7,1,99] [7,1]", "a generic: {s} {c}");
+  o = absent(c, 3) ?? [];
+  o += [99];
+  assert("{o} {c}" == "[7,1,3,99] [7,1,3]", "may be absent: {o} {c}");
+  assert(absent(c, 2) == null && len(c) == 4, "is absent: {c}");
+  m: vector<integer>? = [7];
+  o = absent_link(m, 1) ?? [];
+  o += [99];
+  assert("{o} {m}" == "[7,99] [7]", "the parameter may be absent: {o} {m}");
+  e = [3];
+  o = behind(m, e, 1);
+  o += [99];
+  assert("{o} {m} {e}" == "[7,99] [7] [3]", "behind a default: {o} {m} {e}");
+  o = behind(m, e, 2);
+  o += [98];
+  assert("{o} {e}" == "[3,98] [3]", "the default itself: {o} {e}");
+  m = null;
+  assert(absent_link(m, 1) == null, "an absent list stays absent");
+  t = ["q"];
+  u = names(t, 1);
+  u += ["z"];
+  assert(len(u) == 3 && len(t) == 2 && t[1]! == "n1", "a list of texts: {u} {t}");
+  r = [P { n: 7, why: "p" }];
+  q = records(r, 1);
+  q[0]!.n += 1;
+  q[0]!.why = "other";
+  assert(q[0]!.n == 8 && r[0]!.n == 7 && r[0]!.why == "p" && len(r) == 2, "a list of records: {q} {r}");
+}
+
+fn uses() {
+  c = [7];
+  n = 0;
+  for q in tail(c, 1) { c += [q]; n += 1; }
+  assert(n == 2 && "{c}" == "[7,1,7,1]", "walked while the list grows: {n} {c}");
+  assert(longer(tail(c, 2)) == 6 && len(c) == 5, "an argument that is written: {c}");
+  w = W { l: tail(c, 3) };
+  w.l += [99];
+  assert(len(w.l) == 7 && len(c) == 6, "a field: {w.l} {c}");
+  c = tail(c, 4);
+  assert("{c}" == "[7,1,7,1,2,3,4]", "its own list again: {c}");
+}
+
+fn main() {
+  for _ in 0..2 {
+    standing();
+    members();
+    kinds();
+    uses();
+  }
+}
