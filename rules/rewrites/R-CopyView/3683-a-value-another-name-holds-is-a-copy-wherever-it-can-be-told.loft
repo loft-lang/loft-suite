@@ -1,0 +1,140 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-R-CopyView`, `@FR-B-Copy`, `@FR-F-Ret`, `@FR-H-FreeOnce` — `q = p` of a record or a
+// struct-enum, and `q = f(p)` where the answer lies in `p`, are copies.  A bind that is only read
+// may name the place itself, and only while nobody can tell (loft#3683).
+//
+// Axes it MOVES: what is bound (a parameter, a local, a part a function answers, a part two
+// functions deep, the answer of a function that answers a part or a value it made), what happens
+// before the last read (nothing; the same record written under a second parameter, a link, a
+// closure; the variant replaced; the source given a new value; the bind written itself; the next
+// turn of a loop), and where the call stands (beside another call of the same function, as an
+// argument, over an argument made for it).
+//
+// @falsified-at: none — no build in history answered this wrong; one made for the check, which
+//   names the place without asking what is written, reads 9 where 1 stood.
+//   CHANNEL: assertion, and the leak check for a value let go twice or never.
+//   WITNESS: `second parameter, got 9 and 9` for 1 and 9.
+//   HOLDS: the tests without a write.
+//   ARMED: the routines that write read the source after the write too.
+
+struct Q { z: integer, t: text, n: vector<integer> }
+struct H { q: Q, l: vector<Q>, s: S }
+enum S { Dot { v: integer }, Pair { a: S, b: S }, Many { kids: vector<S> }, Nil }
+
+fn mq(z: integer) -> Q { Q { z: z, t: "t{z}", n: [z] } }
+fn mh() -> H { H { q: mq(1), l: [mq(2), mq(3)], s: Pair { a: Dot { v: 4 }, b: Many { kids: [Dot { v: 5 }] } } } }
+
+fn part(h: H) -> Q { h.q }
+fn at(h: H, i: integer) -> Q { h.l[i]! }
+fn same(q: Q) -> Q { q }
+fn deep(h: H) -> Q { same(part(h)) }
+fn either(h: H, made: boolean) -> Q { if made { mq(8) } else { h.q } }
+fn left(s: S) -> S { match s { Pair { a } => left(a), _ => s } }
+fn leaf(s: S) -> integer { match left(s) { Dot { v } => v, _ => 0 } }
+fn shown(q: Q) -> text { "{q.z}{q.t}{len(q.n)}" }
+fn set(q: Q) { q.z = 9; }
+
+fn reads(h: H) -> text { q = h.q; r = part(h); s = at(h, 1); d = deep(h); "{q.z}{r.t}{s.n[0]!}{d.z}" }
+fn reads_enum(s: S) -> integer { t = s; match t { Pair { a, b } => leaf(a) * 10 + match b { Many { kids } => leaf(kids[0]!), _ => 0 }, _ => 0 } }
+fn in_loop(h: H) -> integer { n = 0; for i in 0..4 { q = at(h, i % 2); r = same(q); n = n * 10 + r.z; } n }
+fn beside(h: H) -> integer { a = at(h, 0); b = at(h, 1); a.z * 10 + b.z }
+fn beside_in_one(h: H) -> text { shown(at(h, 0)) + shown(at(h, 1)) }
+fn over_made() -> text { q = part(mh()); r = same(mq(6)); "{shown(q)}{shown(r)}" }
+fn made_or_part(h: H) -> integer { a = either(h, true); b = either(h, false); a.z * 10 + b.z }
+fn by_value(f: fn(H) -> Q, h: H) -> integer { q = f(h); set(h.q); q.z }
+
+fn test_only_read() {
+  h = mh();
+  assert(reads(h) == "1t131", "records, got {reads(h)}");
+  assert(reads_enum(h.s) == 45, "a struct-enum, got {reads_enum(h.s)}");
+  assert(in_loop(h) == 2323, "in a loop, got {in_loop(h)}");
+  assert(beside(h) == 23, "two calls, got {beside(h)}");
+  assert(beside_in_one(h) == "2t213t31", "two calls in one expression, got {beside_in_one(h)}");
+  assert(over_made() == "1t116t61", "over an argument made for it, got {over_made()}");
+  assert(made_or_part(h) == 81, "a made value or a part, got {made_or_part(h)}");
+  assert("{h}" == "{mh()}", "the source is as it was: {h}");
+}
+
+fn two(a: Q, b: Q) -> integer { q = a; b.z = 9; q.z }
+fn two_of(h: H, b: Q) -> integer { q = part(h); b.z = 9; q.z }
+fn link(h: H) -> integer { w = &h.q; x = &w.z; q = part(h); x = 9; q.z }
+fn closure(h: H) -> integer { w = &h.q; c = fn() { w.z = 9; }; q = deep(h); c(); q.z }
+fn called(h: H) -> integer { q = part(h); set(h.q); q.z }
+fn whole(h: H) -> integer { q = h.q; r = same(q); h.q = mq(9); r.z }
+
+fn check(how: text, got: integer, h: H) {
+  assert(got == 1 && h.q.z == 9, "{how}, got {got} and {h.q.z}");
+}
+
+fn test_the_source_written() {
+  h = mh(); check("second parameter", two(h.q, h.q), h);
+  h = mh(); check("second parameter of a call's answer", two_of(h, h.q), h);
+  h = mh(); check("link", link(h), h);
+  h = mh(); check("closure", closure(h), h);
+  h = mh(); check("called function", called(h), h);
+  h = mh(); check("new value", whole(h), h);
+  h = mh(); check("function value", by_value(part, h), h);
+}
+
+fn replaced(s: &S) -> integer { t = s; s = Nil; leaf(t) }
+fn replaced_part(h: H) -> integer { t = h.s; u = left(t); h.s = Dot { v: 9 }; match u { Dot { v } => v, _ => 0 } }
+
+fn test_the_variant_replaced() {
+  s: S = Pair { a: Dot { v: 4 }, b: Nil };
+  assert(replaced(s) == 4, "by a link");
+  assert(s is Nil, "and the source has the new one");
+  h = mh();
+  got = replaced_part(h);
+  assert("{got} {leaf(h.s)}" == "4 9", "in a field, got {got} {leaf(h.s)}");
+}
+
+fn rebound(h: H) -> integer { c = h.q; q = c; c = h.l[1]!; q.z * 10 + c.z }
+fn next_turn(h: H) -> integer { c = h.q; n = 0; for i in 0..2 { q = c; c = at(h, i); n = n * 10 + q.z; } n * 10 + c.z }
+
+fn test_a_bind_written_or_its_source_bound_again() {
+  h = mh();
+  q = part(h);
+  q.z = 7;
+  r = h.q;
+  r.n += [7];
+  assert("{q.z} {len(r.n)} {h.q.z} {len(h.q.n)}" == "7 2 1 1", "got {q.z} {len(r.n)} {h.q.z} {len(h.q.n)}");
+  assert(rebound(h) == 13, "bound again, got {rebound(h)}");
+  assert(next_turn(h) == 123, "bound again in a loop, got {next_turn(h)}");
+}
+
+struct Two { k: integer, m: integer }
+struct Outer { two: Two, t: text, n: vector<integer> }
+
+fn mo() -> Outer { Outer { two: Two { k: 1, m: 2 }, t: "ab", n: [1, 2] } }
+fn whole_of(o: Outer) -> Outer { o }
+fn swapped(o: Outer) -> Two { c = whole_of(o); Two { k: c.two.m, m: c.two.k } }
+fn twice(o: Outer) -> text { c = whole_of(o); "{c.t}{c.two.k}{c.t}" }
+fn turned(o: Outer) -> vector<integer> { c = whole_of(o); [c.n[1]!, c.n[0]!, c.n[1]!] }
+
+fn test_the_answer_goes_into_the_record_it_was_made_of() {
+  o = mo();
+  o.two = swapped(o);
+  o.t = twice(o);
+  o.n = turned(o);
+  assert("{o.two.k} {o.two.m} {o.t} {o.n}" == "2 1 ab2ab [2,1,2]", "got {o.two.k} {o.two.m} {o.t} {o.n}");
+  l = [mo(), mo()];
+  l[1].two = swapped(l[1]!);
+  l[1].t += twice(l[1]!);
+  l[1].n = turned(l[1]!);
+  assert("{l[1]!.two.k} {l[1]!.t} {l[1]!.n}" == "2 abab2ab [2,1,2]", "got {l[1]!.two.k} {l[1]!.t} {l[1]!.n}");
+}
+
+fn kept(h: H, out: vector<Q>) { q = part(h); out += [q]; }
+fn answered(h: H) -> Q { q = at(h, 0); q }
+
+fn test_a_bind_that_outlives_its_statement() {
+  h = mh();
+  out: vector<Q> = [];
+  kept(h, out);
+  a = answered(h);
+  h.q.z = 9;
+  h.l[0]!.z = 9;
+  assert("{out[0]!.z} {a.z}" == "1 2", "got {out[0]!.z} {a.z}");
+}
