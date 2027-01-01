@@ -1,0 +1,150 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// @FR-F-Ret, @FR-O-Borrow-Final — an early `return` of a local bound from an `if` whose arm calls a
+// function declared lower down in the file binds `__retbuf` on pass 1 (`RetPromotion::Bind`) when
+// that binding is still unresolved (`unresolved_bind`), rather than refusing it as a local that
+// rename might take.
+//
+// Axes this file MOVES:  the returned type (a recursive struct enum, a record with text and a list,
+//                        a record with a drop hook); which arm of the `if` runs (the call to the
+//                        function declared below, or the parameter); which exit delivers (the early
+//                        `return` of the `if`-bound local, or the tail expression).
+// Axes it HOLDS FIXED:   the `if` binds a local from a helper declared below the caller so pass 1
+//                        marks the binding unresolved before reaching the early `return`.
+//
+// @falsified-at: 32f4c861de — loft in loft: refused, "a `return` of a local Rust's rename may take".
+// CHANNEL: the compile in loft in loft; the returned trees, records and drop-hook log.
+// WITNESS: `rename_all`, `relabel_box` and `retag_tracked`, each refused on pass 1 before the cure.
+// HOLDS: the Rust compiler, and functions whose helper is declared above them.
+// @ARMED: LOFT_POISON=1 LOFT_LEAK_CHECK=1 LOFT_NATIVE_LEAK_CHECK=1 LOFT_STRICT_STORES=1
+
+enum Tree {
+  Leaf { name: integer, tag: text },
+  Branch { name: integer, kids: vector<Tree> },
+}
+
+struct Boxed {
+  name: integer,
+  tag: text,
+  items: vector<integer>,
+}
+
+struct Log { s: text }
+struct Tracked { id: integer, log: reference<Log> }
+operator drop(self: Tracked) { self.log.s += "d{self.id} "; }
+
+fn rename_all(n: Tree, from: integer, to: integer) -> Tree {
+  mine = if mentioned(n) == from { with_name(n, to) } else { n };
+  kids = children_of(mine);
+  if len(kids) == 0 {
+    return mine;
+  }
+  with_children(mine, [for c in kids { rename_all(c, from, to) }])
+}
+
+fn relabel_box(b: Boxed, from: integer, to: integer, extra: integer) -> Boxed {
+  mine = if b.name == from { box_with_name(b, to) } else { b };
+  if extra == 0 {
+    return mine;
+  }
+  box_with_extra(mine, extra)
+}
+
+fn retag_tracked(log: const Log, t: Tracked, from: integer, to: integer, bump: integer) -> Tracked {
+  mine = if t.id == from { tracked_with_id(log, to) } else { Tracked { id: t.id, log: log } };
+  if bump == 0 {
+    return mine;
+  }
+  tracked_with_id(log, mine.id + bump)
+}
+
+fn mentioned(n: Tree) -> integer {
+  match n {
+    Leaf { name } => name,
+    Branch { name } => name,
+  }
+}
+
+fn children_of(n: Tree) -> vector<Tree> {
+  match n {
+    Branch { kids } => kids,
+    _ => [],
+  }
+}
+
+fn with_name(n: Tree, to: integer) -> Tree {
+  match n {
+    Leaf { tag } => Leaf { name: to, tag: "r{to}:{tag}" },
+    Branch { kids } => Branch { name: to, kids: kids },
+  }
+}
+
+fn with_children(n: Tree, kids: vector<Tree>) -> Tree {
+  match n {
+    Branch { name } => Branch { name: name, kids: kids },
+    _ => n,
+  }
+}
+
+fn show_tree(n: Tree) -> text {
+  match n {
+    Leaf { name, tag } => "{name}:{tag}",
+    Branch { name, kids } => "{name}[{[for c in kids { show_tree(c) }].join(\",\")}]",
+  }
+}
+
+fn box_with_name(b: Boxed, to: integer) -> Boxed {
+  Boxed { name: to, tag: "b{to}", items: b.items + [to] }
+}
+
+fn box_with_extra(b: Boxed, extra: integer) -> Boxed {
+  Boxed { name: b.name, tag: "{b.tag}+{extra}", items: b.items + [extra] }
+}
+
+fn tracked_with_id(log: const Log, to: integer) -> Tracked {
+  Tracked { id: to, log: log }
+}
+
+#test
+fn test_enum_early_and_recursive_exits() {
+  leaf = Leaf { name: 1, tag: "a" };
+  assert(show_tree(rename_all(leaf, 1, 9)) == "9:r9:a", "matched leaf early return");
+  assert(show_tree(rename_all(leaf, 2, 9)) == "1:a", "unmatched leaf early return");
+
+  tree = Branch {
+    name: 1,
+    kids: [
+      Leaf { name: 2, tag: "x" },
+      Branch { name: 1, kids: [Leaf { name: 1, tag: "y" }] },
+    ],
+  };
+  got = show_tree(rename_all(tree, 1, 7));
+  assert(got == "7[2:x,7[7:r7:y]]", "recursive tree {got}");
+}
+
+#test
+fn test_record_early_and_tail_exits() {
+  b = Boxed { name: 3, tag: "orig", items: [10] };
+  r1 = relabel_box(b, 3, 8, 0);
+  assert("{r1.name}:{r1.tag}:{r1.items}" == "8:b8:[10,8]", "matched early {r1}");
+
+  r2 = relabel_box(b, 4, 8, 0);
+  assert("{r2.name}:{r2.tag}:{r2.items}" == "3:orig:[10]", "unmatched early {r2}");
+
+  r3 = relabel_box(b, 3, 8, 5);
+  assert("{r3.name}:{r3.tag}:{r3.items}" == "8:b8+5:[10,8,5]", "matched tail {r3}");
+}
+
+#test
+fn test_drop_hook_across_exits() {
+  log = Log { s: "" };
+  a = retag_tracked(log, Tracked { id: 1, log: log }, 1, 4, 0);
+  log.s += "a{a.id} ";
+  b = retag_tracked(log, Tracked { id: 2, log: log }, 1, 4, 0);
+  log.s += "b{b.id} ";
+  c = retag_tracked(log, Tracked { id: 1, log: log }, 1, 4, 3);
+  log.s += "c{c.id} ";
+  assert(a.id == 4 && b.id == 2 && c.id == 7, "ids {a.id} {b.id} {c.id}");
+  assert(log.s.find("a4 ") != null && log.s.find("b2 ") != null && log.s.find("c7 ") != null, "log {log.s}");
+}
