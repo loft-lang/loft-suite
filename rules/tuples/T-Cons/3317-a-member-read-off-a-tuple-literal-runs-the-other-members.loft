@@ -1,0 +1,120 @@
+// Copyright (c) 2027 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// @FR-T-Cons, @FR-T-Proj — the members of a tuple literal are made left to right, and then the one asked for is read:
+// `(f(), 5).1` calls `f`.
+//
+// Axes it MOVES:         which member is read, what it is (a number, a text, a list, a record, a struct enum, a hash,
+//                        a function, a null), what the others are (a call, a formatted text, a literal, a read), a
+//                        literal in a literal, and where the read stands (a bind, an argument, a condition, a match,
+//                        a loop, a tail, a `return`, a statement).
+// Axes it HOLDS FIXED:   the literal is written at the read; a tuple with a name was right.
+//
+// Values hand-computed.  Cross-backend; `main` runs every cell twice so the leak gate reads the file.
+//
+// @falsified-at: f5688e67f3 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 1 assertion failures -> 0
+// CHANNEL: the values, the order of the calls, and a store freed twice or not at all.
+// ARMED: every member that is not read writes its number in the log.
+// WITNESS: on the receipt's build `one` reads `5 []` for `5 [1]`.
+// HOLDS: a member that only reads may be left out, which no program can see.
+struct H { log: text, n: integer }
+struct P { n: integer, why: text }
+enum E { A { l: vector<integer> }, B }
+struct K { k: integer, v: text }
+
+fn f(h: H, n: integer) -> integer { h.log += "{n}"; h.n += n; n }
+fn li(h: H, n: integer) -> vector<integer> { h.log += "{n}"; [n, n] }
+fn tx(h: H, n: integer) -> text { h.log += "{n}"; "x{n}" }
+fn pr(h: H, n: integer) -> P { h.log += "{n}"; P { n: n, why: "w{n}" } }
+fn en(h: H, n: integer) -> E { h.log += "{n}"; A { l: [n] } }
+fn ks(h: H, n: integer) -> hash<K[k]> { h.log += "{n}"; r: hash<K[k]> = [K { k: n, v: "v" }]; r }
+fn tu(h: H, n: integer) -> (integer, text) { h.log += "{n}"; (n, "t{n}") }
+fn mb(h: H, n: integer) -> integer? { h.log += "{n}"; if n == 9 { null } else { n } }
+
+fn mk(h: H, n: integer) -> fn(integer) -> integer { h.log += "{n}"; q = [n]; fn(k: integer) -> integer { k + q[0]! } }
+
+fn tail(h: H) -> text { (f(h, 1), tx(h, 2)).1 }
+fn given(h: H) -> vector<integer> { return (f(h, 1), li(h, 2)).1; }
+fn record(h: H) -> P { (f(h, 1), pr(h, 2)).1 }
+fn leaves(h: H) -> integer? { a = (mb(h, 9) ?? return null, 5).1; a }
+fn size(p: P) -> integer { len(p.why) }
+
+fn said(h: H) -> text { r = "[{h.log}]"; h.log = ""; h.n = 0; r }
+
+fn run() {
+  h = H { log: "", n: 0 };
+  one = (f(h, 1), 5).1;
+  assert("{one} {said(h)}" == "5 [1]", "one");
+  first = (5, f(h, 1)).0;
+  assert("{first} {said(h)}" == "5 [1]", "first");
+  middle = (f(h, 1), f(h, 2), f(h, 3)).1;
+  assert("{middle} {said(h)}" == "2 [123]", "middle");
+  format = ("{f(h, 1)}", 5).1;
+  assert("{format} {said(h)}" == "5 [1]", "a formatted text");
+  words = (tx(h, 1), tx(h, 2)).0;
+  assert("{words} {said(h)}" == "x1 [12]", "a text");
+  list = (li(h, 1), li(h, 2)).0;
+  assert("{list} {said(h)}" == "[1,1] [12]", "a list");
+  made = (f(h, 1), [3, 4]).1;
+  assert("{made} {said(h)}" == "[3,4] [1]", "a list literal");
+  rec = (f(h, 1), pr(h, 2)).1;
+  assert("{rec.n}{rec.why} {said(h)}" == "2w2 [12]", "a record");
+  lit = (f(h, 1), P { n: 4, why: "z" }).1;
+  assert("{lit.n}{lit.why} {said(h)}" == "4z [1]", "a record literal");
+  why = (pr(h, 1), pr(h, 2)).0.why;
+  assert("{why} {said(h)}" == "w1 [12]", "a field of a record");
+  e = (en(h, 1), en(h, 2)).1;
+  had = match e { A { l } => l[0]!, B => 0 };
+  assert("{had} {said(h)}" == "2 [12]", "a struct enum");
+  keyed = (f(h, 1), ks(h, 2)).1;
+  assert("{keyed[2]!.v} {said(h)}" == "v [12]", "a hash");
+  inner = ((f(h, 1), f(h, 2)), f(h, 3)).0.1;
+  assert("{inner} {said(h)}" == "2 [123]", "a literal in a literal");
+  answered = (tu(h, 1), f(h, 2)).0.1;
+  assert("{answered} {said(h)}" == "t1 [12]", "a tuple a call answers");
+  none = (f(h, 1), mb(h, 9)).1 ?? 4;
+  assert("{none} {said(h)}" == "4 [19]", "a null");
+  early = leaves(h) ?? 8;
+  assert("{early} {said(h)}" == "8 [9]", "a return in a member");
+  before = (h.n, f(h, 3)).0;
+  assert("{before} {said(h)}" == "0 [3]", "read before the call");
+  after = (f(h, 3), h.n).1;
+  assert("{after} {said(h)}" == "3 [3]", "read after the call");
+  nested = f(h, (f(h, 1), 2).1);
+  assert("{nested} {said(h)}" == "2 [12]", "an argument");
+  held = size((f(h, 1), pr(h, 2)).1);
+  assert("{held} {said(h)}" == "2 [12]", "a record as an argument");
+  tested = if (f(h, 1), true).1 { 1 } else { 0 };
+  assert("{tested} {said(h)}" == "1 [1]", "a condition");
+  chosen = match (f(h, 1), 2).1 { 2 => "two", _ => "other" };
+  assert("{chosen} {said(h)}" == "two [1]", "a match");
+  sum = 0;
+  for i in 1..4 { sum += (li(h, i), i).1; }
+  assert("{sum} {said(h)}" == "6 [123]", "a loop");
+  all = "";
+  for i in 1..4 { p = (f(h, i), pr(h, i)).1; all += p.why; }
+  assert("{all} {said(h)}" == "w1w2w3 [112233]", "a record in a loop");
+  ended = tail(h);
+  assert("{ended} {said(h)}" == "x2 [12]", "a tail");
+  back = given(h);
+  assert("{back} {said(h)}" == "[2,2] [12]", "a return");
+  rb = record(h);
+  assert("{rb.n}{rb.why} {said(h)}" == "2w2 [12]", "a record as a tail");
+  late = (f(h, 1), mk(h, 2)).1;
+  assert("{late(3)} {said(h)}" == "5 [12]", "a closure");
+  early_fn = (mk(h, 1), f(h, 2)).0;
+  assert("{early_fn(3)} {said(h)}" == "4 [12]", "a closure before a call");
+  left = (mk(h, 1), 6).1;
+  assert("{left} {said(h)}" == "6 [1]", "a closure nothing takes");
+  spot = (f(h, 1), mk(h, 2)).1(3);
+  assert("{spot} {said(h)}" == "5 [12]", "a closure called on the spot");
+  first_spot = (mk(h, 1), f(h, 2)).0(3);
+  assert("{first_spot} {said(h)}" == "4 [12]", "a held closure called on the spot");
+  reads = (h.n, h.log, 5).2;
+  assert("{reads} {said(h)}" == "5 []", "only reads");
+}
+
+fn main() {
+  run();
+  run();
+}
