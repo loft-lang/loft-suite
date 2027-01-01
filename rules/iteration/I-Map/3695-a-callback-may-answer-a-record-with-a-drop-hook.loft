@@ -1,0 +1,79 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// @FR-I-Map, @FR-G-Own, @FR-H-Drop — what a callback answers is new, so `map` hands it on as the consumer's own: a record
+// with a drop hook is taken into the list, or read by the walk, and its hook runs once where the consumer ends it
+// (loft#3695).
+//
+// Axes this file MOVES:  the callback (a lambda written in place, a named function, a local, a parameter); what it answers
+//                        (the record, a tuple that holds it); what takes it (a list, a walk, a walk left early, another
+//                        `map`).
+// Axes it HOLDS FIXED:   the source is a list of records without a hook; the hook records its number.
+//
+// @caught-by: LOFT_NO_BLOCK_BIND_DECLARED — the list holds zeroed records
+// @falsified-at: eae5f7867a — the file is refused on both backends.
+// CHANNEL: the compile; the records' numbers and the log that the hooks write.
+// WITNESS: the build before refuses each `map` whose callback answers such a record; with the switch the records are `0 0`.
+// HOLDS: `rules/iteration/I-Comp/3700-a-list-built-from-a-generator-takes-each-record-once.loft` holds the list that no `map` stands in.
+// @ARMED: LOFT_POISON=1 LOFT_LEAK_CHECK=1 LOFT_NATIVE_LEAK_CHECK=1 LOFT_STRICT_STORES=1
+
+struct Log { s: text }
+struct D { id: integer, log: reference<Log> }
+operator drop(self: D) { self.log.s += "d{self.id} "; }
+
+struct Seed { id: integer, log: reference<Log> }
+
+fn seeds(log: const Log) -> vector<Seed> { [Seed { id: 1, log: log }, Seed { id: 2, log: log }] }
+fn made(s: Seed) -> D { D { id: s.id * 10, log: s.log } }
+fn through(l: vector<Seed>, f: fn(Seed) -> D) -> integer { v = l.map(f); v[0]!.id + v[1]!.id }
+
+fn in_a_list(log: Log) -> text {
+  a = seeds(log).map(|s| { D { id: s.id, log: s.log } });
+  b = seeds(log).map(made);
+  log.s += "| ";
+  "{a[0]!.id} {a[1]!.id} {b[0]!.id} {b[1]!.id}"
+}
+
+#test
+fn test_collected() {
+  log = Log { s: "" };
+  got = in_a_list(log);
+  assert(got == "1 2 10 20", "records {got}");
+  assert(log.s == "| d10 d20 d1 d2 ", "hooks {log.s}");
+}
+
+#test
+fn test_a_function_value() {
+  log = Log { s: "" };
+  n = through(seeds(log), made);
+  assert(n == 30 && log.s == "d10 d20 ", "a parameter {n} {log.s}");
+  f = made;
+  for d in seeds(log).map(f) { log.s += "r{d.id} "; }
+  assert(log.s == "d10 d20 r10 d10 r20 d20 ", "a local {log.s}");
+}
+
+#test
+fn test_left_early() {
+  log = Log { s: "" };
+  for d in seeds(log).map(made) {
+    log.s += "r{d.id} ";
+    break;
+  }
+  assert(log.s == "r10 d10 ", "hooks {log.s}");
+}
+
+#test
+fn test_in_a_chain() {
+  log = Log { s: "" };
+  n = 0;
+  for k in seeds(log).map(made).map(|d| { d.id + 1 }) { n += k; }
+  assert(n == 32, "values {n}");
+  assert(log.s == "d10 d20 ", "hooks {log.s}");
+}
+
+#test
+fn test_a_tuple() {
+  log = Log { s: "" };
+  for t in seeds(log).map(|s| { (D { id: s.id, log: s.log }, "s{s.id}", [s.id, 3]) }) { log.s += "{t.0.id}{t.1}{t.2} "; }
+  assert(log.s == "1s1[1,3] d1 2s2[2,3] d2 ", "walked {log.s}");
+}
