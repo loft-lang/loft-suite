@@ -1,0 +1,217 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-B-RefType-Return` — `a = if c { [E { k: 5 }] } else { f(p) }`, where `f` is a function value that answers its `&`
+// argument: the list `f` answers is `p`'s, as it is where the function is called by its name.  The arm bound it as a
+// store of `a`'s own, which `a` released beside `p` (`@FR-H-FreeTwice`), and a write to `p` showed in `a` (`@FR-B-Copy`).
+//
+// Axes it MOVES: the other arm (a literal, an empty list, a comprehension, a call), the argument (a local, a field),
+// the form of the choice (an `if` either way round, one in the other, a `match`), what follows it (a read, a write to
+// the source, a write to the answer, both, a return), one run and a loop whose passes alternate, and the element (a record,
+// a text).
+// Axes it HOLDS FIXED: the function value is a local that names one function.
+//
+// Cross-backend; `main` runs every cell so the leak gate reads the file.
+//
+// @falsified-at: f5688e67f3 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 1 assertion failures -> 0
+// CHANNEL: a store freed twice, and the length of the list a write to its source must not change.
+// ARMED: `LOFT_NO_PLACE_ANSWER_ARM=1` puts the fault back.
+// WITNESS: `beside_a_literal`, `source_written`.
+// HOLDS: `by_name` was right before.
+struct E { k: integer }
+struct M { ms: vector<E> }
+
+fn same(v: &vector<E>) -> &vector<E> { v }
+fn same_texts(v: &vector<text>) -> &vector<text> { v }
+fn mk() -> vector<E> { [E { k: 6 }] }
+fn two() -> vector<E> { [E { k: 1 }, E { k: 2 }] }
+fn total(v: vector<E>) -> integer { s = 0; for e in v { s += e.k; } s }
+fn check(what: text, got: integer, want: integer) { assert(got == want, "{what}: got {got}, want {want}"); }
+
+fn by_name(c: boolean) -> integer {
+  p = two();
+  a = if c { [E { k: 5 }] } else { same(p) };
+  total(a) * 100 + total(p)
+}
+
+fn beside_a_literal(c: boolean) -> integer {
+  f = same;
+  p = two();
+  a = if c { [E { k: 5 }] } else { f(p) };
+  total(a) * 100 + total(p)
+}
+
+fn the_other_way(c: boolean) -> integer {
+  f = same;
+  p = two();
+  a = if c { f(p) } else { [E { k: 5 }] };
+  total(a) * 100 + total(p)
+}
+
+fn beside_an_empty_list(c: boolean) -> integer {
+  f = same;
+  p = two();
+  a = if c { [] } else { f(p) };
+  len(a) * 100 + len(p)
+}
+
+fn beside_a_comprehension(c: boolean) -> integer {
+  f = same;
+  p = two();
+  a = if c { [for i in 0..3 { E { k: i } }] } else { f(p) };
+  len(a) * 100 + len(p)
+}
+
+fn beside_a_call(c: boolean) -> integer {
+  f = same;
+  p = two();
+  a = if c { mk() } else { f(p) };
+  p += [E { k: 50 }];
+  total(a) * 100 + total(p)
+}
+
+fn of_a_field(z: integer) -> integer {
+  f = same;
+  n = M { ms: two() };
+  a = match z { 1 => [E { k: 5 }], _ => f(n.ms) };
+  total(a) * 100 + total(n.ms)
+}
+
+fn one_in_the_other(z: integer) -> integer {
+  f = same;
+  p = two();
+  q = mk();
+  a = if z < 2 { if z == 0 { [E { k: 5 }] } else { f(p) } } else { f(q) };
+  total(a) * 100 + total(p) + total(q)
+}
+
+fn source_written(c: boolean) -> integer {
+  f = same;
+  p = two();
+  a = if c { [E { k: 5 }] } else { f(p) };
+  p += [E { k: 50 }];
+  len(a) * 100 + len(p)
+}
+
+fn answer_written(c: boolean) -> integer {
+  f = same;
+  p = two();
+  a = if c { [E { k: 5 }] } else { f(p) };
+  a += [E { k: 50 }];
+  len(a) * 100 + len(p)
+}
+
+// `a` and `p` are two lists: a write to either, an element or a new one, leaves the other as it was.
+fn both_written_literal_if(c: boolean) -> integer {
+  f = same;
+  p = two();
+  a = if c { [E { k: 5 }] } else { f(p) };
+  a += [E { k: 50 }];
+  a[0]!.k = 70;
+  first = len(p) * 10 + p[0]!.k;
+  p += [E { k: 60 }, E { k: 61 }];
+  p[0]!.k = 80;
+  first * 1000 + len(a) * 100 + a[0]!.k
+}
+
+fn both_written_literal_match(c: boolean) -> integer {
+  f = same;
+  p = two();
+  a = match c { true => [E { k: 5 }], _ => f(p) };
+  a += [E { k: 50 }];
+  a[0]!.k = 70;
+  first = len(p) * 10 + p[0]!.k;
+  p += [E { k: 60 }, E { k: 61 }];
+  p[0]!.k = 80;
+  first * 1000 + len(a) * 100 + a[0]!.k
+}
+
+fn both_written_comprehension_if(c: boolean) -> integer {
+  f = same;
+  p = two();
+  a = if c { [for i in 0..3 { E { k: i } }] } else { f(p) };
+  a += [E { k: 50 }];
+  a[0]!.k = 70;
+  first = len(p) * 10 + p[0]!.k;
+  p += [E { k: 60 }, E { k: 61 }];
+  p[0]!.k = 80;
+  first * 1000 + len(a) * 100 + a[0]!.k
+}
+
+fn both_written_comprehension_match(c: boolean) -> integer {
+  f = same;
+  p = two();
+  a = match c { true => [for i in 0..3 { E { k: i } }], _ => f(p) };
+  a += [E { k: 50 }];
+  a[0]!.k = 70;
+  first = len(p) * 10 + p[0]!.k;
+  p += [E { k: 60 }, E { k: 61 }];
+  p[0]!.k = 80;
+  first * 1000 + len(a) * 100 + a[0]!.k
+}
+
+fn alternating() -> integer {
+  f = same;
+  p = two();
+  sum = 0;
+  for i in 0..6 {
+    a = if i % 2 == 0 { [E { k: 10 }] } else { f(p) };
+    sum += total(a);
+  }
+  sum * 100 + total(p)
+}
+
+fn returned(c: boolean) -> vector<E> {
+  f = same;
+  p = two();
+  a = if c { [E { k: 5 }] } else { f(p) };
+  check("the source of a returned list", len(f(p)), 2);
+  a
+}
+
+fn texts(c: boolean) -> text {
+  f = same_texts;
+  p = ["a", "bc"];
+  a = if c { ["x"] } else { f(p) };
+  "{a[0]}{len(a)}{p[1]}"
+}
+
+fn main() {
+  check("by name, the literal", by_name(true), 503);
+  check("by name, the place", by_name(false), 303);
+  check("beside a literal, the literal", beside_a_literal(true), 503);
+  check("beside a literal, the place", beside_a_literal(false), 303);
+  check("the other way, the place", the_other_way(true), 303);
+  check("the other way, the literal", the_other_way(false), 503);
+  check("beside an empty list, the list", beside_an_empty_list(true), 2);
+  check("beside an empty list, the place", beside_an_empty_list(false), 202);
+  check("beside a comprehension, the list", beside_a_comprehension(true), 302);
+  check("beside a comprehension, the place", beside_a_comprehension(false), 202);
+  check("beside a call, the call", beside_a_call(true), 653);
+  check("beside a call, the place", beside_a_call(false), 353);
+  check("a field, the literal", of_a_field(1), 503);
+  check("a field, the place", of_a_field(2), 303);
+  check("one in the other, the first", one_in_the_other(0), 509);
+  check("one in the other, the second", one_in_the_other(1), 309);
+  check("one in the other, the third", one_in_the_other(2), 609);
+  check("the source written, the literal", source_written(true), 103);
+  check("the source written, the place", source_written(false), 203);
+  check("the answer written, the literal", answer_written(true), 202);
+  check("the answer written, the place", answer_written(false), 302);
+  check("both written, literal in if, the list", both_written_literal_if(true), 21270);
+  check("both written, literal in if, the place", both_written_literal_if(false), 21370);
+  check("both written, literal in match, the list", both_written_literal_match(true), 21270);
+  check("both written, literal in match, the place", both_written_literal_match(false), 21370);
+  check("both written, comprehension in if, the list", both_written_comprehension_if(true), 21470);
+  check("both written, comprehension in if, the place", both_written_comprehension_if(false), 21370);
+  check("both written, comprehension in match, the list", both_written_comprehension_match(true), 21470);
+  check("both written, comprehension in match, the place", both_written_comprehension_match(false), 21370);
+  check("alternating", alternating(), 3903);
+  for i in 0..2 {
+    r = returned(i == 0);
+    r += [E { k: 50 }];
+    check("returned", total(r), if i == 0 { 55 } else { 53 });
+  }
+  assert(texts(true) == "x1bc", "texts, the literal: {texts(true)}");
+  assert(texts(false) == "a2bc", "texts, the place: {texts(false)}");
+}

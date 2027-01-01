@@ -1,0 +1,122 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-H-RefHome`: a record that lies in a call's answer lasts as long as the variable that takes the
+// answer over, whether the call names its function or goes through a function value, and a copy made
+// anew after each new answer always names the newest one.
+//
+// Axes moved: what is called (a function by name, one that chooses between calls, a lambda, a named
+// function as a value), and where the answer goes (a first bind, a rebind in a loop, a nested loop, an
+// optional, a second variable, a field).  Held: the record types, and that a fresh list and a fresh
+// record are made before the read, so that a freed store has been given out again.
+//
+// @falsified-at: 5cf1d1afc7 — on the build before the cure
+// CHANNEL: the assertions, and LOFT_STRICT_STORES=1 (a read of a freed store).
+// ARMED: every function reads the reference after two new stores are made.
+// WITNESS: `test_through_*` read a released record there; `LOFT_NO_FN_VALUE_ADOPTS=1` brings it back.
+// HOLDS: the other functions were right before and stay right: the cure must not refuse them.
+// @caught-by: LOFT_NO_FN_VALUE_ADOPTS — the answer is copied and its original released
+
+struct Doc { n: integer }
+struct Held { label: text, doc: reference<Doc> }
+struct Bag { h: Held, k: integer }
+struct Out { b: Bag, z: integer }
+
+fn lit(i: integer) -> Bag { Bag { h: Held { label: "m", doc: Doc { n: i * 35 } }, k: 5 } }
+fn by_match(i: integer) -> Bag { match i { 1 => lit(1), 2 => lit(2), _ => lit(3) } }
+
+fn stir() -> integer { z = [Doc { n: 7 }, Doc { n: 1 }]; y = lit(9); z[0]!.n + y.k }
+
+fn test_through_a_lambda() {
+  g = fn(q: integer) -> Bag { lit(q) };
+  b = g(2);
+  assert(stir() == 12, "stir");
+  assert(b.h.doc.n == 70, "{b.h.doc.n}");
+}
+
+fn test_through_a_lambda_in_a_loop() {
+  g = fn(q: integer) -> Bag { lit(q) };
+  b = lit(0);
+  seen = 0;
+  for i in 1..4 {
+    b = g(i);
+    assert(stir() == 12, "stir");
+    seen = seen * 1000 + b.h.doc.n;
+  }
+  assert(seen == 35070105, "{seen}");
+}
+
+fn test_through_a_lambda_into_an_optional() {
+  g = fn(q: integer) -> Bag { by_match(q) };
+  b: Bag? = null;
+  for i in 1..3 { b = g(i); }
+  assert(stir() == 12, "stir");
+  assert(b!.h.doc.n == 70, "{b!.h.doc.n}");
+}
+
+fn test_through_a_named_function() {
+  f = by_match;
+  b = f(1);
+  b = f(3);
+  assert(stir() == 12, "stir");
+  assert(b.h.doc.n == 105, "{b.h.doc.n}");
+}
+
+fn test_a_copy_made_anew_each_pass() {
+  b = lit(0);
+  c = lit(0);
+  words = "";
+  for i in 1..4 {
+    c = by_match(i);
+    words += "{b.k}{b.h.label}";
+    b = c;
+  }
+  assert(stir() == 12, "stir");
+  assert(words == "5m5m5m" && b.h.doc.n == 105, "{words} {b.h.doc.n}");
+}
+
+fn test_a_copy_made_after_an_inner_loop() {
+  b = lit(0);
+  c = lit(0);
+  seen = 0;
+  for i in 1..4 {
+    c = by_match(1);
+    for j in i..4 { c = by_match(j); }
+    b = c;
+    seen = seen * 1000 + b.h.doc.n;
+  }
+  assert(stir() == 12, "stir");
+  assert(seen == 105105105, "{seen}");
+}
+
+fn test_a_copy_of_a_local_of_the_pass() {
+  b = lit(0);
+  for i in 1..4 { c = by_match(i); b = c; }
+  assert(stir() == 12, "stir");
+  assert(b.h.doc.n == 105, "{b.h.doc.n}");
+}
+
+fn test_a_copy_handed_on_in_the_pass() {
+  b = lit(0);
+  c = lit(0);
+  d = lit(0);
+  for i in 1..4 { c = by_match(i); b = c; d = b; }
+  assert(stir() == 12, "stir");
+  assert(d.h.doc.n == 105, "{d.h.doc.n}");
+}
+
+fn test_a_field_copied_anew_each_pass() {
+  b = lit(0);
+  c = lit(0);
+  for i in 1..4 { c = by_match(i); b.h = c.h; }
+  assert(stir() == 12, "stir");
+  assert(b.h.doc.n == 105, "{b.h.doc.n}");
+}
+
+fn test_a_refill_in_place_keeps_the_record() {
+  c = lit(2);
+  b = c;
+  c = lit(1);
+  assert(stir() == 12, "stir");
+  assert(b.h.doc.n == 70 && c.h.doc.n == 35, "{b.h.doc.n} {c.h.doc.n}");
+}
