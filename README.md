@@ -62,6 +62,7 @@ loft-suite run @FR-B-Copy                      one rule (refinements B-Copy-* in
 loft-suite run --chapter ownership --mode both-c  interpreter + C, one chapter
 loft-suite run --mode all                      interpreter, C and rustc-native (the nightly)
 loft-suite run --attic --junit out.xml         the inherited corpus too (the nightly)
+loft-suite run --attic-only                     that corpus alone
 loft-suite list @FR-L-Null                     the cells a selection names
 loft-suite attic --unclaimed                   attic programs no rule has claimed
 ```

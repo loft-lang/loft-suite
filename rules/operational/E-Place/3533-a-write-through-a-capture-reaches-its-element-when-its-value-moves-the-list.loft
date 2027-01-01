@@ -1,0 +1,139 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-E-Place` with `@FR-P-Cap-View` — A WRITE THROUGH A PATTERN'S CAPTURE REACHES THE ELEMENT THE PATTERN
+// FOUND, ALSO WHERE THE VALUE THAT IS WRITTEN MOVES THE LIST THAT ELEMENT STANDS IN.
+//
+// `if e.ds[0]!.s is Box { c } { c += [grow(e)] }`: `c` stands for the path it was found by, and the position in
+// that path follows its element.  Where the value takes the element away, or gives it a new value, the write
+// lands nowhere and `c` keeps what it matched.
+//
+// @falsified-at: 7dd0aa28af — interpret exit 1 -> 0, native exit 1 -> 0
+// CHANNEL: failed tests on both backends.
+// ARMED: a row is written out from its own number, so a write into another row, or into room the list has left,
+//   shows in `found`; `grow` adds forty rows, which gives the list a new room.
+// HOLDS: one capture per pattern, of a variant's field; one list of elements; the mover is a function of this file.
+
+struct R { a: integer, l: integer }
+enum Shape { Dot, Box { c: vector<R>, v: vector<integer>, t: text, r: R } }
+struct D { id: integer, s: Shape }
+struct E { ds: vector<D> }
+
+fn d(i: integer) -> D { D { id: i, s: Box { c: [R { a: i, l: 1 }], v: [i], t: "t{i}", r: R { a: i, l: 2 } } } }
+fn first(n: integer) -> E { E { ds: [for i in 0..n { d(i) }] } }
+
+fn grow(e: E, x: integer) -> integer { for q in 0..40 { e.ds += [d(100 + q)]; } x }
+fn front(e: E, x: integer) -> integer { e.ds.insert(0, d(50)); x }
+fn cut(e: E, x: integer) -> integer { e.ds.remove(0); x }
+fn gone(e: E, x: integer) -> integer { e.ds.remove(1); x }
+fn renew(e: E, x: integer) -> integer { e.ds[1] = d(60); x }
+
+fn row(x: D) -> text { match x.s { Box { c, v, t, r } => "{x.id} {c} {v} {t} {r.l}", _ => "{x.id} dot" } }
+
+// Row `at`, the count, and that every other row is as it was made.
+fn found(e: E, at: integer) -> text {
+  for x in e.ds { assert(x#index == at || row(x) == row(d(x.id)), "row {x.id} is whole: {row(x)}"); }
+  "{row(e.ds[at]!)}, {len(e.ds)}"
+}
+
+fn test_a_list_is_added_to() {
+  e = first(3);
+  if e.ds[1]!.s is Box { c } {
+    c += [R { a: 7, l: grow(e, 8) }];
+    assert("{c}" == "[{{a:1,l:1}},{{a:7,l:8}}]", "the capture reads the element: {c}");
+  }
+  assert(found(e, 1) == "1 [{{a:1,l:1}},{{a:7,l:8}}] [1] t1 2, 43", "grown: {found(e, 1)}");
+
+  e = first(3);
+  match e.ds[1].s { Box { v } => { v += [front(e, 8)]; }, _ => {} }
+  assert(found(e, 2) == "1 [{{a:1,l:1}}] [1,8] t1 2, 4", "a row in front: {found(e, 2)}");
+}
+
+fn test_a_text_is_added_to() {
+  e = first(3);
+  if e.ds[1]!.s is Box { t } { t += "-{grow(e, 8)}"; assert(t == "t1-8", "the capture: {t}"); }
+  assert(found(e, 1) == "1 [{{a:1,l:1}}] [1] t1-8 2, 43", "grown: {found(e, 1)}");
+
+  e = first(3);
+  match e.ds[1]!.s { Box { t } => { t += "x{cut(e, 8)}"; }, _ => {} }
+  assert(found(e, 0) == "1 [{{a:1,l:1}}] [1] t1x8 2, 2", "the row before it removed: {found(e, 0)}");
+}
+
+fn test_a_field_and_an_element_are_written() {
+  e = first(3);
+  if e.ds[1]!.s is Box { r } { r.l = grow(e, 8); assert(r.l == 8, "the capture: {r}"); }
+  assert(found(e, 1) == "1 [{{a:1,l:1}}] [1] t1 8, 43", "a field: {found(e, 1)}");
+
+  e = first(3);
+  if e.ds[1].s is Box { r } { r.l += front(e, 8); }
+  assert(found(e, 2) == "1 [{{a:1,l:1}}] [1] t1 10, 4", "added to: {found(e, 2)}");
+
+  e = first(3);
+  match e.ds[1]!.s { Box { c } => { c[0] = R { a: 7, l: cut(e, 8) }; }, _ => {} }
+  assert(found(e, 0) == "1 [{{a:7,l:8}}] [1] t1 2, 2", "an element: {found(e, 0)}");
+}
+
+// The move is written in the statement, and a loop comes back to it.
+fn test_a_move_in_the_statement_itself() {
+  e = first(3);
+  if e.ds[1]!.s is Box { v } { for q in 0..3 { v += [{ e.ds.insert(0, d(50 + q)); q }]; } }
+  assert(found(e, 4) == "1 [{{a:1,l:1}}] [1,0,1,2] t1 2, 6", "three times: {found(e, 4)}");
+}
+
+// The name that was written stays the element's for the next statement; another capture of the pattern ended with the
+// move and keeps what it matched.
+fn test_a_second_statement_finds_the_element_again() {
+  e = first(3);
+  if e.ds[1]!.s is Box { c, v } {
+    v += [front(e, 8)];
+    v += [grow(e, 9)];
+    assert("{v}" == "[1,8,9]" && "{c}" == "[{{a:1,l:1}}]", "the captures: {v} {c}");
+  }
+  assert(found(e, 2) == "1 [{{a:1,l:1}}] [1,8,9] t1 2, 44", "both: {found(e, 2)}");
+}
+
+fn test_the_element_itself_is_removed_or_renewed() {
+  e = first(3);
+  if e.ds[1]!.s is Box { c } {
+    c += [R { a: 7, l: gone(e, 8) }];
+    assert("{c[0]!}" == "{{a:1,l:1}}", "the capture keeps what it matched: {c}");
+  }
+  assert(found(e, 0) == "0 [{{a:0,l:1}}] [0] t0 2, 2" && e.ds[1]!.id == 2, "removed: {found(e, 0)}");
+
+  e = first(3);
+  match e.ds[1]!.s { Box { r } => { r.l = renew(e, 8); assert(r.a == 1, "the capture: {r}"); }, _ => {} }
+  assert(found(e, 1) == "60 [{{a:60,l:1}}] [60] t60 2, 3", "renewed: {found(e, 1)}");
+}
+
+// A link bound through the capture names the element's place, and what is written through the link goes there.
+fn test_a_link_is_bound_through_the_capture() {
+  e = first(3);
+  if e.ds[1]!.s is Box { c } { r = &c[front(e, 0)]!; r.l = 9; }
+  assert(found(e, 2) == "1 [{{a:1,l:9}}] [1] t1 2, 4", "a record: {found(e, 2)}");
+
+  e = first(3);
+  match e.ds[1].s { Box { v } => { n = &v[grow(e, 0)]!; n = 9; }, _ => {} }
+  assert(found(e, 1) == "1 [{{a:1,l:1}}] [9] t1 2, 43", "a number: {found(e, 1)}");
+}
+
+// A link to a whole list, by the path written out and through a capture.
+struct L { vs: vector<integer> }
+enum Held { Empty, Some { ls: vector<L> } }
+struct N { id: integer, own: vector<L>, held: Held }
+struct T { ns: vector<N> }
+
+fn n(i: integer) -> N { N { id: i, own: [L { vs: [i] }], held: Some { ls: [L { vs: [i] }] } } }
+fn ahead(t: T, x: integer) -> integer { t.ns.insert(0, n(8)); x }
+fn shown(t: T) -> text { "{[for x in t.ns { "{x.id} {x.own} {x.held}" }]}" }
+
+fn test_a_link_to_a_whole_list() {
+  t = T { ns: [n(5)] };
+  l = &t.ns[0].own[ahead(t, 0)].vs;
+  l += [9];
+  other = "8 [{{vs:[8]}}] Some {{ls:[{{vs:[8]}}]}}";
+  assert(shown(t) == "{[other, "5 [{{vs:[5,9]}}] Some {{ls:[{{vs:[5]}}]}}"]}", "by its path: {shown(t)}");
+
+  t = T { ns: [n(5)] };
+  if t.ns[0].held is Some { ls } { k = &ls[ahead(t, 0)].vs; k += [9]; }
+  assert(shown(t) == "{[other, "5 [{{vs:[5]}}] Some {{ls:[{{vs:[5,9]}}]}}"]}", "through a capture: {shown(t)}");
+}
