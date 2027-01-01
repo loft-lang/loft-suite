@@ -1,0 +1,116 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// @FR-G-Hold, @FR-H-Drop, @FR-H-DropOnce, @FR-H-FreeTwice — a generator that is left at a `yield` releases what it holds
+// there, hook included, and nothing of a block that has ended: neither again, nor as what a later local put in
+// its place.
+//
+// Axes this file MOVES:  what the ended block held (a tuple written there, a tuple from a call, a tuple another generator
+//                        gave, a step taken by name, a list in a tuple, a plain record); what follows it (a plain `yield`,
+//                        a block whose tuple has the same size, a block with a tuple or a record of its own, the same
+//                        name again); the block (a block, a loop, a walk, an `if`); where the walk stops (at each
+//                        `yield`, and not at all).
+// Axes it HOLDS FIXED:   the walk stops by `break`; the hook records its number; records made after the stops are
+//                        read at the end.
+//
+// @catches: LOFT_NO_STOP_OWN_SLOT
+// @falsified-at: eae5f7867a — interpreted, `test_tuples_of_another_generator` and `test_a_plain_record` miss the hook of the
+//   step they stop at.  With the switch each of the four tests on hooks fails, and the compiled run does not end.
+// CHANNEL: the log that the hooks write; a store freed twice.
+// WITNESS: `{ s = D { … }; yield s.n; } yield 5;` left at its first step logs nothing.
+// HOLDS: `3688-a-generator-left-early-releases-what-its-tuples-hold.loft` holds tuples of the outermost block.
+// @ARMED: LOFT_POISON=1 LOFT_LEAK_CHECK=1 LOFT_NATIVE_LEAK_CHECK=1 LOFT_STRICT_STORES=1
+
+struct R { a: integer }
+struct Log { s: text }
+struct D { n: integer, log: reference<Log> }
+operator drop(self: D) { self.log.s += "d{self.n} "; }
+
+fn mk(k: integer) -> (R, integer) { (R { a: k }, k) }
+fn source(k: integer, g: reference<Log>) -> iterator<(D, integer)> { for i in 0..2 { yield (D { n: k * 10 + i, log: g }, i); } }
+
+// Leaves `h(n, g)` at its step `n`, for each step and once after the last; what was read, then the hooks.
+fn stops(h: fn(integer, reference<Log>) -> iterator<integer>, steps: integer) -> text {
+  g = Log { s: "" };
+  out = "";
+  for n in 1..steps + 2 {
+    i = 0;
+    for v in h(n, g) { i += 1; if i == n { out += "{v} "; break; } }
+  }
+  others = [for i in 1..4 { R { a: i } }];
+  "{out}| {g.s}| {others[0]!.a}{others[2]!.a}"
+}
+
+fn written(k: integer, g: reference<Log>) -> iterator<integer> { { s = (D { n: k, log: g }, k); yield s.0.n; } yield 5; yield 6; }
+fn same_size(k: integer, g: reference<Log>) -> iterator<integer> {
+  { s = (D { n: k, log: g }, k); yield s.0.n; }
+  { u = (7000001 + k, 7000002 + k, 3); yield u.0; yield u.1 + u.2; }
+}
+fn of_their_own(k: integer, g: reference<Log>) -> iterator<integer> {
+  { s = (D { n: k, log: g }, k); yield s.0.n; }
+  { t = (D { n: k + 10, log: g }, k); yield t.0.n; yield 6; }
+}
+fn same_name(k: integer, g: reference<Log>) -> iterator<integer> {
+  { s = (D { n: k, log: g }, k); yield s.0.n; }
+  s = (D { n: k + 10, log: g }, k);
+  yield s.0.n;
+  yield 6;
+}
+fn from_a_call(k: integer, g: reference<Log>) -> iterator<integer> {
+  g.s += "c ";
+  { s = mk(k); yield s.0.a; }
+  { l = ([k, 2], k); yield len(l.0); }
+  yield 6;
+}
+fn in_a_loop(k: integer, g: reference<Log>) -> iterator<integer> { for i in 0..2 { s = (D { n: i, log: g }, k); yield s.0.n; } yield 6; }
+fn in_an_if(k: integer, g: reference<Log>) -> iterator<integer> {
+  if k > 0 { s = (D { n: k, log: g }, "t{k}"); yield s.0.n; }
+  { u = (1, 2, 3, 4, 5); yield u.0; yield u.4; }
+}
+
+fn test_a_written_tuple() {
+  assert(stops(written, 3) == "1 5 6 | d1 d2 d3 d4 | 13", "a plain yield {stops(written, 3)}");
+  assert(stops(same_size, 3) == "1 7000003 7000008 | d1 d2 d3 d4 | 13", "a tuple of the same size {stops(same_size, 3)}");
+  assert(stops(of_their_own, 3) == "1 12 6 | d1 d2 d12 d3 d13 d4 d14 | 13", "two blocks {stops(of_their_own, 3)}");
+  assert(stops(same_name, 3) == "1 12 6 | d1 d2 d12 d3 d13 d4 d14 | 13", "one name {stops(same_name, 3)}");
+}
+
+fn test_other_blocks() {
+  assert(stops(from_a_call, 3) == "1 2 6 | c c c c | 13", "a call, a list {stops(from_a_call, 3)}");
+  assert(stops(in_a_loop, 3) == "0 1 6 | d0 d0 d1 d0 d1 d0 d1 | 13", "a loop {stops(in_a_loop, 3)}");
+  assert(stops(in_an_if, 3) == "1 1 5 | d1 d2 d3 d4 | 13", "an if {stops(in_an_if, 3)}");
+}
+
+fn a_walk(k: integer, g: reference<Log>) -> iterator<integer> { { for x in source(k, g) { yield x.0.n; } } yield 5; }
+fn two_steps(k: integer, g: reference<Log>) -> iterator<integer> {
+  c = source(k, g);
+  { x = c#next; yield x.0.n; }
+  { x = c#next; yield x.0.n; }
+  yield 6;
+}
+
+fn test_tuples_of_another_generator() {
+  assert(stops(a_walk, 3) == "10 21 5 | d10 d20 d21 d30 d31 d40 d41 | 13", "a walk {stops(a_walk, 3)}");
+  assert(stops(two_steps, 3) == "10 21 6 | d10 d20 d21 d30 d31 d40 d41 | 13", "steps {stops(two_steps, 3)}");
+}
+
+fn a_record(k: integer, g: reference<Log>) -> iterator<integer> {
+  { s = D { n: k, log: g }; yield s.n; }
+  { t = D { n: k + 10, log: g }; yield t.n; yield 6; }
+  yield 7;
+}
+
+fn test_a_plain_record() {
+  assert(stops(a_record, 4) == "1 12 6 7 | d1 d2 d12 d3 d13 d4 d14 d5 d15 | 13", "records {stops(a_record, 4)}");
+}
+
+// loft#3714 — the channel is the count of texts that a runner keeps (the loft VM's), as the store checks see none.
+fn texts(k: integer, g: reference<Log>) -> iterator<integer> {
+  { s = ("abc{k}", (k, "de{k}")); yield len(s.0) + len(s.1.1); }
+  { t = ("x{k}", 1); g.s += t.0; yield len(t.0); }
+  { u = (1, 2, 3, 4, 5, 6, 7, 8); yield u.0 + u.7; }
+}
+
+fn test_texts_in_a_tuple() {
+  assert(stops(texts, 3) == "7 2 9 | x2x3x4| 13", "texts {stops(texts, 3)}");
+}
