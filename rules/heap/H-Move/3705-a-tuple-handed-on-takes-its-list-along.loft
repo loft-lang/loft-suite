@@ -1,0 +1,81 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// @FR-H-Move, @FR-H-DropOnce, @FR-G-Own — a tuple that is put into a list, a field or the function's answer takes what it holds
+// along, a list whose items have a drop hook too: each hook runs once, where the new holder ends, and on a turn that
+// does not hand the tuple on it runs at the end of that turn.  What an overwritten field held runs no hook
+// (@FR-H-Drop-Not).
+//
+// Axes this file MOVES:  the member with the hook (a record, a list of them); where the tuple comes from (a generator's step,
+//                        a literal with a call); where it goes (an append, a list literal, a list built from the walk, a
+//                        field, a field written again, a return in a loop); on every turn or on one.
+// Axes it HOLDS FIXED:   the tuple is a local of two members; it is not read after it is handed on.
+//
+// @catches: LOFT_NO_STEP_LIST_HOOK
+// @caught-by: LOFT_NO_TUPLE_COLLECT_MOVE — the tuples with a record are refused
+// @falsified-at: eae5f7867a — the file is refused on both backends, for the tuples with a record.
+// CHANNEL: the compile; the log that the hooks write.
+// WITNESS: `l += [t]` of a tuple with a droppable record is refused; with the first switch the turn that does not hand
+//   its tuple on runs no hook.
+// HOLDS: `1645-a-tuple-rebound-or-moved-in-an-arm-releases-each-member-once.loft` holds tuples moved whole between names.
+// @ARMED: LOFT_POISON=1 LOFT_LEAK_CHECK=1 LOFT_NATIVE_LEAK_CHECK=1 LOFT_STRICT_STORES=1
+
+struct Log { s: text }
+struct D { n: integer, log: reference<Log> }
+operator drop(self: D) { self.log.s += "d{self.n} "; }
+struct H { p: (vector<D>, integer) }
+struct K { p: (D, integer) }
+
+fn mk(k: integer, g: reference<Log>) -> vector<D> { [D { n: k, log: g }] }
+fn rec(k: integer, g: reference<Log>) -> D { D { n: k, log: g } }
+fn lists(g: reference<Log>) -> iterator<(vector<D>, integer)> { for i in 1..4 { yield ([D { n: i, log: g }], i); } }
+fn singles(g: reference<Log>) -> iterator<(D, integer)> { for i in 1..4 { yield (D { n: i, log: g }, i); } }
+
+fn appended(g: reference<Log>) { l: vector<(vector<D>, integer)> = []; for t in lists(g) { l += [t]; } g.s += "l{len(l)} "; }
+fn appended_once(g: reference<Log>) { l: vector<(vector<D>, integer)> = []; for t in lists(g) { if t.1 == 2 { l += [t]; } } g.s += "l{len(l)} "; }
+fn built(g: reference<Log>) { l = [for t in lists(g) { t }]; g.s += "l{len(l)} "; }
+fn in_a_literal(g: reference<Log>) { t = (mk(1, g), 1); l = [t]; g.s += "l{len(l)} "; }
+fn into_a_field(g: reference<Log>) { t = (mk(1, g), 1); h = H { p: t }; g.s += "h{h.p.1} "; }
+fn over_a_field(g: reference<Log>) { h = H { p: (mk(9, g), 9) }; for t in lists(g) { h.p = t; } g.s += "h{h.p.1} "; }
+fn returned(g: reference<Log>) -> (vector<D>, integer) { for t in lists(g) { if t.1 == 2 { return t; } } ([], 0) }
+
+fn record_appended(g: reference<Log>) { l: vector<(D, integer)> = []; for t in singles(g) { l += [t]; } g.s += "l{len(l)} "; }
+fn record_into_a_field(g: reference<Log>) { t = (rec(1, g), 1); k = K { p: t }; g.s += "k{k.p.1} "; }
+fn record_over_a_field(g: reference<Log>) { k = K { p: (rec(9, g), 9) }; t = (rec(1, g), 1); k.p = t; g.s += "k{k.p.1} "; }
+fn record_returned(g: reference<Log>) -> (D, integer) { for t in singles(g) { if t.1 == 2 { return t; } } (rec(9, g), 0) }
+
+fn run(w: integer) -> text {
+  g = Log { s: "" };
+  if w == 0 { appended(g); }
+  if w == 1 { appended_once(g); }
+  if w == 2 { built(g); }
+  if w == 3 { in_a_literal(g); }
+  if w == 4 { into_a_field(g); }
+  if w == 5 { over_a_field(g); }
+  if w == 6 { u = returned(g); g.s += "u{u.1} "; }
+  if w == 7 { record_appended(g); }
+  if w == 8 { record_into_a_field(g); }
+  if w == 9 { record_over_a_field(g); }
+  if w == 10 { u = record_returned(g); g.s += "u{u.1} "; }
+  g.s
+}
+
+fn test_into_a_list() {
+  assert(run(0) == "l3 d1 d2 d3 ", "appended {run(0)}");
+  assert(run(1) == "d1 d3 l1 d2 ", "on one turn {run(1)}");
+  assert(run(2) == "l3 d1 d2 d3 ", "built {run(2)}");
+  assert(run(3) == "l1 d1 ", "a literal {run(3)}");
+  assert(run(7) == "l3 d1 d2 d3 ", "records {run(7)}");
+}
+
+fn test_into_a_field() {
+  assert(run(4) == "h1 d1 ", "a field {run(4)}");
+  assert(run(5) == "h3 d3 ", "a field written again {run(5)}");
+  assert(run(8) == "k1 d1 ", "a record {run(8)}");
+  assert(run(9) == "k1 d1 ", "a record written again {run(9)}");
+}
+
+fn test_out_of_the_function() {
+  assert(run(6) == "d1 u2 d2 ", "returned {run(6)}");
+  assert(run(10) == "d1 u2 d2 ", "a record returned {run(10)}");
+}
