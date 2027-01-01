@@ -1,0 +1,137 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// A copy of a record keeps its value when a PART of the original is written through another name
+// (`@FR-R-CopyView`, `@FR-R-GenInline`, `@FR-B-Copy`, loft#3686).
+//
+// AXES MOVED: the part (an inner record, one inside that, an element of a list, a list, the
+//   payload of an enum, a field that may be absent, a field behind a `&` link); the write (here,
+//   in a function handed the part, through a captured name); what the copy is (a bind, the item of
+//   a generator, the item of a filter).
+// AXES HELD: the original is the first element of a list of the caller; the copy is read once,
+//   after the write; the write puts 9.
+//
+// @falsified-at: 0a1dcdde88 — interpret and native: test_a_bind and test_a_link read the 9 that
+//   was written; native also in test_a_generator_and_a_filter.
+// CHANNEL: the assertions.
+// ARMED: every routine adds what the original reads after the write, so a write that went nowhere
+//   fails as well.
+// WITNESS: the copy differs from 9 in every part.
+// HOLDS: `LOFT_NO_COPY_VIEW=1` with `LOFT_NO_GEN_INLINE=1` answers the same.
+
+struct Deep { q: integer }
+struct Inner { k: integer, d: Deep }
+enum Kind { Plain, Full { w: integer } }
+struct Outer { inner: Inner, z: integer, l: vector<integer>, o: vector<Inner>, m: Inner?, e: Kind, u: (integer, integer) }
+
+fn inner(k: integer, q: integer) -> Inner { Inner { k: k, d: Deep { q: q } } }
+fn made() -> vector<Outer> {
+  [Outer { inner: inner(1, 2), z: 3, l: [4], o: [inner(5, 6)], m: inner(7, 8), e: Full { w: 2 }, u: (1, 2) }]
+}
+fn set_inner(x: Inner) { x.k = 9; }
+fn set_deep(x: Deep) { x.q = 9; }
+fn set_list(x: vector<integer>) { x[0] = 9; }
+fn set_link(x: &integer) { x = 9; }
+fn weight(e: Kind) -> integer { match e { Full { w } => w, _ => 0 } }
+fn give(v: vector<Outer>) -> iterator<Outer> { for o in v { yield o; } }
+
+fn bind_inner(v: vector<Outer>, x: Inner) -> integer { a = v[0]!; t = a; x.k = 9; t.inner.k * 10 + v[0]!.inner.k }
+fn bind_inner_call(v: vector<Outer>, x: Inner) -> integer { a = v[0]!; t = a; set_inner(x); t.inner.k * 10 + v[0]!.inner.k }
+fn bind_deep(v: vector<Outer>, x: Deep) -> integer { a = v[0]!; t = a; x.q = 9; t.inner.d.q * 10 + v[0]!.inner.d.q }
+fn bind_deep_of(v: vector<Outer>, x: Inner) -> integer { a = v[0]!; t = a; set_deep(x.d); t.inner.d.q * 10 + v[0]!.inner.d.q }
+fn bind_list(v: vector<Outer>, x: vector<integer>) -> integer { a = v[0]!; t = a; set_list(x); t.l[0]! * 10 + v[0]!.l[0]! }
+fn bind_element(v: vector<Outer>, x: Inner) -> integer { a = v[0]!; t = a; x.k = 9; t.o[0]!.k * 10 + v[0]!.o[0]!.k }
+fn bind_maybe(v: vector<Outer>, x: Inner) -> integer { a = v[0]!; t = a; x.k = 9; t.m!.k * 10 + v[0]!.m!.k }
+fn bind_enum(v: vector<Outer>, x: Kind) -> integer {
+  a = v[0]!;
+  t = a;
+  if x is Full { w } { x.w = 9; }
+  weight(t.e) * 10 + weight(v[0]!.e)
+}
+
+fn test_a_bind() {
+  v = made();
+  assert(bind_inner(v, v[0]!.inner) == 19, "a part written here");
+  v = made();
+  assert(bind_inner_call(v, v[0]!.inner) == 19, "a part written by a function");
+  v = made();
+  assert(bind_deep(v, v[0]!.inner.d) == 29, "a part of a part");
+  v = made();
+  assert(bind_deep_of(v, v[0]!.inner) == 29, "a part of a part, handed on");
+  v = made();
+  assert(bind_list(v, v[0]!.l) == 49, "a list in the record");
+  v = made();
+  assert(bind_element(v, v[0]!.o[0]!) == 59, "an element of a list in the record");
+  v = made();
+  assert(bind_maybe(v, v[0]!.m!) == 79, "a part that may be absent");
+  v = made();
+  assert(bind_enum(v, v[0]!.e) == 29, "the payload of an enum in the record");
+}
+
+fn item_inner(v: vector<Outer>, x: Inner) -> integer {
+  n = 0;
+  for t in give(v) {
+    x.k = 9;
+    n = n * 100 + t.inner.k * 10 + v[0]!.inner.k;
+  }
+  n
+}
+fn item_deep(v: vector<Outer>, x: Deep) -> integer {
+  n = 0;
+  for t in give(v) {
+    set_deep(x);
+    n = n * 100 + t.inner.d.q * 10 + v[0]!.inner.d.q;
+  }
+  n
+}
+fn kept_inner(v: vector<Outer>, x: Inner) -> integer {
+  n = 0;
+  for t in v.filter(|o| { o.z > 0 }) {
+    x.k = 9;
+    n = n * 100 + t.inner.k * 10 + v[0]!.inner.k;
+  }
+  n
+}
+
+fn test_a_generator_and_a_filter() {
+  v = made();
+  assert(item_inner(v, v[0]!.inner) == 19, "the item of a generator");
+  v = made();
+  assert(item_deep(v, v[0]!.inner.d) == 29, "the item of a generator, a part of a part");
+  v = made();
+  assert(kept_inner(v, v[0]!.inner) == 19, "the item of a filter");
+}
+
+fn link_here(v: vector<Outer>, x: &integer) -> integer { a = v[0]!; t = a; x = 9; t.z * 10 + v[0]!.z }
+fn link_call(v: vector<Outer>, x: &integer) -> integer { a = v[0]!; t = a; set_link(x); t.z * 10 + v[0]!.z }
+fn link_tuple(v: vector<Outer>, x: &(integer, integer)) -> integer { a = v[0]!; t = a; x = (9, 9); t.u.1 * 10 + v[0]!.u.1 }
+fn link_member(v: vector<Outer>, x: &(integer, integer)) -> integer { a = v[0]!; t = a; x.0 = 9; t.u.0 * 10 + v[0]!.u.0 }
+
+fn test_a_link() {
+  v = made();
+  p = &v[0]!;
+  z = &p.z;
+  assert(link_here(v, z) == 39, "a field written through a link");
+  w = made();
+  r = &w[0]!;
+  y = &r.z;
+  assert(link_call(w, y) == 39, "a field written through a link, by a function");
+  u = made();
+  s = &u[0]!;
+  d = &s.u;
+  assert(link_tuple(u, d) == 29, "a tuple written through a link");
+  q = made();
+  c = &q[0]!;
+  g = &c.u;
+  assert(link_member(q, g) == 19, "a member of a tuple written through a link");
+}
+
+fn test_a_captured_name() {
+  v = made();
+  p = &v[0]!;
+  i = &p.inner;
+  set = fn() { i.k = 9; };
+  a = v[0]!;
+  t = a;
+  set();
+  assert(t.inner.k * 10 + v[0]!.inner.k == 19, "a part written through a captured name");
+}
