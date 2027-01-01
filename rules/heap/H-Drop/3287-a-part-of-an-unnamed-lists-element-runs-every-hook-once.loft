@@ -1,0 +1,231 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-H-Drop` — a part of an element of a list no name holds (`bags(1)[0]!.l`) keeps that list
+// until the walk over the part, or the local bound to it, is done; then every record in it runs its hook
+// once.  The list a call answered was held in a temporary the release pass did not count as an owner, so
+// its records went without a hook.
+//
+// Axes it MOVES: what answers the list (a call, a `!`, a `??` taking either side, a branch, a `match`, a block, a function value,
+// a field of a call's record, a list in a list), what reads the part (a loop, a range, `rev`, a
+// comprehension, a bind, `len`, a write to the record), how the loop is left (its end, `break`,
+// `continue`, `return`), and what stands around it (nothing, a loop, another such walk, a branch).
+// `field_of_a_record` notes no `end`: when the hooks of a record a call answers run is another cell's.
+// Axes it HOLDS FIXED: a list of records with a `vector` of droppable records beside a number.
+//
+// Each trace is the ids read, `dN` where record N runs its hook, `end` after the statement's scope.
+//
+// Cross-backend; `main` runs every cell so the leak gate reads the file.
+//
+// @falsified-at: f5688e67f3 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 1 assertion failures -> 0
+// @catches: LOFT_NO_ANSWER_HOLDER — the list is held by a temporary nobody owns: its records run no hook.
+// CHANNEL: value (the trace), and the interpreter's own stop in the forms with a choice.
+// ARMED: nothing to arm.
+// WITNESS: `walk` traces `1,2,end`.
+// HOLDS: `field_of_a_record`, whose hooks ran before.
+fn trace_path() -> text { return "loft_unnamed_list_part_trace.tmp"; }
+
+fn note(s: text) {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  if cur != "" { cur += ","; }
+  cur += s;
+  bytes: vector<u8> = [];
+  for c in cur { bytes += [c as u8 ?? 0]; }
+  if !write_bytes(trace_path(), bytes) { println("trace write failed"); }
+}
+
+fn drain() -> text {
+  f = file(trace_path());
+  cur = f.content() ?? "";
+  empty: vector<u8> = [];
+  if !write_bytes(trace_path(), empty) { println("trace clear failed"); }
+  return cur;
+}
+
+struct Res { n: integer }
+struct Bag { l: vector<Res>, n: integer }
+struct Shelf { v: vector<Bag> }
+operator drop(self: Res) { note("d{self.n}"); }
+
+fn bags(n: integer) -> vector<Bag> { [Bag { l: [Res { n: n }, Res { n: n + 1 }], n: n }] }
+fn two_bags() -> vector<Bag> { [Bag { l: [Res { n: 1 }], n: 0 }, Bag { l: [Res { n: 2 }], n: 1 }] }
+fn maybe(n: integer) -> vector<Bag>? { if n > 0 { bags(n) } else { null } }
+fn shelf(n: integer) -> Shelf { Shelf { v: bags(n) } }
+fn deep(n: integer) -> vector<vector<vector<Res>>> { [[[Res { n: n }]]] }
+
+fn walk() {
+  for x in bags(1)[0]!.l { note("{x.n}"); }
+  note("end");
+}
+
+fn other_elements_go_too() {
+  for x in two_bags()[1]!.l { note("{x.n}"); }
+  note("end");
+}
+
+fn checked() {
+  for x in maybe(1)![0]!.l { note("{x.n}"); }
+  note("end");
+}
+
+fn default_not_taken() {
+  for x in (maybe(1) ?? bags(7))[0]!.l { note("{x.n}"); }
+  note("end");
+}
+
+fn default_taken() {
+  for x in (maybe(0) ?? bags(7))[0]!.l { note("{x.n}"); }
+  note("end");
+}
+
+fn branch() {
+  c = 1; for x in (if c > 0 { bags(1) } else { bags(5) })[0]!.l { note("{x.n}"); }
+  note("end");
+}
+
+fn branch_other() {
+  c = 0; for x in (if c > 0 { bags(1) } else { bags(5) })[0]!.l { note("{x.n}"); }
+  note("end");
+}
+
+fn matched() {
+  c = 1; for x in (match c { 1 => bags(1), _ => bags(5) })[0]!.l { note("{x.n}"); }
+  note("end");
+}
+
+fn a_block() {
+  for x in { k = 3; bags(k) }[0]!.l { note("{x.n}"); }
+  note("end");
+}
+
+fn an_element() {
+  { c = 1; r = (if c > 0 { bags(1) } else { bags(5) })[0]!.l[1]!; note("{r.n}"); }
+  note("end");
+}
+
+fn left_when_absent() {
+  for x in (bags(1)[0] ?? return).l { note("{x.n}"); }
+  note("end");
+}
+
+fn function_value() {
+  f = bags; for x in f(1)[0]!.l { note("{x.n}"); }
+  note("end");
+}
+
+fn field_of_a_record() {
+  for x in shelf(1).v[0]!.l { note("{x.n}"); }
+}
+
+fn list_in_a_list() {
+  for x in deep(1)[0]![0]! { note("{x.n}"); }
+  note("end");
+}
+
+fn range() {
+  for x in bags(1)[0]!.l[1..2] { note("{x.n}"); }
+  note("end");
+}
+
+fn reversed() {
+  for x in rev(bags(1)[0]!.l) { note("{x.n}"); }
+  note("end");
+}
+
+fn written_through() {
+  for x in bags(1)[0]!.l { x.n += 8; note("{x.n}"); }
+  note("end");
+}
+
+fn stops() {
+  for x in bags(1)[0]!.l { note("{x.n}"); break; }
+  note("end");
+}
+
+fn leaves() {
+  for x in bags(1)[0]!.l { note("{x.n}"); return; }
+}
+
+fn skips_and_stops() {
+  for i in 1..3 { for x in bags(i * 10)[0]!.l { if i == 1 { continue; } note("{x.n}"); break; } }
+  note("end");
+}
+
+fn each_pass() {
+  for i in 1..3 { for x in bags(i * 10)[0]!.l { note("{x.n}"); } note("p"); }
+  note("end");
+}
+
+fn one_in_another() {
+  for x in bags(1)[0]!.l { for y in bags(x.n * 10)[0]!.l { note("{y.n}"); } }
+  note("end");
+}
+
+fn one_after_another() {
+  for x in bags(1)[0]!.l { note("{x.n}"); } for x in bags(3)[0]!.l { note("{x.n}"); }
+  note("end");
+}
+
+fn bound() {
+  { l = bags(1)[0]!.l; note("{len(l)}"); }
+  note("end");
+}
+
+fn check(name: text, want: text) {
+  got = drain();
+  assert(got == want, "{name}: {got} for {want}");
+}
+
+fn main() {
+  _ = drain();
+  walk();
+  check("walk", "1,2,d1,d2,end");
+  other_elements_go_too();
+  check("other_elements_go_too", "2,d1,d2,end");
+  checked();
+  check("checked", "1,2,d1,d2,end");
+  default_not_taken();
+  check("default_not_taken", "1,2,d1,d2,end");
+  default_taken();
+  check("default_taken", "7,8,d7,d8,end");
+  branch();
+  check("branch", "1,2,d1,d2,end");
+  branch_other();
+  check("branch_other", "5,6,d5,d6,end");
+  matched();
+  check("matched", "1,2,d1,d2,end");
+  a_block();
+  check("a_block", "3,4,d3,d4,end");
+  an_element();
+  check("an_element", "2,d1,d2,end");
+  left_when_absent();
+  check("left_when_absent", "1,2,d1,d2,end");
+  function_value();
+  check("function_value", "1,2,d1,d2,end");
+  field_of_a_record();
+  check("field_of_a_record", "1,2,d1,d2");
+  list_in_a_list();
+  check("list_in_a_list", "1,d1,end");
+  range();
+  check("range", "2,d1,d2,end");
+  reversed();
+  check("reversed", "2,1,d1,d2,end");
+  written_through();
+  check("written_through", "9,10,d9,d10,end");
+  stops();
+  check("stops", "1,d1,d2,end");
+  leaves();
+  check("leaves", "1,d1,d2");
+  skips_and_stops();
+  check("skips_and_stops", "d10,d11,20,d20,d21,end");
+  each_pass();
+  check("each_pass", "10,11,d10,d11,p,20,21,d20,d21,p,end");
+  one_in_another();
+  check("one_in_another", "10,11,d10,d11,20,21,d20,d21,d1,d2,end");
+  one_after_another();
+  check("one_after_another", "1,2,d1,d2,3,4,d3,d4,end");
+  bound();
+  check("bound", "2,d1,d2,end");
+  if !delete(trace_path()).ok() { println("trace delete failed"); }
+}
