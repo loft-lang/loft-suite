@@ -1,0 +1,66 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-R-CopyView`, `@FR-F-Ret`, `@FR-H-FreeOnce` — `q = f(a)` is a copy of what `f` answered.
+// Where `f` answers a part of `a` and `q` is only read, `q` may name that part, and only while
+// `a` lives and nobody writes it (loft#3683).
+//
+// Axes it MOVES: what the call answers (a part of one argument, of one of two, a copy made before
+// a release that writes the part), what its argument is (a name, another call, a value made for
+// the call), and what happens before the last read (a write, a growth, a new value for either
+// argument, a later turn of a loop, the same record given twice, the bind stored).
+//
+// @falsified-at: none — no build in history answered this wrong; one made for the check, which names
+//   the part without asking what is written, reads 50 where 1 stood.
+//   CHANNEL: assertion, and the leak check for a value let go twice or never.
+//   WITNESS: `written after, got 5050` for 150.
+//   HOLDS: the calls with no write.
+//   ARMED: the routines that write read the source after the write too.
+
+struct Q { z: integer, t: text }
+struct H { q: Q, n: vector<Q> }
+
+fn mh(z: integer) -> H { H { q: Q { z: z, t: "t{z}" }, n: [Q { z: z + 1, t: "u" }] } }
+fn part(h: H) -> Q { h.q }
+fn same(q: Q) -> Q { q }
+fn at(h: H, i: integer) -> Q { h.n[i]! }
+fn pick(a: H, b: H, c: boolean) -> Q { if c { a.q } else { b.q } }
+fn grow(h: H) { h.n += [Q { z: 9, t: "g" }]; }
+
+fn written(h: H) -> text { q = part(h); h.q = Q { z: 50, t: "n" }; "{q.z}{h.q.z}" }
+fn grown(h: H) -> text { q = h.n[0]!; r = q; grow(h); "{r.z}{len(h.n)}" }
+fn replaced() -> text { a = mh(1); b = mh(2); q = pick(a, b, true); a = mh(7); "{q.z}{a.q.z}{b.q.z}" }
+fn replaced_after() -> text { a = mh(1); b = mh(2); q = pick(a, b, false); s = "{q.z}"; a = mh(7); s + "{a.q.z}" }
+fn one_of_two(a: H, b: H) -> text { q = pick(a, b, false); a.q.z = 30; "{q.z}{b.q.z}" }
+fn in_turns() -> text { s = ""; h = mh(1); for i in 0..3 { q = part(h); if i == 1 { h = mh(8); } s += "{q.z}"; } s }
+fn stored(h: H) -> text { q = part(h); v = [q]; h.q.z = 40; "{v[0]!.z}{q.z}" }
+fn named_again(h: H) -> text { q = part(h); k = q; h.q.z = 41; "{k.z}" }
+
+fn test_a_write_is_not_seen() {
+  m = mh(6);
+  assert(written(mh(1)) == "150", "written after, got {written(mh(1))}");
+  assert(grown(mh(1)) == "22", "grown after, got {grown(mh(1))}");
+  assert(replaced() == "172", "the argument replaced, got {replaced()}");
+  assert(replaced_after() == "27", "replaced after the last read, got {replaced_after()}");
+  assert(one_of_two(mh(1), mh(2)) == "22", "the other argument written, got {one_of_two(mh(1), mh(2))}");
+  assert(one_of_two(m, m) == "630", "one record given twice, got another answer than 630");
+  assert(in_turns() == "118", "replaced in a later turn, got {in_turns()}");
+  assert(stored(mh(1)) == "11", "stored, got {stored(mh(1))}");
+  assert(named_again(mh(1)) == "1", "a name of the name, got {named_again(mh(1))}");
+}
+
+fn made_for_it() -> text { q = part(mh(3)); r = part(mh(4)); "{q.z}{r.z}{q.t}{r.t}" }
+fn made_in_turns() -> text { s = ""; for i in 0..3 { q = part(mh(i)); r = same(q); s += "{q.z}{r.t}"; } s }
+fn of_another() -> text { s = ""; for i in 0..3 { h = mh(i); q = same(part(h)); r = at(h, 0); s += "{q.z}{r.z}"; } s }
+fn in_one(h: H) -> text { "{same(part(h)).z}{same(at(h, 0)).z}{part(h).z}{at(h, 0).z}" }
+fn deeper(h: H, n: integer) -> text { if n == 0 { return ""; } q = part(h); s = deeper(mh(n * 10), n - 1); "{q.z}{s}{q.t}" }
+fn by_a_value(h: H) -> text { f = part; q = f(h); r = part(h); "{q.z}{r.z}" }
+
+fn test_the_argument_lives_as_long() {
+  assert(made_for_it() == "34t3t4", "made for the call, got {made_for_it()}");
+  assert(made_in_turns() == "0t01t12t2", "made in each turn, got {made_in_turns()}");
+  assert(of_another() == "011223", "the answer of another call, got {of_another()}");
+  assert(in_one(mh(4)) == "4545", "four in one expression, got {in_one(mh(4))}");
+  assert(deeper(mh(5), 2) == "520t20t5", "a function that calls itself, got {deeper(mh(5), 2)}");
+  assert(by_a_value(mh(6)) == "66", "called through a value, got {by_a_value(mh(6))}");
+}
