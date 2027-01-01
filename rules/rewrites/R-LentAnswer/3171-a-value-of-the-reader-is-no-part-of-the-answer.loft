@@ -1,0 +1,80 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-R-LentAnswer`, `@FR-B-Copy` — while an answer is read where its parts lie, the reader writes
+// values of the TYPE of a part: its own, which change nothing, and ones that reach the argument
+// under another name, which the answer must not show (loft#3171).
+//
+// Axes it MOVES: what is written (a number, a list, a record, a text), where it lives (made by the
+// reader, bound from a part, a `&` link, held by a closure in a local, a record or a tuple), and
+// the write (here, by a called function, in the walk over the answer and after the call).
+//
+// @falsified-at: none — it holds on every build so far; with the test "is it a local" in place of
+//   "is it a value of its own" the closure and the link routines would read the 9.
+//   CHANNEL: assertion, on both backends.
+//   WITNESS: 9 where 3 stood.
+//   HOLDS: the sums of a walk that writes its own number, list, record and text.
+//   ARMED: the routines that write the argument read it after the write too.
+
+struct Q { z: integer }
+struct P { k: integer, n: vector<integer>, q: Q }
+struct H { a: P, b: P }
+struct F { f: fn() }
+
+fn mk(k: integer) -> P { P { k: k, n: [k], q: Q { z: k } } }
+fn mh() -> H { H { a: mk(1), b: mk(3) } }
+fn parts(h: H) -> vector<P> { [h.a, h.b] }
+fn set_number(n: &integer) { n = 9; }
+fn set_record(q: Q) { q.z = 9; }
+fn grow(l: vector<integer>) { l += [9]; }
+fn run(f: fn()) { f(); }
+fn run_field(g: F) { g.f(); }
+fn run_member(t: (integer, fn())) { t.1(); }
+fn a_part(h: H) -> Q { h.b.q }
+
+fn own_number(h: H) -> integer { c = 3; s = 0; for p in parts(h) { set_number(c); s = s * 10 + p.k + c; } s }
+fn own_list(h: H) -> integer { l: vector<integer> = []; for p in parts(h) { grow(l); l += [p.k]; } l[1]! * 100 + l[3]! * 10 + len(l) }
+fn own_record(h: H) -> integer { o = Q { z: 0 }; for p in parts(h) { o.z = o.z * 10 + p.q.z; } o.z }
+fn own_record_again(h: H) -> integer { s = 0; for p in parts(h) { o = Q { z: p.k }; set_record(o); s = s * 10 + o.z + p.q.z; } s }
+fn own_text(h: H) -> text { t = ""; for p in parts(h) { t += "{p.k}"; } t }
+
+fn test_values_of_its_own() {
+  h = mh();
+  assert(own_number(h) == 112, "a number, got {own_number(h)}");
+  assert(own_list(h) == 134, "a list, got {own_list(h)}");
+  assert(own_record(h) == 13, "a record, got {own_record(h)}");
+  assert(own_record_again(h) == 112, "a record made in the walk, got {own_record_again(h)}");
+  assert(own_text(h) == "13", "a text, got {own_text(h)}");
+  assert("{h}" == "{mh()}", "the argument is as it was: {h}");
+}
+
+fn test_a_copy_of_a_part() {
+  h = mh();
+  x = parts(h);
+  q = h.b.q;
+  set_record(q);
+  e = a_part(h);
+  set_record(e);
+  l = h.b.n;
+  grow(l);
+  assert("{x[1]!.q.z} {q.z} {e.z} {len(x[1]!.n)} {len(l)}" == "3 9 9 1 2", "got {x[1]!.q.z} {q.z} {e.z} {len(x[1]!.n)} {len(l)}");
+}
+
+fn by_closure(h: H) -> integer { w = &h.b.q; c = fn() { w.z = 9; }; x = parts(h); run(c); x[1]!.q.z }
+fn by_record(h: H) -> integer { w = &h.b.q; g = F { f: fn() { w.z = 9; } }; x = parts(h); run_field(g); x[1]!.q.z }
+fn by_member(h: H) -> integer { w = &h.b.q; t = (1, fn() { w.z = 9; }); x = parts(h); run_member(t); x[1]!.q.z }
+fn by_link(h: H) -> integer { q = &h.b.q; x = parts(h); set_record(q); x[1]!.q.z }
+fn by_link_whole(h: H) -> integer { q = &h.b.q; x = parts(h); q = Q { z: 9 }; x[1]!.q.z }
+
+fn test_a_part_by_another_name() {
+  h = mh(); got = by_closure(h);
+  assert("{got} {h.b.q.z}" == "3 9", "a closure: {got} {h.b.q.z}");
+  h = mh(); got = by_record(h);
+  assert("{got} {h.b.q.z}" == "3 9", "a closure in a record: {got} {h.b.q.z}");
+  h = mh(); got = by_member(h);
+  assert("{got} {h.b.q.z}" == "3 9", "a closure in a tuple: {got} {h.b.q.z}");
+  h = mh(); got = by_link(h);
+  assert("{got} {h.b.q.z}" == "3 9", "a link: {got} {h.b.q.z}");
+  h = mh(); got = by_link_whole(h);
+  assert("{got} {h.b.q.z}" == "3 9", "a whole record by a link: {got} {h.b.q.z}");
+}
