@@ -1,0 +1,149 @@
+// Copyright (c) 2027 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// @FR-H-Move @FR-H-Drop @FR-H-FreeTwice — `v = { v = mk(2); v }`: the block ends in the local
+// it is bound to, so the bind moves nothing, displaces nothing and releases nothing.  Only the
+// binds inside the block release what they replace, each hook once (loft#3732).
+// @falsified-at: eae5f7867a — interpreted 7 of 7 tests fail: three stop on a store that is freed
+//   twice, four on the order or the count of the hooks; native 6 of 7, on the hooks.
+// @catches: LOFT_NO_OWN_TAIL_STATEMENTS
+// CHANNEL: the log of the drop hooks; the store check of the run for the record without a hook.
+// ARMED: every test reads `v` after the bind, and then lets it end.
+// WITNESS: `v = { v }` alone, in `test_nothing_happens`.
+// HOLDS: the order of the hooks, so a list released early shows beside one released twice.
+// AXES moved: a record, a nullable record, a struct that holds one, a list, a tuple; one block, two
+// blocks, a loop, an arm of an `if` and of a `match`,
+// beside a literal or a call.
+
+struct Log { s: text }
+struct D { id: integer, log: reference<Log> }
+operator drop(self: D) { self.log.s += "d{self.id} "; }
+struct Hold { d: D, n: integer }
+struct Plain { n: integer, s: text }
+
+fn plain(i: integer) -> Plain { Plain { n: i, s: "s{i}" } }
+
+fn record(log: Log) { v = D { id: 1, log: log }; v = { v = D { id: 2, log: log }; v }; log.s += "={v.id} "; }
+fn nullable(log: Log) {
+  v: D? = D { id: 1, log: log };
+  v = { v = D { id: 2, log: log }; v };
+  log.s += "={v!.id} ";
+}
+fn holder(log: Log) {
+  v = Hold { d: D { id: 1, log: log }, n: 1 };
+  v = { v = Hold { d: D { id: 2, log: log }, n: 2 }; v };
+  log.s += "={v.n} ";
+}
+fn nested(log: Log) { v = D { id: 1, log: log }; v = { { v = D { id: 2, log: log }; v } }; log.s += "={v.id} "; }
+fn in_a_loop(log: Log) {
+  v = D { id: 1, log: log };
+  for k in 2..4 { v = { v = D { id: k, log: log }; v }; }
+  log.s += "={v.id} ";
+}
+
+fn test_a_record() {
+  log = Log { s: "" };
+  record(log);
+  nullable(log);
+  holder(log);
+  nested(log);
+  assert(log.s == "d1 =2 d2 d1 =2 d2 d1 =2 d2 d1 =2 d2 ", "records {log.s}");
+  log.s = "";
+  in_a_loop(log);
+  assert(log.s == "d1 d2 =3 d3 ", "a loop {log.s}");
+}
+
+fn list(log: Log) { v = [D { id: 1, log: log }]; v = { v = [D { id: 2, log: log }]; v }; log.s += "={v[0]!.id} "; }
+fn grown(log: Log) { v = [D { id: 1, log: log }]; v = { v += [D { id: 2, log: log }]; v }; log.s += "={len(v)} "; }
+fn list_in_a_loop(log: Log) {
+  v = [D { id: 1, log: log }];
+  for k in 2..4 { v = { v = [D { id: k, log: log }]; v }; }
+  log.s += "={v[0]!.id} ";
+}
+
+fn test_a_list() {
+  log = Log { s: "" };
+  list(log);
+  assert(log.s == "d1 =2 d2 ", "a list {log.s}");
+  log.s = "";
+  grown(log);
+  assert(log.s == "=2 d1 d2 ", "a list that grows {log.s}");
+  log.s = "";
+  list_in_a_loop(log);
+  assert(log.s == "d1 d2 =3 d3 ", "a list in a loop {log.s}");
+}
+
+fn pair(log: Log) { v = (D { id: 1, log: log }, 1); v = { v = (D { id: 2, log: log }, 2); v }; log.s += "={v.1} "; }
+
+fn test_a_tuple() {
+  log = Log { s: "" };
+  pair(log);
+  assert(log.s == "d1 =2 d2 ", "a tuple {log.s}");
+}
+
+fn by_if(log: Log, own: boolean) {
+  v = D { id: 1, log: log };
+  v = if own { v = D { id: 2, log: log }; v } else { D { id: 3, log: log } };
+  log.s += "={v.id} ";
+}
+fn by_match(log: Log, k: integer) {
+  v = [D { id: 1, log: log }];
+  v = match k { 1 => { v = [D { id: 2, log: log }]; v }, _ => [D { id: 3, log: log }] };
+  log.s += "={v[0]!.id} ";
+}
+
+fn test_an_arm() {
+  log = Log { s: "" };
+  by_if(log, true);
+  by_if(log, false);
+  assert(log.s == "d1 =2 d2 d1 =3 d3 ", "an `if` {log.s}");
+  log.s = "";
+  by_match(log, 1);
+  by_match(log, 2);
+  assert(log.s == "d1 =2 d2 d1 =3 d3 ", "a `match` {log.s}");
+}
+
+fn made(log: Log, i: integer) -> vector<D> { [D { id: i, log: log }] }
+fn kept(log: Log, own: boolean) {
+  v = [D { id: 1, log: log }];
+  v = if own { v } else { made(log, 3) };
+  log.s += "={v[0]!.id} ";
+}
+fn grown_arm(log: Log, own: boolean) {
+  v = [D { id: 1, log: log }];
+  v = if own { v += [D { id: 2, log: log }]; v } else { made(log, 3) };
+  log.s += "={len(v)} ";
+}
+
+// The other arm is a call, which answers in a buffer of its own.
+fn test_an_arm_beside_a_call() {
+  log = Log { s: "" };
+  kept(log, true);
+  kept(log, false);
+  assert(log.s == "=1 d1 d1 =3 d3 ", "kept {log.s}");
+  log.s = "";
+  grown_arm(log, true);
+  grown_arm(log, false);
+  assert(log.s == "=2 d1 d2 d1 =1 d3 ", "grown {log.s}");
+}
+
+// No hook: the store alone.  A record that may be null was released while `v` named it.
+fn chosen(i: integer) -> integer {
+  v: Plain? = plain(1);
+  v = { v = if i > 2 { plain(i) } else { null }; v };
+  v?.n ?? 0
+}
+
+fn test_no_hook() {
+  total = 0;
+  for i in 0..200 { total += chosen(i); }
+  assert(total == 19897, "no hook {total}");
+}
+
+fn same(log: Log) { v = D { id: 1, log: log }; v = { v }; log.s += "={v.id} "; }
+
+fn test_nothing_happens() {
+  log = Log { s: "" };
+  same(log);
+  assert(log.s == "=1 d1 ", "the block alone {log.s}");
+}
