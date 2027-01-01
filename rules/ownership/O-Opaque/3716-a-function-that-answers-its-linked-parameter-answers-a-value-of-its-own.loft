@@ -1,0 +1,119 @@
+// Copyright (c) 2027 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// @FR-O-Opaque, @FR-F-Return — a function that reads or changes a `&` parameter and answers it, or a part of it, is
+// called through a function value.  The answer is a value of its own there, as it is when the function is called by
+// name: a write into it does not reach the caller's list, and the caller's list is released once.
+//
+// Axes it MOVES:         what is answered (the whole list, a list in a record, an element, a record), whether the
+//                        function changes the parameter first, where the function value stands (a name, a parameter, a
+//                        field, one of two arms beside a function that makes its answer, a lambda), and whether the
+//                        answer is kept or handed on by another function.
+// Axes it HOLDS FIXED:   one `&` parameter, and the caller writes into the answer before it reads its own list again.
+//
+// Values hand-computed.  Cross-backend; `main` runs every cell twice so the leak gate reads the file.
+//
+// @falsified-at: f5688e67f3 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 1 assertion failures -> 0
+// CHANNEL: the values, and a store freed twice.
+// ARMED: each answer is written to (`99`, `n += 9`) before the caller's own list is read.
+// WITNESS: on the receipt's build `whole` reads `[7,0,99] [7,0,99]` for `[7,0,99] [7,0]`.
+// HOLDS: the answer is a list or a record; a text is copied when it is answered.
+struct P { n: integer, why: text }
+struct W { l: vector<integer> }
+struct K { f: fn(integer, &vector<integer>) -> vector<integer> }
+
+fn add(k: integer, c: &vector<integer>) -> vector<integer> { c += [k]; c }
+fn pairs(k: integer, c: &vector<integer>) -> vector<integer> { c += [k]; [k, k] }
+fn inner(k: integer, c: &W) -> vector<integer> { c.l += [k]; c.l }
+fn early(k: integer, c: &vector<integer>) -> vector<integer> { if k > 0 { c += [k]; return early(k - 1, c); } c }
+fn first(k: integer, c: &vector<P>) -> P { c[0]!.n += k; c[0]! }
+fn fresh(k: integer, c: &vector<P>) -> P { c[0]!.n += k; P { n: k, why: "o" } }
+fn part(k: integer, c: &P) -> P { c.n += k; c }
+
+fn via(k: integer, c: &vector<P>, h: fn(integer, &vector<P>) -> P) -> P { if k == 9 { c += [P { n: 2, why: "" }]; } h(k, c) }
+fn twice(h: fn(integer, &vector<integer>) -> vector<integer>, c: &vector<integer>) -> text {
+  s = h(1, c);
+  s += [99];
+  t = h(2, c);
+  t += [99];
+  c += [0];
+  "{s} {t}"
+}
+
+fn lists() {
+  c = [7];
+  h = add;
+  s = h(0, c);
+  s += [99];
+  assert("{s} {c}" == "[7,0,99] [7,0]", "the whole list: {s} {c}");
+  s = h(1, c);
+  s += [99];
+  assert("{s} {c}" == "[7,0,1,99] [7,0,1]", "once more: {s} {c}");
+  w = W { l: [7] };
+  i = inner;
+  for k in 0..3 {
+    t = i(k, w);
+    t += [99];
+    assert(len(t) == k + 3 && len(w.l) == k + 2, "a list in a record, {k}: {t} {w.l}");
+  }
+  e = early;
+  d = [7];
+  u = e(2, d);
+  u += [99];
+  assert("{u} {d}" == "[7,2,1,99] [7,2,1]", "by a call to itself: {u} {d}");
+}
+
+fn places() {
+  c = [7];
+  for k in 0..4 {
+    h = if k % 2 == 0 { add } else { pairs };
+    s = h(k, c);
+    s += [99];
+    want = if k % 2 == 0 { k + 3 } else { 3 };
+    assert(len(s) == want && len(c) == k + 2, "one of two arms, {k}: {s} {c}");
+  }
+  c = [7];
+  z = K { f: add };
+  for k in 0..2 {
+    s = z.f(k, c);
+    s += [99];
+    assert(len(s) == k + 3 && len(c) == k + 2, "a field, {k}: {s} {c}");
+  }
+  c = [7];
+  a = twice(add, c);
+  assert("{a} {c}" == "[7,1,99] [7,1,2,99] [7,1,2,0]", "a parameter: {a} {c}");
+  l = fn(k: integer, c: &vector<integer>) -> vector<integer> { c += [k]; c };
+  c = [7];
+  for k in 0..3 {
+    s = l(k, c);
+    s += [99];
+    assert(len(s) == k + 3 && len(c) == k + 2, "a lambda, {k}: {s} {c}");
+  }
+}
+
+fn records() {
+  c = [P { n: 50, why: "c" }];
+  for k in 0..4 {
+    s = via(k, c, if k % 2 == 0 { first } else { fresh });
+    s.n += 9;
+    want = [59, 10, 62, 12][k]!;
+    left = [50, 51, 53, 56][k]!;
+    assert(s.n == want && c[0]!.n == left && c[0]!.why == "c", "handed on, {k}: {s} {c}");
+  }
+  p = P { n: 50, why: "p" };
+  h = part;
+  for k in 1..3 {
+    s = h(k, p);
+    s.n += 9;
+    assert(s.n == p.n + 9 && s.why == "p", "a whole record, {k}: {s} {p}");
+  }
+  assert(p.n == 53, "what the function wrote: {p}");
+}
+
+fn main() {
+  for _ in 0..2 {
+    lists();
+    places();
+    records();
+  }
+}
