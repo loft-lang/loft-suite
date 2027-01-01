@@ -1,0 +1,168 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-H-RefSet`, `@FR-H-RefHome` — A COPY MADE IN A LOOP GOES TO THE HOLDER OUTSIDE IT (loft#3722).
+//
+// `p = h.l[i]!; rt.r = &p` names `p`'s copy.  `p` ends with the pass, `rt` does not: the copy goes into
+// `rt`'s store at the end of the pass, and the place keeps its value.
+//
+// Axes it MOVES: what is copied (an item, a field, an arm of a choice), when the holder is read (in the
+// pass, in the next one, after the loop), how a pass ends, how deep the loop lies, and a second field
+// that takes the reference over.
+//
+// @falsified-at: a8005957d7 — both backends: every test fails, the place written with the copy or a freed record read.
+// CHANNEL: the asserts, and the strict store check.
+// WITNESS: none; every test reads the places beside the copy.
+// HOLDS: the value of the last pass, and the places as they were made.
+
+struct P { k: integer, t: text }
+struct R { r: reference<P>? }
+struct Pair { a: reference<P>?, b: reference<P>? }
+struct H { c: P, l: vector<P> }
+
+fn made() -> H { H { c: P { k: 1, t: "c" }, l: [P { k: 2, t: "x" }, P { k: 3, t: "y" }] } }
+fn places(h: H) -> text { "{h.c.k}{h.l[0]!.k}{h.l[1]!.k}" }
+
+fn the_last_pass(h: H) -> text {
+  rt = R { r: null };
+  for i in 0..2 { p = h.l[i]!; rt.r = &p; p.k += 10; rt.r!.t += "q"; }
+  "{rt.r!.k}{rt.r!.t}"
+}
+
+#test
+fn test_the_last_pass() {
+  h = made();
+  assert_eq(the_last_pass(h), "13yq", "the copy");
+  assert_eq(places(h), "123", "the places");
+}
+
+fn read_in_the_next_pass(h: H) -> text {
+  rt = R { r: null };
+  s = "";
+  for i in 0..2 {
+    if rt.r != null { s += rt.r!.t; }
+    p = h.l[i]!;
+    rt.r = &p;
+    rt.r!.k = 7;
+  }
+  "{s}{rt.r!.k}{rt.r!.t}"
+}
+
+#test
+fn test_read_in_the_next_pass() {
+  h = made();
+  assert_eq(read_in_the_next_pass(h), "x7y", "the copy");
+  assert_eq(places(h), "123", "the places");
+}
+
+fn two_copies(h: H) -> text {
+  rt = Pair { a: null, b: null };
+  for i in 0..2 { p = h.l[i]!; q = h.c; rt.a = &p; rt.b = &q; rt.a!.k = 7; rt.b!.k = 8; }
+  "{rt.a!.k}{rt.a!.t}{rt.b!.k}{rt.b!.t}"
+}
+
+#test
+fn test_two_copies() {
+  h = made();
+  assert_eq(two_copies(h), "7y8c", "the copy");
+  assert_eq(places(h), "123", "the places");
+}
+
+fn one_pass_only(h: H) -> text {
+  rt = R { r: null };
+  for i in 0..2 { if i == 0 { p = h.l[i]!; rt.r = &p; rt.r!.k = 7; } }
+  "{rt.r!.k}{rt.r!.t}"
+}
+
+#test
+fn test_one_pass_only() {
+  h = made();
+  assert_eq(one_pass_only(h), "7x", "the copy");
+  assert_eq(places(h), "123", "the places");
+}
+
+fn a_pass_left_early(h: H) -> text {
+  rt = R { r: null };
+  for i in 0..3 {
+    p = h.c;
+    if i == 1 { continue; }
+    rt.r = &p;
+    p.k = i;
+    if i == 2 { break; }
+  }
+  "{rt.r!.k}{rt.r!.t}"
+}
+
+#test
+fn test_a_pass_left_early() {
+  h = made();
+  assert_eq(a_pass_left_early(h), "2c", "the copy");
+  assert_eq(places(h), "123", "the places");
+}
+
+fn a_loop_in_a_loop(h: H) -> text {
+  rt = R { r: null };
+  for i in 0..2 { for j in 0..2 { p = h.l[j]!; rt.r = &p; rt.r!.k = i * 10 + j; } }
+  "{rt.r!.k}{rt.r!.t}"
+}
+
+#test
+fn test_a_loop_in_a_loop() {
+  h = made();
+  assert_eq(a_loop_in_a_loop(h), "11y", "the copy");
+  assert_eq(places(h), "123", "the places");
+}
+
+fn cleared_in_the_pass(h: H) -> text {
+  rt = R { r: null };
+  n = 0;
+  for i in 0..2 { p = h.l[i]!; rt.r = &p; rt.r!.k = 7; n += p.k; rt.r = null; }
+  "{rt.r == null}{n}"
+}
+
+#test
+fn test_cleared_in_the_pass() {
+  h = made();
+  assert_eq(cleared_in_the_pass(h), "true14", "the copy");
+  assert_eq(places(h), "123", "the places");
+}
+
+fn a_choice(h: H) -> text {
+  rt = R { r: null };
+  for i in 0..2 { p = if i == 0 { h.c } else { P { k: 5, t: "m" } }; rt.r = &p; rt.r!.k += 7; }
+  "{rt.r!.k}{rt.r!.t}"
+}
+
+#test
+fn test_a_choice() {
+  h = made();
+  assert_eq(a_choice(h), "12m", "the copy");
+  assert_eq(places(h), "123", "the places");
+}
+
+fn handed_to_a_field_beside_it(h: H) -> text {
+  rt = Pair { a: null, b: null };
+  for i in 0..3 { p = h.c; p.k += i; rt.a = &p; if i == 1 { rt.b = rt.a; } }
+  rt.b!.k += 20;
+  "{rt.a!.k} {rt.b!.k}"
+}
+
+#test
+fn test_handed_to_a_field_beside_it() {
+  h = made();
+  assert_eq(handed_to_a_field_beside_it(h), "3 22", "the copy");
+  assert_eq(places(h), "123", "the places");
+}
+
+fn the_pass_before(h: H) -> text {
+  rt = Pair { a: null, b: null };
+  for i in 0..3 { rt.b = rt.a; p = h.c; p.k += i; rt.a = &p; }
+  "{rt.a!.k} {rt.b!.k}"
+}
+
+#test
+fn test_the_pass_before() {
+  h = made();
+  assert_eq(the_pass_before(h), "3 2", "the copy");
+  assert_eq(places(h), "123", "the places");
+}
