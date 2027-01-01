@@ -1,0 +1,118 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-E-Place`, `@FR-H-FreeTwice` — `insert` moves the elements behind it and changes none of them, also where the
+// element is a tuple that holds a hash.  The new slot kept the bytes of the element that stood there, so the write of
+// its hash released the one the moved element still held.
+//
+// Axes it MOVES:         what the tuple holds (a hash, a struct with a hash, a tuple with a hash, a sorted, an index, a
+//                        list, a text), where the value comes from (a literal, a local, a call), the position (front,
+//                        middle, from the end), one insert or several.
+// Axes it HOLDS FIXED:   the list is a local, its element a tuple of two members.
+//
+// Values hand-computed.  Cross-backend; `main` runs every cell so the leak gate reads the file.
+//
+// @falsified-at: f5688e67f3 — interpret exit 101 -> 0, interpret panicked -> clean, native exit 1 -> 0, native 1 assertion failures -> 0
+// CHANNEL: value (the members of each element), and crash.
+// ARMED: nothing to arm.
+// WITNESS: `test_local` leaves the moved element an empty hash.
+// HOLDS: `test_struct`, the same insert of a struct.
+
+struct K { k: text, n: integer }
+
+struct H { n: integer, h: hash<K[k]> }
+
+fn one(k: text) -> hash<K[k]> { [K { k: k, n: 1 }] }
+
+fn pair(n: integer, k: text) -> (integer, hash<K[k]>) { (n, [K { k: k, n: 1 }]) }
+
+fn show(d: vector<(integer, hash<K[k]>)>) -> text {
+  out = "";
+  for e in d {
+    out += "{e.0}{[for y in e.1 { y.k }]}";
+  }
+  out
+}
+
+fn test_local() {
+  d: vector<(integer, hash<K[k]>)> = [(1, [K { k: "a", n: 1 }])];
+  h: hash<K[k]> = [K { k: "b", n: 1 }];
+  d.insert(0, (2, h));
+  assert(show(d) == "2[\"b\"]1[\"a\"]", "{show(d)}");
+  assert(d[1]!.1["a"]!.n == 1, "the moved hash finds its record");
+  assert(len(h) == 1, "the local keeps its own");
+}
+
+fn test_several() {
+  d: vector<(integer, hash<K[k]>)> = [(1, [K { k: "a", n: 1 }])];
+  d.insert(0, (2, [K { k: "b", n: 1 }]));
+  d.insert(1, (3, [K { k: "c", n: 1 }]));
+  d.insert(-1, (4, [K { k: "d", n: 1 }]));
+  d.insert(4, (5, [K { k: "e", n: 1 }]));
+  assert(show(d) == "2[\"b\"]3[\"c\"]4[\"d\"]1[\"a\"]5[\"e\"]", "{show(d)}");
+}
+
+fn test_call() {
+  d: vector<(integer, hash<K[k]>)> = [pair(1, "a")];
+  for i in 0..6 {
+    d.insert(0, pair(i + 2, "k{i}"));
+  }
+  assert(show(d) == "7[\"k5\"]6[\"k4\"]5[\"k3\"]4[\"k2\"]3[\"k1\"]2[\"k0\"]1[\"a\"]", "{show(d)}");
+}
+
+fn test_after() {
+  d: vector<(integer, hash<K[k]>)> = [pair(1, "a")];
+  d.insert(0, pair(2, "b"));
+  d.remove(0);
+  d[0] = (3, one("c"));
+  d.insert(0, pair(4, "d"));
+  assert(show(d) == "4[\"d\"]3[\"c\"]", "{show(d)}");
+}
+
+fn test_held_in_a_struct() {
+  d: vector<(integer, H)> = [(1, H { n: 1, h: one("a") })];
+  d.insert(0, (2, H { n: 2, h: one("b") }));
+  d.insert(1, (3, H { n: 3, h: one("c") }));
+  out = "";
+  for e in d {
+    out += "{e.0}{[for y in e.1.h { y.k }]}";
+  }
+  assert(out == "2[\"b\"]3[\"c\"]1[\"a\"]", "{out}");
+}
+
+fn test_other_members() {
+  s: vector<(integer, sorted<K[k]>)> = [(1, [K { k: "a", n: 1 }])];
+  s.insert(0, (2, [K { k: "b", n: 1 }]));
+  x: vector<(integer, index<K[k]>)> = [(1, [K { k: "a", n: 1 }])];
+  x.insert(0, (2, [K { k: "b", n: 1 }]));
+  v: vector<(integer, vector<integer>)> = [(1, [5])];
+  v.insert(0, (2, [6, 7]));
+  t: vector<(integer, text)> = [(1, "a")];
+  t.insert(0, (2, "b"));
+  out = "";
+  for e in s { out += "{e.0}{[for y in e.1 { y.k }]}"; }
+  for f in x { out += "{f.0}{[for y in f.1 { y.k }]}"; }
+  for g in v { out += "{g.0}{g.1}"; }
+  for h in t { out += "{h.0}{h.1}"; }
+  assert(out == "2[\"b\"]1[\"a\"]2[\"b\"]1[\"a\"]2[6,7]1[5]2b1a", "{out}");
+}
+
+fn test_struct() {
+  d = [H { n: 1, h: one("a") }];
+  d.insert(0, H { n: 2, h: one("b") });
+  out = "";
+  for e in d {
+    out += "{e.n}{[for y in e.h { y.k }]}";
+  }
+  assert(out == "2[\"b\"]1[\"a\"]", "{out}");
+}
+
+fn main() {
+  test_local();
+  test_several();
+  test_call();
+  test_after();
+  test_held_in_a_struct();
+  test_other_members();
+  test_struct();
+}

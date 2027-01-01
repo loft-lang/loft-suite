@@ -1,0 +1,329 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-L-CapOwn` — a closure read out of a tuple is the tuple's closure: what it captured leaves with it where an
+// arm answers it, and is let go of where the arm answers another.  `t = (<closure>, 1); if c { t.0 } else { <other> }`
+// let go of it while it left, so the next record made took its place and `a()` read that.
+//
+// Axes it MOVES:         which member, how it is reached (at once, a name, a name that is bound again, a tuple in a
+//                        tuple, another name for the tuple, a pattern, the whole tuple), the exit (a tail `if`, a
+//                        `match`, an early `return`, one in a loop, a `&` link, a call it is handed through), which
+//                        arm runs, what is captured (a number, a text, a list).
+// Axes it HOLDS FIXED:   the closure is made in the frame that answers it, and captures a parameter or a local.
+//
+// Values hand-computed.  Cross-backend; `main` runs every cell so the leak gate reads the file.
+//
+// @catches: LOFT_NO_MEMBER_RECORDS
+// @falsified-at: f5688e67f3 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 1 assertion failures -> 0
+// CHANNEL: value (what the answered closure reads after another record was made), and the leak gate.
+// ARMED: `LOFT_NO_MEMBER_RECORDS=1` takes the members to hold no record.
+// WITNESS: `member_arm(4, true)` answers 4 after `P { a: 77 }` was made.
+// HOLDS: `plain_name`, the same arms over a closure in a name.
+
+struct P { a: integer }
+
+fn same(f: fn() -> integer) -> fn() -> integer { f }
+
+fn plain_name(k: integer, c: boolean) -> fn() -> integer {
+  g = fn() -> integer { k };
+  if c { g } else { fn() -> integer { k + 1 } }
+}
+
+fn member_arm(k: integer, c: boolean) -> fn() -> integer {
+  t = (fn() -> integer { k }, 1);
+  if c { t.0 } else { fn() -> integer { k + 1 } }
+}
+
+fn member_named(k: integer, c: boolean) -> fn() -> integer {
+  t = (fn() -> integer { k }, 1);
+  g = t.0;
+  if c { g } else { fn() -> integer { k + 1 } }
+}
+
+fn tuple_renamed(k: integer, c: boolean) -> fn() -> integer {
+  t = (fn() -> integer { k }, 1);
+  u = t;
+  if c { u.0 } else { fn() -> integer { k + 1 } }
+}
+
+fn tuple_in_tuple(k: integer, c: boolean) -> fn() -> integer {
+  t = (1, (2, fn() -> integer { k }));
+  if c { t.1.1 } else { fn() -> integer { k + 1 } }
+}
+
+fn by_pattern(k: integer, c: boolean) -> fn() -> integer {
+  (g, n) = (fn() -> integer { k }, 1);
+  if c && n == 1 { g } else { fn() -> integer { k + 1 } }
+}
+
+fn either_member(k: integer, c: boolean) -> fn() -> integer {
+  t = (fn() -> integer { k }, fn() -> integer { k + 1 }, 3);
+  if c { t.1 } else { t.0 }
+}
+
+fn two_tuples(k: integer, c: boolean) -> fn() -> integer {
+  t = (fn() -> integer { k }, 1);
+  u = (fn() -> integer { k + 1 }, 2);
+  if c { t.0 } else { u.0 }
+}
+
+fn member_written(k: integer, c: boolean) -> fn() -> integer {
+  t = (fn() -> integer { k }, 1);
+  u = (fn() -> integer { k + 1 }, 2);
+  t.0 = u.0;
+  if c { t.0 } else { u.0 }
+}
+
+fn by_match(k: integer, c: boolean) -> fn() -> integer {
+  t = (fn() -> integer { k }, 1);
+  match c { true => t.0, _ => fn() -> integer { k + 1 } }
+}
+
+fn early(k: integer, c: boolean) -> fn() -> integer {
+  t = (fn() -> integer { k }, 1);
+  if c { return t.0;
+  } fn() -> integer { k + 1 }
+}
+
+fn early_in_loop(k: integer, c: boolean) -> fn() -> integer {
+  t = (fn() -> integer { k }, 1);
+  for i in 0..3 { if c && i == 1 { return t.0;
+  } } t.0
+}
+
+fn handed_through(k: integer, c: boolean) -> fn() -> integer {
+  t = (fn() -> integer { k }, 1);
+  if c { same(t.0) } else { fn() -> integer { k + 1 } }
+}
+
+fn captured_again(k: integer, c: boolean) -> fn() -> integer {
+  t = (fn() -> integer { k }, 1);
+  g = t.0;
+  if c { fn() -> integer { g() + 1 } } else { t.0 }
+}
+
+fn holds_text(k: integer, c: boolean) -> fn() -> integer {
+  s = "{k}!";
+  t = (fn() -> integer { len(s) }, 1);
+  if c { t.0 } else { fn() -> integer { k + 1 } }
+}
+
+fn holds_list(k: integer, c: boolean) -> fn() -> integer {
+  s = [k, k, k];
+  t = (fn() -> integer { len(s) }, 1);
+  if c { t.0 } else { fn() -> integer { k + 1 } }
+}
+
+fn whole(k: integer, c: boolean) -> (fn() -> integer, integer) {
+  t = (fn() -> integer { k }, 1);
+  if c { t } else { (fn() -> integer { k + 1 }, 2) }
+}
+
+fn through_link(k: integer, c: boolean, out: &fn() -> integer) {
+  t = (fn() -> integer { k }, 1);
+  if c { out = t.0; }
+}
+
+fn link_and_answer(k: integer, out: &fn() -> integer) -> fn() -> integer {
+  t = (fn() -> integer { k }, fn() -> integer { k + 1 });
+  out = t.0;
+  t.1
+}
+
+fn test_whole() {
+  a = whole(4, true);
+  p = P { a: 77 };
+  b = whole(4, false);
+  q = P { a: 78 };
+  assert(a.0() == 4 && a.1 == 1 && b.0() == 5 && b.1 == 2, "{a.0()} {b.0()}");
+  assert(p.a == 77 && q.a == 78, "{p.a} {q.a}");
+}
+
+fn test_link() {
+  a = fn() -> integer { 9 };
+  through_link(4, true, a);
+  p = P { a: 77 };
+  b = fn() -> integer { 9 };
+  through_link(4, false, b);
+  assert(a() == 4 && b() == 9 && p.a == 77, "{a()} {b()} {p.a}");
+  c = fn() -> integer { 9 };
+  d = link_and_answer(4, c);
+  q = P { a: 78 };
+  assert(c() == 4 && d() == 5 && q.a == 78, "{c()} {d()} {q.a}");
+}
+
+fn test_every_pass() {
+  s = 0;
+  for i in 0..20 {
+    a = member_arm(i, i % 2 == 0);
+    p = P { a: 100 };
+    s += a() + p.a;
+  }
+  assert(s == 2200, "{s}");
+}
+
+fn test_plain_name() {
+  a = plain_name(4, true);
+  p = P { a: 77 };
+  b = plain_name(4, false);
+  q = P { a: 78 };
+  assert(a() == 4 && b() == 5, "{a()} {b()}");
+  assert(p.a == 77 && q.a == 78 && a() == 4, "{p.a} {q.a} {a()}");
+}
+
+fn test_member_arm() {
+  a = member_arm(4, true);
+  p = P { a: 77 };
+  b = member_arm(4, false);
+  q = P { a: 78 };
+  assert(a() == 4 && b() == 5, "{a()} {b()}");
+  assert(p.a == 77 && q.a == 78 && a() == 4, "{p.a} {q.a} {a()}");
+}
+
+fn test_member_named() {
+  a = member_named(4, true);
+  p = P { a: 77 };
+  b = member_named(4, false);
+  q = P { a: 78 };
+  assert(a() == 4 && b() == 5, "{a()} {b()}");
+  assert(p.a == 77 && q.a == 78 && a() == 4, "{p.a} {q.a} {a()}");
+}
+
+fn test_tuple_renamed() {
+  a = tuple_renamed(4, true);
+  p = P { a: 77 };
+  b = tuple_renamed(4, false);
+  q = P { a: 78 };
+  assert(a() == 4 && b() == 5, "{a()} {b()}");
+  assert(p.a == 77 && q.a == 78 && a() == 4, "{p.a} {q.a} {a()}");
+}
+
+fn test_tuple_in_tuple() {
+  a = tuple_in_tuple(4, true);
+  p = P { a: 77 };
+  b = tuple_in_tuple(4, false);
+  q = P { a: 78 };
+  assert(a() == 4 && b() == 5, "{a()} {b()}");
+  assert(p.a == 77 && q.a == 78 && a() == 4, "{p.a} {q.a} {a()}");
+}
+
+fn test_by_pattern() {
+  a = by_pattern(4, true);
+  p = P { a: 77 };
+  b = by_pattern(4, false);
+  q = P { a: 78 };
+  assert(a() == 4 && b() == 5, "{a()} {b()}");
+  assert(p.a == 77 && q.a == 78 && a() == 4, "{p.a} {q.a} {a()}");
+}
+
+fn test_either_member() {
+  a = either_member(4, true);
+  p = P { a: 77 };
+  b = either_member(4, false);
+  q = P { a: 78 };
+  assert(a() == 5 && b() == 4, "{a()} {b()}");
+  assert(p.a == 77 && q.a == 78 && a() == 5, "{p.a} {q.a} {a()}");
+}
+
+fn test_two_tuples() {
+  a = two_tuples(4, true);
+  p = P { a: 77 };
+  b = two_tuples(4, false);
+  q = P { a: 78 };
+  assert(a() == 4 && b() == 5, "{a()} {b()}");
+  assert(p.a == 77 && q.a == 78 && a() == 4, "{p.a} {q.a} {a()}");
+}
+
+fn test_member_written() {
+  a = member_written(4, true);
+  p = P { a: 77 };
+  b = member_written(4, false);
+  q = P { a: 78 };
+  assert(a() == 5 && b() == 5, "{a()} {b()}");
+  assert(p.a == 77 && q.a == 78 && a() == 5, "{p.a} {q.a} {a()}");
+}
+
+fn test_by_match() {
+  a = by_match(4, true);
+  p = P { a: 77 };
+  b = by_match(4, false);
+  q = P { a: 78 };
+  assert(a() == 4 && b() == 5, "{a()} {b()}");
+  assert(p.a == 77 && q.a == 78 && a() == 4, "{p.a} {q.a} {a()}");
+}
+
+fn test_early() {
+  a = early(4, true);
+  p = P { a: 77 };
+  b = early(4, false);
+  q = P { a: 78 };
+  assert(a() == 4 && b() == 5, "{a()} {b()}");
+  assert(p.a == 77 && q.a == 78 && a() == 4, "{p.a} {q.a} {a()}");
+}
+
+fn test_early_in_loop() {
+  a = early_in_loop(4, true);
+  p = P { a: 77 };
+  b = early_in_loop(4, false);
+  q = P { a: 78 };
+  assert(a() == 4 && b() == 4, "{a()} {b()}");
+  assert(p.a == 77 && q.a == 78 && a() == 4, "{p.a} {q.a} {a()}");
+}
+
+fn test_handed_through() {
+  a = handed_through(4, true);
+  p = P { a: 77 };
+  b = handed_through(4, false);
+  q = P { a: 78 };
+  assert(a() == 4 && b() == 5, "{a()} {b()}");
+  assert(p.a == 77 && q.a == 78 && a() == 4, "{p.a} {q.a} {a()}");
+}
+
+fn test_captured_again() {
+  a = captured_again(4, true);
+  p = P { a: 77 };
+  b = captured_again(4, false);
+  q = P { a: 78 };
+  assert(a() == 5 && b() == 4, "{a()} {b()}");
+  assert(p.a == 77 && q.a == 78 && a() == 5, "{p.a} {q.a} {a()}");
+}
+
+fn test_holds_text() {
+  a = holds_text(4, true);
+  p = P { a: 77 };
+  b = holds_text(4, false);
+  q = P { a: 78 };
+  assert(a() == 2 && b() == 5, "{a()} {b()}");
+  assert(p.a == 77 && q.a == 78 && a() == 2, "{p.a} {q.a} {a()}");
+}
+
+fn test_holds_list() {
+  a = holds_list(4, true);
+  p = P { a: 77 };
+  b = holds_list(4, false);
+  q = P { a: 78 };
+  assert(a() == 3 && b() == 5, "{a()} {b()}");
+  assert(p.a == 77 && q.a == 78 && a() == 3, "{p.a} {q.a} {a()}");
+}
+
+fn main() {
+  test_whole();
+  test_link();
+  test_every_pass();
+  test_plain_name();
+  test_member_arm();
+  test_member_named();
+  test_tuple_renamed();
+  test_tuple_in_tuple();
+  test_by_pattern();
+  test_either_member();
+  test_two_tuples();
+  test_member_written();
+  test_by_match();
+  test_early();
+  test_early_in_loop();
+  test_handed_through();
+  test_captured_again();
+  test_holds_text();
+  test_holds_list();
+}
