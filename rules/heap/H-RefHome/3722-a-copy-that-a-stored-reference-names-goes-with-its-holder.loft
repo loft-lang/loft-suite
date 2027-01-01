@@ -1,0 +1,169 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-H-RefHome`, `@FR-B-Copy` — A COPY THAT A STORED REFERENCE NAMES GOES WITH ITS HOLDER
+// (loft#3722).
+//
+// A plain bind of a place holds a copy, so the record a reference to it names is that copy, and its
+// home is the local.  Where the local ends before the holder, the copy moves to the holder's store.
+//
+// @falsified-at: a8005957d7 — both backends, 8 of 10 tests: a write through the reference changes the place (`8` for `1`), and a copy is read after its end.
+// CHANNEL: the asserts.
+// WITNESS: `test_a_list` and `test_a_list_of_its_own` pass on that build.
+// HOLDS: each reference reads the copy, also after fifty records made later, and no place changes.
+// @catches: LOFT_NO_REF_HOME — the store records tell the reference to a store this frame released.
+
+struct C { n: integer, t: text }
+struct W { c: C }
+struct K { t: text, c: C }
+struct H { c: C, w: W, l: vector<C>, h: hash<K[t]>, x: C? }
+struct R { r: reference<C>? }
+struct N { v: integer, next: reference<N>? }
+
+fn held() -> H {
+  H {
+    c: C { n: 1, t: "a" }, w: W { c: C { n: 2, t: "b" } },
+    l: [C { n: 3, t: "c" }, C { n: 4, t: "d" }], h: [K { t: "k", c: C { n: 5, t: "e" } }], x: C { n: 6, t: "f" }
+  }
+}
+
+// Records made after the local ended, which take over a freed place.
+fn later() -> integer {
+  made = [for i in 0..50 { C { n: 100 + i, t: "later {i}" } }];
+  len(made)
+}
+
+fn show(x: R) -> text { "{x.r!.n}{x.r!.t}" }
+
+fn field(h: H) -> R { q = h.c; q.n = 9; R { r: &q } }
+fn compared(h: H) -> R { q = h.c; same = &q == &h.c; x = R { r: &q }; if same { x.r!.n = 0; } x }
+fn a_part(h: H) -> R { q = h.w; q.c.n = 9; R { r: &q.c } }
+fn element(h: H) -> R { q = h.l[0]!; q.n = 9; R { r: &q } }
+fn entry(h: H) -> R { q = h.h["k"]!.c; q.n = 9; R { r: &q } }
+fn absent(h: H) -> R { q = h.x!; q.n = 9; R { r: &q } }
+fn choice(h: H) -> R { q = if h.c.n == 2 { h.c } else { h.w.c }; q.n = 9; R { r: &q } }
+fn or_else(h: H) -> R { q = h.l[7] ?? h.c; q.n = 9; R { r: &q } }
+fn of_a_list(h: H) -> R { q = h.l; R { r: &q[0] } }
+fn part_of(h: H) -> C { h.c }
+fn of_a_call(h: H) -> R { q = part_of(h); R { r: &q } }
+fn fresh(n: integer) -> C { C { n: n, t: "new" } }
+fn or_made(h: H, n: integer) -> R { q = if h.c.n == n { h.c } else { C { n: 7, t: "new" } }; q.n += 1; R { r: &q } }
+fn or_called(h: H, n: integer) -> R { q = if h.c.n == n { h.c } else { fresh(7) }; q.n += 1; R { r: &q } }
+fn or_part(h: H, n: integer) -> R { q = if h.c.n == n { h.c } else { W { c: fresh(7) }.c }; q.n += 1; R { r: &q } }
+// A list the function builds is no copy of a place: it goes to the caller, and its links with it.
+fn linked() -> vector<N> { o = [N { v: 1, next: null }, N { v: 2, next: null }]; o[0]!.next = &o[1]; return o; }
+fn twice(h: H) -> R { k = h.c; q = k; q.n = 9; R { r: &q } }
+
+fn into(h: H, out: R) { q = h.c; q.n = 9; out.r = &q; }
+fn keep(out: R, c: C) { out.r = &c; }
+
+#test
+fn test_answered() {
+  h = held();
+  x = field(h);
+  _ = later();
+  assert_eq("{show(x)} {h.c.n}", "9a 1", "a field");
+}
+
+#test
+fn test_compared() {
+  h = held();
+  x = compared(h);
+  _ = later();
+  assert_eq(show(x), "1a", "the copy is another record");
+  x.r!.n = 8;
+  assert_eq("{h.c.n}", "1", "a write through the reference");
+}
+
+#test
+fn test_parts() {
+  h = held();
+  a = a_part(h);
+  b = element(h);
+  c = entry(h);
+  d = absent(h);
+  _ = later();
+  assert_eq("{show(a)} {show(b)} {show(c)} {show(d)}", "9b 9c 9e 9f", "the copies");
+  assert_eq("{h.w.c.n} {h.l[0]!.n} {h.h["k"]!.c.n} {h.x!.n}", "2 3 5 6", "the places");
+}
+
+#test
+fn test_choices() {
+  h = held();
+  a = choice(h);
+  b = or_else(h);
+  _ = later();
+  assert_eq("{show(a)} {show(b)}", "9b 9a", "the copies");
+  assert_eq("{h.c.n} {h.w.c.n}", "1 2", "the places");
+}
+
+#test
+fn test_a_list() {
+  h = held();
+  x = of_a_list(h);
+  _ = later();
+  assert_eq(show(x), "3c", "an element of the copy");
+  x.r!.n = 9;
+  assert_eq("{h.l[0]!.n}", "3", "the element of the place");
+}
+
+#test
+fn test_a_call_and_a_second_name() {
+  h = held();
+  a = of_a_call(h);
+  b = twice(h);
+  _ = later();
+  assert_eq("{show(a)} {show(b)}", "1a 9a", "the copies");
+  a.r!.n = 8;
+  assert_eq("{h.c.n}", "1", "the place");
+}
+
+#test
+fn test_into_a_parameter() {
+  h = held();
+  x = R { r: null };
+  into(h, x);
+  _ = later();
+  assert_eq("{show(x)} {h.c.n}", "9a 1", "a holder of the caller");
+}
+
+#test
+fn test_kept_past_the_block() {
+  h = held();
+  x = R { r: null };
+  y = R { r: null };
+  if h.c.n == 1 {
+    q = h.c;
+    q.n = 9;
+    keep(x, q);
+    p = h.l[0]!;
+    p.n = 9;
+    keep(y, p);
+  }
+  _ = later();
+  assert_eq("{show(x)} {show(y)} {h.c.n} {h.l[0]!.n}", "9a 9c 1 3", "a holder of an outer block");
+}
+
+#test
+fn test_a_choice_that_makes_a_value() {
+  h = held();
+  a = or_made(h, 1);
+  b = or_made(h, 0);
+  c = or_called(h, 1);
+  d = or_called(h, 0);
+  e = or_part(h, 1);
+  f = or_part(h, 0);
+  _ = later();
+  assert_eq("{show(a)} {show(c)} {show(e)}", "2a 2a 2a", "the copies");
+  assert_eq("{show(b)} {show(d)} {show(f)}", "8new 8new 8new", "the made values");
+  assert_eq("{h.c.n}", "1", "the place");
+}
+
+#test
+fn test_a_list_of_its_own() {
+  l = linked();
+  _ = later();
+  assert_eq("{l[0]!.next!.v}", "2", "a link inside the list");
+  l[1]!.v = 9;
+  assert_eq("{l[0]!.next!.v}", "9", "one record");
+}
