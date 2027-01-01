@@ -1,0 +1,176 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-B-Copy`, `@FR-F-ParamRef`, `@FR-F-ParamHeap`, `@FR-L-CapWrite`, `@FR-R-LentAnswer`,
+// `@FR-R-CopyView`, `@FR-R-GenInline` — a value read before a call keeps what it held, by whatever
+// name the called function writes the record it was read out of (loft#3636).
+//
+// Axes it MOVES: the name the write goes through (a link, a link into a link, a link bound again
+// in a loop, a link another function answers, a closure that holds a link, a closure in a closure,
+// a closure handed on, a function value, a circle of calls), and how the value was read: a plain
+// name for a part, for the whole, for the list, a call's answer (the list, one record, a list of
+// parts), the item of a generator; and the same writes made by the reader itself.
+//
+// @falsified-at: 783180b901 — eleven tests fail natively and ten on the interpreter, where the test
+// runner keeps the generator a generator (loft#3636)
+//   CHANNEL: assertion.
+//   WITNESS: `w1 part, got 9 and 9` for 1 and 9.
+//   HOLDS: a write through a copy, which reaches nothing, and one straight through a link into a link.
+//   ARMED: every test reads the place after the call, so a write that did not happen fails too.
+
+struct P { k: integer, t: text }
+struct H { l: vector<P>, n: integer }
+
+fn mk() -> H { H { l: [P { k: 1, t: "a" }, P { k: 2, t: "b" }], n: 3 } }
+
+fn setn(n: &integer) { n = 9; }
+fn setr(p: &P) { p.k = 9; }
+fn setp(p: P) { p.k = 9; }
+fn at(h: H) -> &P { h.l[0]! }
+fn run(g: fn()) { g(); }
+
+fn all(h: H) -> vector<P> { h.l }
+fn first(h: H) -> P { h.l[0]! }
+fn pair(h: H) -> vector<P> { [h.l[0]!, h.l[1]!] }
+fn some(h: H) -> vector<P> { [for e in h.l if e.k < 5 { e }] }
+fn both(a: vector<P>, b: vector<P>) -> vector<P> { a + b }
+fn each(l: vector<P>) -> iterator<P> { for o in l { yield o; } }
+
+fn check(how: text, read: integer, h: H) {
+  assert(read == 1 && h.l[0]!.k == 9 && len(h.l) == 2, "{how}, got {read} and {h.l[0]!.k}");
+}
+
+// Every way to have read the value, with `write` between the read and the use of it.
+fn readers(w: text, write: fn(H)) {
+  part(w, write);
+  h = mk(); whole = h; write(h); check("{w} whole", whole.l[0]!.k, h);
+  h2 = mk(); list = h2.l; write(h2); check("{w} list", list[0]!.k, h2);
+}
+
+fn part(w: text, write: fn(H)) { h = mk(); q = h.l[0]!; write(h); check("{w} part", q.k, h); }
+
+fn w1(h: H) { w = &h.l[0]!; x = &w.k; setn(x); }
+fn w2(h: H) { w = &h.l[0]!; u = &w; x = &u.k; x = 9; }
+fn w3(h: H) { w = &h.l[1]!; for i in 0..2 { if i == 1 { setr(w); } w = &h.l[0]!; } }
+fn w4(h: H) { w = &at(h); setr(w); }
+fn w5(h: H) { w = &h.l[0]!; g = fn() { w.k = 9; }; g(); }
+fn w6(h: H) { w = &h.l[0]!; g = fn() { z = &w.k; setn(z); }; g(); }
+fn w7(h: H) { w = &h.l[0]!; g = fn() { j = fn() { setp(w); }; j(); }; run(g); }
+fn w8(h: H) { w = &h.l[0]!; f: fn(P) = setp; f(w); }
+fn w9(h: H, n: integer) { if n == 0 { w1(h); } else { w9(h, n - 1); } }
+
+#test
+fn test_a_link() {
+  h = mk(); q = h.l[0]!; w1(h); check("w1 part", q.k, h);
+  h1 = mk(); a = all(h1); w1(h1); check("w1 all", a[0]!.k, h1);
+  h2 = mk(); f = first(h2); w1(h2); check("w1 first", f.k, h2);
+  h3 = mk(); p = pair(h3); w1(h3); check("w1 pair", p[0]!.k, h3);
+  h4 = mk(); s = some(h4); w1(h4); check("w1 some", s[0]!.k, h4);
+  h5 = mk(); b = both(h5.l, h5.l); w1(h5); check("w1 both", b[2]!.k, h5);
+}
+
+#test
+fn test_a_link_into_a_link() {
+  h = mk(); q = h.l[0]!; w2(h); check("w2 part", q.k, h);
+  h1 = mk(); a = all(h1); w2(h1); check("w2 all", a[0]!.k, h1);
+  h2 = mk(); f = first(h2); w2(h2); check("w2 first", f.k, h2);
+}
+
+#test
+fn test_a_link_bound_again_in_a_loop() {
+  h = mk(); q = h.l[0]!; w3(h); check("w3 part", q.k, h);
+  h1 = mk(); a = all(h1); w3(h1); check("w3 all", a[0]!.k, h1);
+}
+
+#test
+fn test_a_link_another_function_answers() {
+  h = mk(); q = h.l[0]!; w4(h); check("w4 part", q.k, h);
+  h1 = mk(); a = all(h1); w4(h1); check("w4 all", a[0]!.k, h1);
+}
+
+#test
+fn test_a_closure_that_holds_a_link() {
+  h = mk(); q = h.l[0]!; w5(h); check("w5 part", q.k, h);
+  h1 = mk(); a = all(h1); w5(h1); check("w5 all", a[0]!.k, h1);
+  h2 = mk(); f = first(h2); w6(h2); check("w6 first", f.k, h2);
+  h3 = mk(); p = pair(h3); w6(h3); check("w6 pair", p[0]!.k, h3);
+}
+
+#test
+fn test_a_closure_in_a_closure_handed_on() {
+  h = mk(); q = h.l[0]!; w7(h); check("w7 part", q.k, h);
+  h1 = mk(); a = all(h1); w7(h1); check("w7 all", a[0]!.k, h1);
+}
+
+#test
+fn test_a_function_value() {
+  h = mk(); q = h.l[0]!; w8(h); check("w8 part", q.k, h);
+  h1 = mk(); a = all(h1); w8(h1); check("w8 all", a[0]!.k, h1);
+  readers("value", w1);
+}
+
+#test
+fn test_a_circle_of_calls() {
+  h = mk(); q = h.l[0]!; w9(h, 2); check("w9 part", q.k, h);
+  h1 = mk(); a = all(h1); w9(h1, 2); check("w9 all", a[0]!.k, h1);
+}
+
+fn item_link(h: H) -> integer { s = 0; for e in each(h.l) { if s == 0 { w1(h); s = e.k; } } s }
+fn item_closure(h: H) -> integer { s = 0; for e in each(h.l) { if s == 0 { w6(h); s = e.k; } } s }
+fn item_value(h: H) -> integer { s = 0; for e in each(h.l) { if s == 0 { w8(h); s = e.k; } } s }
+
+#test
+fn test_the_item_of_a_generator() {
+  h = mk(); s = item_link(h); check("item w1", s, h);
+  h1 = mk(); t = item_closure(h1); check("item w6", t, h1);
+  h2 = mk(); u = item_value(h2); check("item w8", u, h2);
+}
+
+// The reader holds the link itself, bound before the value is read.
+fn own_all(h: H) -> integer { w = &h.l[0]!; x = &w.k; v = all(h); setn(x); v[0]!.k }
+fn own_first(h: H) -> integer { w = &h.l[0]!; x = &w.k; v = first(h); setn(x); v.k }
+fn own_late(h: H) -> integer { v = first(h); w = &h.l[0]!; x = &w.k; x = 9; v.k }
+fn own_pair(h: H) -> integer { w = &h.l[0]!; x = &w.k; v = pair(h); x = 9; v[0]!.k }
+
+#test
+fn test_a_link_of_the_reader() {
+  h = mk(); a = own_all(h); check("own all", a, h);
+  h1 = mk(); b = own_first(h1); check("own first", b, h1);
+  h2 = mk(); c = own_late(h2); check("own late", c, h2);
+  h3 = mk(); d = own_pair(h3); check("own pair", d, h3);
+}
+
+fn own_closure(h: H) -> integer { w = &h.l[0]!; g = fn() { w.k = 9; }; v = first(h); g(); v.k }
+fn own_nested(h: H) -> integer { w = &h.l[0]!; g = fn() { j = fn() { setp(w); }; j(); }; v = first(h); run(g); v.k }
+fn own_value(h: H) -> integer { w = &h.l[0]!; x = &w.k; f: fn(&integer) = setn; v = first(h); f(x); v.k }
+
+#test
+fn test_a_closure_of_the_reader() {
+  h = mk(); a = own_closure(h); check("own closure", a, h);
+  h1 = mk(); b = own_nested(h1); check("own nested", b, h1);
+  h2 = mk(); c = own_value(h2); check("own value", c, h2);
+}
+
+struct Small { a: integer, b: integer }
+struct Deep { s: Small, n: integer }
+
+fn small_link(d: Deep) { w = &d.s; x = &w.a; setn(x); }
+fn small(d: Deep) -> integer { t = d.s; small_link(d); t.a }
+
+#test
+fn test_a_record_of_two_numbers() {
+  d = Deep { s: Small { a: 1, b: 2 }, n: 3 };
+  s = small(d);
+  assert(s == 1 && d.s.a == 9, "small, got {s} and {d.s.a}");
+}
+
+fn through_a_copy(h: H) { c = h.l[0]!; x = &c.k; setn(x); }
+
+#test
+fn test_a_write_through_a_copy_reaches_nothing() {
+  h = mk();
+  q = h.l[0]!;
+  a = all(h);
+  through_a_copy(h);
+  assert(q.k == 1 && a[0]!.k == 1 && h.l[0]!.k == 1, "got {q.k}, {a[0]!.k} and {h.l[0]!.k}");
+}
