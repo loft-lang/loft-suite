@@ -1,0 +1,290 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-H-RefHome`: a second name for a record inside a call's answer may stay where nothing reads through
+// it after the record ended, and an answer copied into a field, an element or a list keeps the record
+// that the copy refers to.
+//
+// Axes moved: what takes the copy (a variable, a field, an element, a list literal, an append),
+// whether the whole answer or a part of it is copied, whether the copy stands in an inner block, how
+// often it is given (once, twice, in each pass, in a nested loop), what is called (a literal, a
+// choice, a function value, a function that may answer its argument, a call with a `??` default) and what follows the record's end (nothing, a new copy, a new value, a
+// dead copy). Held: the record types, and that a fresh list and a fresh record are made before the
+// read, so that a freed store has been given out again.
+//
+// @falsified-at: 9c6b74a154 — on the build before the cure
+// CHANNEL: the assertions, and LOFT_STRICT_STORES=1 (a read of a freed store).
+// ARMED: every function reads the reference after two new stores are made, or in the pass that made it.
+// WITNESS: `test_an_answer_in_*` read a released record there, and `test_a_field_read_in_the_pass` was
+//   refused; `LOFT_NO_KEPT_ANSWER=1` brings the first back.
+// HOLDS: the functions about a copied variable were right before and stay right: the refusal of
+//   `3603-a-second-name-for-a-record-in-an-answer-is-refused-where-the-answer-ends.loft` must not reach
+//   them.
+// @caught-by: LOFT_NO_KEPT_ANSWER — the copy releases the answer it was made from
+
+struct Doc { n: integer }
+struct Held { label: text, doc: reference<Doc> }
+struct Bag { h: Held, k: integer }
+struct Out { b: Bag, c: Bag, z: integer }
+struct Two { h: Held }
+
+fn lit(i: integer) -> Bag { Bag { h: Held { label: "m", doc: Doc { n: i * 35 } }, k: 5 } }
+fn pick(i: integer) -> Bag { match i { 1 => lit(1), 2 => lit(2), _ => lit(3) } }
+fn stir() -> integer { z = [Doc { n: 7 }, Doc { n: 1 }]; y = lit(9); z[0]!.n + y.k }
+
+fn test_an_answer_in_a_field() {
+  o = Out { b: lit(0), c: lit(0), z: 1 };
+  o.b = lit(1);
+  assert(stir() == 12, "stir");
+  assert(o.b.h.doc.n == 35, "{o.b.h.doc.n}");
+}
+
+fn test_an_answer_in_a_field_twice() {
+  o = Out { b: lit(0), c: lit(0), z: 1 };
+  o.b = pick(1);
+  first = o.b.h.doc.n;
+  o.b = pick(2);
+  assert(stir() == 12, "stir");
+  assert(first == 35 && o.b.h.doc.n == 70, "{first} {o.b.h.doc.n}");
+}
+
+fn test_an_answer_in_two_fields() {
+  o = Out { b: lit(0), c: lit(0), z: 1 };
+  o.b = pick(1);
+  o.c = pick(2);
+  assert(stir() == 12, "stir");
+  assert(o.b.h.doc.n == 35 && o.c.h.doc.n == 70, "{o.b.h.doc.n} {o.c.h.doc.n}");
+}
+
+fn test_an_answer_in_a_field_on_one_path() {
+  o = Out { b: lit(0), c: lit(0), z: 1 };
+  q = 1;
+  if q == 1 { o.b = pick(2); }
+  assert(stir() == 12, "stir");
+  assert(o.b.h.doc.n == 70, "{o.b.h.doc.n}");
+}
+
+fn test_an_answer_in_a_field_out_of_a_block() {
+  o = Out { b: lit(0), c: lit(0), z: 1 };
+  q = 1;
+  if q == 1 { o.b = { q += 1; pick(2) }; }
+  assert(stir() == 12, "stir");
+  assert(o.b.h.doc.n == 70 && q == 2, "{o.b.h.doc.n} {q}");
+}
+
+fn test_an_answer_in_an_element_on_one_path() {
+  l = [lit(0)];
+  q = 1;
+  if q == 1 { l[0] = pick(2); l += [lit(1)]; }
+  assert(stir() == 12, "stir");
+  assert(l[0]!.h.doc.n == 70 && l[1]!.h.doc.n == 35, "{l[0]!.h.doc.n} {l[1]!.h.doc.n}");
+}
+
+fn test_an_answer_in_a_record_made_on_one_path() {
+  o = Out { b: lit(0), c: lit(0), z: 1 };
+  q = 1;
+  if q == 1 { o = Out { b: pick(2), c: lit(1), z: 2 }; }
+  assert(stir() == 12, "stir");
+  assert(o.b.h.doc.n == 70 && o.c.h.doc.n == 35 && o.z == 2, "{o.b.h.doc.n} {o.c.h.doc.n}");
+}
+
+fn test_a_part_of_an_answer_on_one_path() {
+  v = lit(0).h;
+  t = Two { h: lit(0).h };
+  l: vector<Held> = [];
+  q = 1;
+  if q == 1 { v = pick(1).h; t.h = lit(2).h; l += [pick(3).h]; }
+  assert(stir() == 12, "stir");
+  assert(v.doc.n == 35 && t.h.doc.n == 70 && l[0]!.doc.n == 105, "{v.doc.n} {t.h.doc.n} {l[0]!.doc.n}");
+}
+
+fn test_an_answer_made_from_the_field_it_replaces() {
+  o = Out { b: lit(1), c: lit(0), z: 1 };
+  q = 1;
+  if q == 1 { o.b = lit(o.b.h.doc.n / 35 + 1); }
+  assert(stir() == 12, "stir");
+  assert(o.b.h.doc.n == 70, "{o.b.h.doc.n}");
+}
+
+fn test_an_answer_in_an_element() {
+  l = [lit(0), lit(3)];
+  l[0] = pick(1);
+  assert(stir() == 12, "stir");
+  assert(l[0]!.h.doc.n == 35, "{l[0]!.h.doc.n}");
+}
+
+fn test_an_answer_in_a_list_literal() {
+  l = [pick(1), pick(2)];
+  assert(stir() == 12, "stir");
+  assert(l[0]!.h.doc.n == 35 && l[1]!.h.doc.n == 70, "{l[0]!.h.doc.n} {l[1]!.h.doc.n}");
+}
+
+fn test_an_answer_in_an_appended_list() {
+  l: vector<Bag> = [];
+  l += [pick(1)];
+  l += [lit(2)];
+  assert(stir() == 12, "stir");
+  assert(l[0]!.h.doc.n == 35 && l[1]!.h.doc.n == 70, "{l[0]!.h.doc.n} {l[1]!.h.doc.n}");
+}
+
+fn test_an_answer_in_a_record_of_the_pass() {
+  seen = 0;
+  for i in 1..4 {
+    o = Out { b: lit(0), c: lit(0), z: 1 };
+    o.b = pick(i);
+    assert(stir() == 12, "stir");
+    seen = seen * 1000 + o.b.h.doc.n;
+  }
+  assert(seen == 35070105, "{seen}");
+}
+
+fn test_a_field_read_in_the_pass() {
+  o = Out { b: lit(0), c: lit(0), z: 1 };
+  seen = 0;
+  for i in 1..4 {
+    o.b = pick(i);
+    seen = seen * 1000 + o.b.h.doc.n;
+  }
+  assert(stir() == 12 && seen == 35070105, "{seen}");
+}
+
+fn test_a_field_read_in_the_pass_through_a_function_value() {
+  f = pick;
+  o = Out { b: lit(0), c: lit(0), z: 1 };
+  seen = 0;
+  for i in 1..4 {
+    o.b = f(i);
+    seen = seen * 1000 + o.b.h.doc.n;
+  }
+  assert(stir() == 12 && seen == 35070105, "{seen}");
+}
+
+fn test_a_field_read_in_a_nested_pass() {
+  o = Out { b: lit(0), c: lit(0), z: 1 };
+  seen = 0;
+  for _ in 0..2 { for j in 1..3 { o.b = pick(j); seen = seen * 1000 + o.b.h.doc.n; } }
+  assert(stir() == 12 && seen == 35070035070, "{seen}");
+}
+
+fn test_a_copy_read_before_the_next_answer() {
+  c = pick(1);
+  b = c;
+  seen = b.h.doc.n;
+  c = pick(2);
+  assert(stir() == 12, "stir");
+  assert(seen == 35 && c.h.doc.n == 70 && b.k == 5 && b.h.label == "m", "{seen} {c.h.doc.n} {b.k} {b.h.label}");
+}
+
+fn test_the_next_answer_has_a_name_of_its_own() {
+  c = pick(1);
+  b = c;
+  d = pick(2);
+  assert(stir() == 12, "stir");
+  assert(b.h.doc.n == 35 && d.h.doc.n == 70, "{b.h.doc.n} {d.h.doc.n}");
+}
+
+fn test_a_copy_made_anew_after_each_answer() {
+  c = pick(1);
+  b = c;
+  seen = b.h.doc.n;
+  c = pick(2);
+  b = c;
+  assert(stir() == 12, "stir");
+  assert(seen == 35 && b.h.doc.n == 70, "{seen} {b.h.doc.n}");
+}
+
+fn test_a_copy_made_anew_on_the_path_of_the_next_answer() {
+  q = 1;
+  c = pick(1);
+  b = c;
+  if q == 1 { c = pick(2); b = c; }
+  assert(stir() == 12, "stir");
+  assert(b.h.doc.n == 70, "{b.h.doc.n}");
+}
+
+fn test_a_dead_copy_of_an_ended_name() {
+  c = pick(1);
+  b = c;
+  seen = b.h.doc.n;
+  c = pick(2);
+  g = b;
+  assert(stir() == 12, "stir");
+  assert(seen == 35 && g.k == 5 && c.h.doc.n == 70, "{seen} {g.k} {c.h.doc.n}");
+}
+
+fn test_a_copy_read_in_the_pass_that_leaves_early() {
+  c = pick(3);
+  b = c;
+  seen = 0;
+  for i in 1..4 {
+    c = pick(i);
+    if i == 2 { continue; }
+    b = c;
+    seen = seen * 1000 + b.h.doc.n;
+  }
+  assert(stir() == 12 && seen == 35105, "{seen}");
+}
+
+fn test_a_copy_that_leaves_the_loop() {
+  c = pick(3);
+  b = c;
+  for i in 1..4 { c = pick(i); b = c; if i == 2 { break; } }
+  assert(stir() == 12, "stir");
+  assert(b.h.doc.n == 70, "{b.h.doc.n}");
+}
+
+fn maybe(b: Bag, i: integer) -> Bag { if i == 1 { b } else { lit(i) } }
+fn opt(i: integer) -> Bag? { if i == 0 { null } else { lit(i) } }
+
+fn test_a_callee_that_may_answer_its_argument() {
+  o = Out { b: lit(0), c: lit(0), z: 1 };
+  c = pick(3);
+  if o.z == 1 { o.b = maybe(c, 2); o.c = maybe(c, 1); }
+  assert(stir() == 12, "stir");
+  assert(o.b.h.doc.n == 70 && o.c.h.doc.n == 105 && c.h.doc.n == 105, "{o.b.h.doc.n} {o.c.h.doc.n} {c.h.doc.n}");
+}
+
+fn test_a_name_of_the_block_for_such_an_answer() {
+  o = Out { b: lit(0), c: lit(0), z: 1 };
+  c = pick(3);
+  if o.z == 1 { d = maybe(c, 2); o.b = d; }
+  assert(stir() == 12, "stir");
+  assert(o.b.h.doc.n == 70 && c.h.doc.n == 105, "{o.b.h.doc.n} {c.h.doc.n}");
+}
+
+fn test_an_answer_handed_to_such_a_callee() {
+  o = Out { b: lit(0), c: lit(0), z: 1 };
+  if o.z == 1 { o.b = maybe(lit(3), 1); o.c.h = maybe(lit(4), 1).h; }
+  assert(stir() == 12, "stir");
+  assert(o.b.h.doc.n == 105 && o.c.h.doc.n == 140, "{o.b.h.doc.n} {o.c.h.doc.n}");
+}
+
+fn test_a_default_in_an_inner_block() {
+  o = Out { b: lit(0), c: lit(0), z: 1 };
+  if o.z == 1 { o.b = opt(0) ?? lit(2); o.c = opt(1) ?? lit(2); }
+  assert(stir() == 12, "stir");
+  assert(o.b.h.doc.n == 70 && o.c.h.doc.n == 35, "{o.b.h.doc.n} {o.c.h.doc.n}");
+}
+
+fn test_a_default_after_a_default() {
+  o = Out { b: lit(0), c: lit(0), z: 1 };
+  c = pick(3);
+  if o.z == 1 { o.b = opt(0) ?? opt(0) ?? lit(2); o.c = opt(0) ?? maybe(c, 2); }
+  assert(stir() == 12, "stir");
+  assert(o.b.h.doc.n == 70 && o.c.h.doc.n == 70 && c.k == 5, "{o.b.h.doc.n} {o.c.h.doc.n} {c.k}");
+}
+
+fn test_a_part_and_an_element_of_a_default() {
+  o = Out { b: lit(0), c: lit(0), z: 1 };
+  l = [lit(1)];
+  if o.z == 1 { o.b.h = (opt(0) ?? lit(2)).h; l = [opt(0) ?? lit(3)]; }
+  assert(stir() == 12, "stir");
+  assert(o.b.h.doc.n == 70 && l[0]!.h.doc.n == 105, "{o.b.h.doc.n} {l[0]!.h.doc.n}");
+}
+
+fn test_a_default_read_in_the_pass() {
+  r = 0;
+  o = Out { b: lit(0), c: lit(0), z: 1 };
+  for i in 0..3 { o.b = opt(i) ?? lit(3); r = r * 1000 + o.b.h.doc.n + stir() - 12; }
+  assert(r == 105035070, "{r}");
+}

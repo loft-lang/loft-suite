@@ -1,0 +1,97 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3565, loft#3470 — `@FR-L-CapOwn`, `(H-Move)`, `(H-FreeTwice)`: a struct with a closure, named first and then
+// written over one that holds a closure too, hands its closure on; the replaced one releases what it captured.
+//
+// Axes this file MOVES:  who made the closure (a function, the frame itself), what it captured (a record, a list), when
+//                        the write runs (always, on one path, on none, in a loop), what stands in the way (a name).
+// Axes it HOLDS FIXED:   the place is a field that holds a struct with one closure.
+//
+// @falsified-at: f5688e67f3 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0
+// CHANNEL: the asserts, on the trace the hooks leave; the strict stores; the leak check.
+// ARMED: the leak check, the strict stores.
+// WITNESS: for `made_by_a_function` a store freed twice; for `made_here`, in the interpreter, a trace without `d1`.
+// HOLDS: every `n` in a trace, what the closure answers, is equal on both trees.
+
+struct Counter { n: integer }
+struct K { cb: fn() -> integer }
+struct H { k: K }
+
+fn trace_path() -> text { return "loft_3565_trace.tmp"; }
+
+fn note(s: text) {
+  f = file(trace_path());
+  had = if f.exists() { f.content() } else { "" };
+  f.write(if had == "" { s } else { had + "," + s });
+}
+
+operator drop(self: Counter) { note("d{self.n}"); }
+
+fn traced(what: text, want: text) {
+  got = file(trace_path()).content();
+  delete(trace_path());
+  assert(got == want, "{what}: {got}");
+}
+
+fn made(n: integer) -> K { w = Counter { n: n }; K { cb: fn() -> integer { w.n } } }
+fn listed(n: integer) -> K { v = [n, n]; K { cb: fn() -> integer { v[0]! } } }
+
+fn on(c: boolean) {
+  h = H { k: made(1) };
+  z = made(8);
+  if c { h.k = z; }
+  note("n{(h.k.cb)()}");
+}
+
+fn in_a_loop() {
+  h = H { k: made(1) };
+  for i in 0..2 { z = made(8 + i); h.k = z; note("n{(h.k.cb)()}"); }
+}
+
+fn made_here() {
+  h = H { k: made(1) };
+  w = Counter { n: 8 };
+  z = K { cb: fn() -> integer { w.n * 2 } };
+  h.k = z;
+  note("n{(h.k.cb)()}");
+}
+
+fn made_here_on(c: boolean) {
+  h = H { k: made(1) };
+  w = Counter { n: 8 };
+  z = K { cb: fn() -> integer { w.n * 2 } };
+  if c { h.k = z; }
+  note("n{(h.k.cb)()}");
+}
+
+fn test_made_by_a_function() {
+  delete(trace_path());
+  on(true);
+  traced("written", "d1,n8,d8");
+  on(false);
+  traced("not written", "n1,d8,d1");
+}
+
+fn test_in_a_loop() {
+  delete(trace_path());
+  in_a_loop();
+  traced("each pass", "d1,n8,d8,n9,d9");
+}
+
+fn test_made_here() {
+  delete(trace_path());
+  made_here();
+  traced("written", "d1,n16,d8");
+  made_here_on(true);
+  traced("on this path", "d1,n16,d8");
+  made_here_on(false);
+  traced("on the other", "n1,d8,d1");
+}
+
+fn test_a_captured_list() {
+  h = H { k: listed(1) };
+  z = listed(8);
+  h.k = z;
+  assert_eq((h.k.cb)(), 8, "the new one");
+}

@@ -1,0 +1,84 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-L-CapOwn` — `a = w(f)` with `w` a function value, where `f` ends with a BLOCK and `a` does not: an `if`, a
+// `match` arm, a bare block or an arm that answers.  The closure `a` makes over `f` owns it from there on, as in a
+// loop; `f` was released at the block's end and `a()` read what was built in its place.  Every value is computed by
+// hand; each store is given back once.
+//
+// Axes this file MOVES:  the block (an `if`, a `match` arm, a bare block, an arm's answer, a block in a loop); who
+//                        made `f` (a name, a function value); whether `f` is read again; a function that keeps `f`
+//                        and one that does not.
+// Axes it HOLDS FIXED:   the captured value is a record with one number, and nothing in the program has a `drop`
+//                        hook; one file, one unit.
+//
+// @catches: LOFT_NO_VALUE_HAND_OVER — the block frees the closure its keeper reads
+// @falsified-at: f5688e67f3 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 1 assertion failures -> 0
+// CHANNEL: the assertion.
+// ARMED: no instrument; `q` and `r` take the released store.
+// WITNESS: `a()` after the block, with two records built between.
+// HOLDS: the wrapping function called by its name.
+
+struct P { a: integer }
+
+fn made(j: integer) -> fn() -> integer { p = P { a: j }; fn() -> integer { p.a } }
+fn wrap(f: fn() -> integer) -> fn() -> integer { fn() -> integer { f() } }
+fn apart(f: fn() -> integer) -> fn() -> integer { n = f(); made(n + 100) }
+
+fn in_if(w: fn(fn() -> integer) -> fn() -> integer, h: fn(integer) -> fn() -> integer, c: boolean) -> integer {
+  a = made(1);
+  if c { f = h(4); a = w(f); }
+  q = P { a: 77 }; r = P { a: 78 };
+  a() * 1000 + q.a + r.a
+}
+
+fn in_match(w: fn(fn() -> integer) -> fn() -> integer, h: fn(integer) -> fn() -> integer, k: integer) -> integer {
+  a = made(1);
+  match k { 1 => { f = h(4); a = w(f); }, _ => {} }
+  q = P { a: 77 }; r = P { a: 78 };
+  a() * 1000 + q.a + r.a
+}
+
+fn in_bare(w: fn(fn() -> integer) -> fn() -> integer, h: fn(integer) -> fn() -> integer) -> integer {
+  a = made(1);
+  s = a();
+  { f = h(4); a = w(f); }
+  q = P { a: 77 }; r = P { a: 78 };
+  s * 1000000 + a() * 1000 + q.a + r.a
+}
+
+fn answered(w: fn(fn() -> integer) -> fn() -> integer, h: fn(integer) -> fn() -> integer, c: boolean) -> integer {
+  a = if c { f = h(4); w(f) } else { made(1) };
+  q = P { a: 77 }; r = P { a: 78 };
+  a() * 1000 + q.a + r.a
+}
+
+fn read_again(w: fn(fn() -> integer) -> fn() -> integer, c: boolean) -> integer {
+  a = made(1);
+  s = 0;
+  if c { f = made(4); a = w(f); s = f(); }
+  q = P { a: 77 }; r = P { a: 78 };
+  s * 1000000 + a() * 1000 + q.a + r.a
+}
+
+fn in_a_loop(w: fn(fn() -> integer) -> fn() -> integer, h: fn(integer) -> fn() -> integer) -> integer {
+  a = made(1);
+  for i in 0..4 { if i % 2 == 0 { f = h(i + 4); a = w(f); } }
+  q = P { a: 77 }; r = P { a: 78 };
+  a() * 1000 + q.a + r.a
+}
+
+fn main() {
+  assert(in_if(wrap, made, true) == 4155, "an if");
+  assert(in_if(wrap, made, false) == 1155, "an if not taken");
+  assert(in_if(apart, made, true) == 104155, "an if, not kept");
+  assert(in_match(wrap, made, 1) == 4155, "a match arm");
+  assert(in_match(wrap, made, 2) == 1155, "another arm");
+  assert(in_bare(wrap, made) == 1004155, "a bare block");
+  assert(answered(wrap, made, true) == 4155, "an arm's answer");
+  assert(answered(wrap, made, false) == 1155, "the other arm's answer");
+  assert(answered(apart, made, true) == 104155, "an arm's answer, not kept");
+  assert(read_again(wrap, true) == 4004155, "read again");
+  assert(read_again(apart, true) == 4104155, "read again, not kept");
+  assert(in_a_loop(wrap, made) == 6155, "a block in a loop");
+}

@@ -1,0 +1,128 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-O-Buffer`, `@FR-O-Borrow-Final`, `@FR-R-TailSelf` — `return f(…)` of a function that otherwise answers a
+// list out of a field of its parameter leaves the answer in the caller's buffer, and is a jump (loft#3656).
+//
+// Axes it MOVES: the elements (a record, an integer, a text), where the list lies (a field, a field of a field, a
+// field of an element), the exit that answers it (the tail, an early return), a circle of three functions, and a
+// self-call whose answer is bound and grown.
+//
+// @falsified-at: b6ca948ca8 — the six tests fail on both backends (loft#3656)
+//   CHANNEL: wrong value, double free.
+//   WITNESS: `got 0`; `a store was freed twice`.
+//   HOLDS: nothing.
+//   ARMED: each test asserts the elements, so an empty answer fails.
+
+struct Item { n: integer }
+struct Shelf { items: vector<Item>, sizes: vector<integer>, names: vector<text> }
+struct Room { shelf: Shelf, all: vector<Shelf> }
+
+fn shelf() -> Shelf { Shelf { items: [Item { n: 4 }, Item { n: 5 }], sizes: [6, 7], names: ["a", "bc"] } }
+
+fn items_of(s: Shelf, depth: integer) -> vector<Item> {
+  if depth > 0 { return items_of(s, depth - 1); }
+  s.items
+}
+fn sizes_of(s: Shelf, depth: integer) -> vector<integer> {
+  if depth > 0 { return sizes_of(s, depth - 1); }
+  s.sizes
+}
+fn names_of(s: Shelf, depth: integer) -> vector<text> {
+  if depth > 1 { return names_of(s, depth - 2); }
+  if depth > 0 { return names_of(s, depth - 1); }
+  return s.names;
+}
+fn inner_of(r: Room, depth: integer) -> vector<Item> {
+  if depth > 0 { return inner_of(r, depth - 1); }
+  r.shelf.items
+}
+fn first_of(r: Room, depth: integer) -> vector<integer> {
+  if depth > 0 { return first_of(r, depth - 1); }
+  r.all[0]!.sizes
+}
+
+fn total(v: vector<Item>) -> integer {
+  t = 0;
+  for x in v { t = t * 10 + x.n; }
+  t
+}
+fn sum_sizes(v: vector<integer>) -> integer {
+  t = 0;
+  for x in v { t = t * 10 + x; }
+  t
+}
+
+fn test_a_list_of_records() {
+  s = shelf();
+  for depth in 0..4 {
+    v = items_of(s, depth);
+    assert(total(v) == 45, "got {total(v)} at {depth}");
+    v += [Item { n: 9 }];
+    assert(total(v) == 459, "got {total(v)} at {depth}");
+  }
+  assert(total(s.items) == 45, "the source holds {total(s.items)}");
+}
+
+fn test_a_list_of_integers() {
+  s = shelf();
+  for depth in 0..4 {
+    t = sum_sizes(sizes_of(s, depth));
+    assert(t == 67, "got {t} at {depth}");
+  }
+}
+
+fn test_a_list_of_texts() {
+  s = shelf();
+  for depth in 0..5 {
+    t = "";
+    for x in names_of(s, depth) { t += "{x}."; }
+    assert(t == "a.bc.", "got {t} at {depth}");
+  }
+}
+
+fn test_a_list_further_down() {
+  r = Room { shelf: shelf(), all: [shelf()] };
+  for depth in 0..4 {
+    a = total(inner_of(r, depth));
+    b = sum_sizes(first_of(r, depth));
+    assert(a == 45 && b == 67, "got {a} and {b} at {depth}");
+  }
+}
+
+// The self-call is a jump, so it needs no stack.
+fn test_a_deep_one() {
+  t = total(items_of(shelf(), 300000));
+  assert(t == 45, "got {t}");
+}
+
+fn one(s: Shelf, depth: integer) -> vector<Item> {
+  if depth > 0 { return two(s, depth - 1); }
+  s.items
+}
+fn two(s: Shelf, depth: integer) -> vector<Item> {
+  if depth > 0 { return three(s, depth - 1); }
+  s.items
+}
+fn three(s: Shelf, depth: integer) -> vector<Item> {
+  if depth <= 0 { return s.items; }
+  one(s, depth - 1)
+}
+fn grown(s: Shelf, depth: integer) -> vector<Item> {
+  if depth > 0 {
+    r = grown(s, depth - 1);
+    r += [Item { n: 1 }];
+    return r;
+  }
+  s.items
+}
+
+fn test_a_circle_and_a_bound_answer() {
+  s = shelf();
+  for depth in 0..7 {
+    t = total(one(s, depth));
+    assert(t == 45, "got {t} at {depth}");
+  }
+  t = total(grown(s, 2));
+  assert(t == 4511, "got {t}");
+}
