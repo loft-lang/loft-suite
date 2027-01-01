@@ -1,0 +1,103 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// @FR-G-Own, @FR-H-FreeTwice, @FR-H-DropOnce — a generator hands over the tuple a call answered as it hands over one written
+// at the `yield`: each member is the consumer's, which releases it once, and the generator keeps nothing of it (loft#3701).
+//
+// Axes this file MOVES:  how many members hold a store (one, two, one in a nested tuple); whether a member may be null (none,
+//                        one, every one); what a member is (a record with a hook, a record with a text and a list, a list);
+//                        how the walk ends (at its end, left early); the consumer (a walk, `#next`).
+// Axes it HOLDS FIXED:   the yielded value is a call of a named function; the hook records its number.
+//
+// @catches: LOFT_NO_UNBOX_MEMBER_COPY
+// @falsified-at: eae5f7867a — six of the seven tests fail: a store freed twice, a read of a released record (the native run did not end within 200 s).
+// CHANNEL: a run that stops with "a store was freed twice"; the hooks' log.
+// WITNESS: with the switch the consumer frees the one record of the call once for each member.
+// HOLDS: a tuple written at the `yield` (G-Own/3704, G-Hold/3688).
+// @ARMED: LOFT_POISON=1 LOFT_LEAK_CHECK=1 LOFT_NATIVE_LEAK_CHECK=1 LOFT_STRICT_STORES=1
+
+struct Log { s: text }
+struct D { id: integer, log: reference<Log> }
+operator drop(self: D) { self.log.s += "d{self.id} "; }
+
+struct R { n: integer, s: text, l: vector<integer> }
+
+fn one(k: integer, log: const Log) -> (D, integer) { (D { id: k, log: log }, k) }
+fn two(k: integer, log: const Log) -> (D, D) { (D { id: k, log: log }, D { id: k + 10, log: log }) }
+fn nested(k: integer, log: const Log) -> (integer, (D, text)) { (k, (D { id: k, log: log }, "n{k}")) }
+fn plain(k: integer) -> (R, vector<integer>) { (R { n: k, s: "a{k}", l: [k, k] }, [k + 1]) }
+fn name(r: R?) -> text { if r == null { "-" } else { r.s } }
+fn id_of(d: D?) -> integer { if d == null { 0 } else { d.id } }
+fn some(k: integer, log: const Log) -> D? { if k > 1 { D { id: k, log: log } } else { null } }
+fn maybe(k: integer, log: const Log) -> (D?, integer) { (some(k, log), k) }
+fn either(k: integer) -> (R?, R?) {
+  (if k > 1 { R { n: k, s: "a", l: [k] } } else { null }, if k > 1 { null } else { R { n: k, s: "b", l: [k] } })
+}
+
+fn ones(log: const Log) -> iterator<(D, integer)> { for k in 1..3 { yield one(k, log); } }
+fn twos(log: const Log) -> iterator<(D, D)> { for k in 1..3 { yield two(k, log); } }
+fn nesteds(log: const Log) -> iterator<(integer, (D, text))> { for k in 1..3 { yield nested(k, log); } }
+fn plains() -> iterator<(R, vector<integer>)> { for k in 1..3 { yield plain(k); } }
+fn maybes(log: const Log) -> iterator<(D?, integer)> { for k in 1..4 { yield maybe(k, log); } }
+fn eithers() -> iterator<(R?, R?)> { for k in 1..3 { yield either(k); } }
+
+#test
+fn test_one_member() {
+  log = Log { s: "" };
+  for t in ones(log) { log.s += "r{t.0.id}{t.1} "; }
+  assert(log.s == "r11 d1 r22 d2 ", "hooks {log.s}");
+}
+
+#test
+fn test_two_members() {
+  log = Log { s: "" };
+  for t in twos(log) { log.s += "r{t.0.id},{t.1.id} "; }
+  assert(log.s == "r1,11 d11 d1 r2,12 d12 d2 ", "hooks {log.s}");
+}
+
+#test
+fn test_a_nested_tuple() {
+  log = Log { s: "" };
+  for t in nesteds(log) { log.s += "{t.0}{t.1.0.id}{t.1.1} "; }
+  assert(log.s == "11n1 d1 22n2 d2 ", "hooks {log.s}");
+}
+
+#test
+fn test_records_and_lists() {
+  out = "";
+  for t in plains() { out += "{t.0.s}{t.0.l}{t.1} "; }
+  assert(out == "a1[1,1][2] a2[2,2][3] ", "values {out}");
+}
+
+#test
+fn test_members_that_may_be_null() {
+  log = Log { s: "" };
+  for t in maybes(log) { log.s += "{id_of(t.0)}{t.1} "; }
+  assert(log.s == "01 22 d2 33 d3 ", "hooks {log.s}");
+  out = "";
+  for t in eithers() { out += "{name(t.0)} {name(t.1)} "; }
+  assert(out == "- b a - ", "values {out}");
+}
+
+#test
+fn test_left_early() {
+  log = Log { s: "" };
+  for t in twos(log) {
+    log.s += "r{t.0.id} ";
+    break;
+  }
+  assert(log.s == "r1 d11 d1 ", "hooks {log.s}");
+}
+
+fn stepped(log: Log) {
+  c = ones(log);
+  t = c#next;
+  log.s += "r{t.0.id}{t.1} ";
+}
+
+#test
+fn test_a_single_step() {
+  log = Log { s: "" };
+  stepped(log);
+  assert(log.s == "r11 d1 ", "hooks {log.s}");
+}

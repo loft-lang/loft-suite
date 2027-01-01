@@ -1,0 +1,67 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// @FR-H-RefHome — whether a callback's answer names a record in itself is known where the callback is named, so a function
+// that copies what its parameter answers runs for every callback whose answer names a record that lasts (loft#3695).
+//
+// Axes this file MOVES:  the callback (a named function, a lambda, a local that holds one); what it is handed (a record with
+//                        a reference, a record with the named type inside); who copies the answer (`map` into a list, `map`
+//                        in a walk, a chain of two, a function of the program); the source (a name, a call).
+// Axes it HOLDS FIXED:   the record the answer names is a local of the test.
+//
+// @ARMED: LOFT_POISON=1 LOFT_LEAK_CHECK=1 LOFT_NATIVE_LEAK_CHECK=1 LOFT_STRICT_STORES=1
+// @falsified-at: a391029788 — the file is refused on both backends: "the `log` field would outlive the record it names".
+//   CHANNEL: the compiler's refusal, and each value read through the reference.
+// WITNESS: `v = [for s in seeds(log) { made(s) }]`, the call without a function value, is accepted on that build.
+// HOLDS: each answer reads the text of the log it was given.
+
+struct Log { s: text }
+struct D { id: integer, log: reference<Log> }
+struct Seed { id: integer, log: reference<Log> }
+struct Whole { id: integer, own: Log }
+
+fn seeds(log: const Log) -> vector<Seed> { [Seed { id: 1, log: log }, Seed { id: 2, log: log }] }
+fn wholes() -> vector<Whole> { [Whole { id: 1, own: Log { s: "a" } }, Whole { id: 2, own: Log { s: "b" } }] }
+fn made(s: Seed) -> D { D { id: s.id * 10, log: s.log } }
+fn each(l: vector<Seed>, f: fn(Seed) -> D) -> vector<D> { [for s in l { f(s) }] }
+fn relayed(l: vector<Seed>, f: fn(Seed) -> D) -> integer { v = each(l, f); v[0]!.id + len(v[1]!.log.s) }
+
+#test
+fn test_collected() {
+  log = Log { s: "out" };
+  v = seeds(log).map(made);
+  assert("{v[0]!.id} {v[1]!.id} {v[1]!.log.s}" == "10 20 out", "a call's list {v[1]!.log.s}");
+  l = seeds(log);
+  f = made;
+  w = l.map(f);
+  assert("{w[0]!.id} {w[1]!.log.s}" == "10 out", "a local's list {w[1]!.log.s}");
+  log.s = "new";
+  assert(v[0]!.log.s == "new" && w[0]!.log.s == "new", "one log");
+}
+
+#test
+fn test_walked() {
+  log = Log { s: "out" };
+  got = "";
+  for d in seeds(log).map(|s| { D { id: s.id, log: s.log } }) { got += "{d.id}{d.log.s} "; }
+  assert(got == "1out 2out ", "values {got}");
+  n = 0;
+  for k in seeds(log).map(made).map(|d| { d.id + len(d.log.s) }) { n += k; }
+  assert(n == 36, "a chain {n}");
+}
+
+#test
+fn test_handed_a_record_with_a_log_inside() {
+  log = Log { s: "out" };
+  v = wholes().map(|s| { D { id: s.id, log: log } });
+  assert("{v[1]!.id} {v[1]!.log.s}" == "2 out", "the captured log {v[1]!.log.s}");
+}
+
+#test
+fn test_a_function_of_the_program() {
+  log = Log { s: "out" };
+  v = each(seeds(log), made);
+  assert("{v[0]!.id} {v[1]!.log.s}" == "10 out", "one level {v[1]!.log.s}");
+  n = relayed(seeds(log), made);
+  assert(n == 13, "two levels {n}");
+}
