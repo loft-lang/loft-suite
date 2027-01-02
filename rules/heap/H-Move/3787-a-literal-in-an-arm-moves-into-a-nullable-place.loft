@@ -1,0 +1,164 @@
+// Copyright (c) 2027 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3787, `@FR-H-Move` — a record literal in an arm of a choice is a value nobody else holds, so it moves into
+// the `D?` place the choice is written to, as it does where the assignment stands in the arm.  The literal
+// was built as the place's own record with its tag, and the arm took the payload out of that record, which
+// kept its release: the write was refused as a copy of a member "of the container", and a literal behind a
+// `??` was released twice.
+//
+// Axes it MOVES: the choice (both arms a literal, one of them, a `match`, a `??` of a value and of none), what
+// the literal holds (a number, a text, a list, a record, a nullable record) and the place (a field, a field of a
+// field, an item, a list's literal, an enum's field, in a loop and in a closure).
+// Axes it HOLDS FIXED: no `reference<D>` in the program (`H-DropOnce/3779-…` holds one), one value for each place.
+//
+// Each check reads the value and the hooks that ran while the holder lives, and the hooks after it.
+//
+// Cross-backend; `main` runs every test so the leak gate reads the file.
+//
+// @falsified-at: 3effb36abe — interpret exit 1 -> 0, native exit 1 -> 0
+// CHANNEL: the program is accepted, and its hooks.
+// ARMED: no instrument.  `LOFT_NO_CHILD_WRITE_MOVES=1` reads the payload out of the wrapper of the literal.
+// WITNESS: the control refuses each literal in an arm with "cannot copy a member of the container here".
+// HOLDS: a call in an arm is accepted on both builds.
+// @caught-by: LOFT_NO_CHILD_WRITE_MOVES — the control refuses the program, so no store of it is ever made.
+
+struct Log { said: text }
+struct Part { a: integer, b: text }
+struct D { k: integer, name: text, l: vector<integer>, p: Part, q: Part?, log: reference<Log>? }
+struct N { own: D? }
+struct Deep { n: N }
+struct Items { all: vector<D?> }
+enum Kept { Has { d: D? }, Nothing }
+
+operator drop(self: D) { if self.log != null { self.log.said += "d{self.k} "; } }
+
+fn mk(l: Log, k: integer) -> D { D { k: k, name: "n{k}", l: [k, k + 1], p: Part { a: k, b: "p{k}" }, q: Part { a: k, b: "q{k}" }, log: &l } }
+fn may(l: Log, k: integer) -> D? { if k > 50 { return null; } mk(l, k) }
+
+fn seen(d: D?, l: Log) -> text {
+  if d == null { return "none [{l.said}]"; }
+  "{d!.k} {d!.name} {d!.l[1]} {d!.p.b} {d!.q!.b} [{l.said}]"
+}
+fn full(k: integer) -> text { "{k} n{k} {k + 1} p{k} q{k} []" }
+fn check(what: text, got: text, want: text, l: Log, hooks: text) {
+  assert(got == want, "{what}: got {got}, want {want}");
+  assert(l.said == hooks, "{what}: hooks {l.said}, want {hooks}");
+  l.said = "";
+}
+
+fn both(h: N, l: Log, c: boolean) {
+  h.own = if c {
+    D { k: 5, name: "n5", l: [5, 6], p: Part { a: 5, b: "p5" }, q: Part { a: 5, b: "q5" }, log: &l }
+  } else {
+    D { k: 6, name: "n6", l: [6, 7], p: Part { a: 6, b: "p6" }, q: Part { a: 6, b: "q6" }, log: &l }
+  };
+}
+fn beside_a_call(h: N, l: Log, c: boolean) {
+  h.own = if c { D { k: 5, name: "n5", l: [5, 6], p: Part { a: 5, b: "p5" }, q: Part { a: 5, b: "q5" }, log: &l } } else { mk(l, 6) };
+}
+fn by_match(h: N, l: Log, n: integer) {
+  h.own = match n {
+    1 => D { k: 5, name: "n5", l: [5, 6], p: Part { a: 5, b: "p5" }, q: Part { a: 5, b: "q5" }, log: &l },
+    2 => mk(l, 6),
+    _ => null
+  };
+}
+fn by_default(h: N, l: Log, k: integer) {
+  h.own = may(l, k) ?? D { k: 6, name: "n6", l: [6, 7], p: Part { a: 6, b: "p6" }, q: Part { a: 6, b: "q6" }, log: &l };
+}
+
+fn placed(way: integer, l: Log) -> text {
+  h = N { own: null };
+  match way {
+    1 => both(h, l, true),
+    2 => both(h, l, false),
+    3 => beside_a_call(h, l, true),
+    4 => beside_a_call(h, l, false),
+    5 => by_match(h, l, 1),
+    6 => by_match(h, l, 2),
+    7 => by_match(h, l, 3),
+    8 => by_default(h, l, 5),
+    _ => by_default(h, l, 55)
+  }
+  seen(h.own, l)
+}
+
+fn test_the_choice() {
+  l = Log { said: "" };
+  for way in [1, 3, 5, 8] { check("way {way}", placed(way, l), full(5), l, "d5 "); }
+  for way in [2, 4, 6, 9] { check("way {way}", placed(way, l), full(6), l, "d6 "); }
+  check("no arm", placed(7, l), "none []", l, "");
+}
+
+fn small(k: integer, l: Log) -> text { "{k} [{l.said}]" }
+fn plain(l: Log, k: integer) -> D { D { k: k, name: "", l: [], p: Part { a: 0, b: "" }, q: null, log: &l } }
+fn maybe(l: Log, k: integer) -> D? { if k > 50 { return null; } plain(l, k) }
+
+fn deeper(l: Log, c: boolean) -> text {
+  h = Deep { n: N { own: null } };
+  h.n.own = if c { D { k: 5, log: &l } } else { D { k: 6, log: &l } };
+  small(h.n.own!.k, l)
+}
+fn item(l: Log, c: boolean) -> text {
+  h = Items { all: [null] };
+  h.all[0] = if c { D { k: 5, log: &l } } else { D { k: 6, log: &l } };
+  small(h.all[0]!.k, l)
+}
+fn item_default(l: Log, k: integer) -> text {
+  h = Items { all: [null] };
+  h.all[0] = maybe(l, k) ?? D { k: 6, log: &l };
+  small(h.all[0]!.k, l)
+}
+fn first(l: Log, k: integer) -> text {
+  all: vector<D?> = [maybe(l, k) ?? D { k: 6, log: &l }, null];
+  small(all[0]!.k, l)
+}
+fn in_enum(l: Log, k: integer) -> text {
+  h: Kept = Has { d: maybe(l, k) ?? D { k: 6, log: &l } };
+  match h { Has { d } => small(d!.k, l), _ => "nothing" }
+}
+fn in_branch(l: Log, k: integer) -> text {
+  h = N { own: null };
+  if k > 0 { h.own = maybe(l, k) ?? D { k: 6, log: &l }; }
+  small(h.own!.k, l)
+}
+fn in_loop(l: Log) -> text {
+  t = "";
+  for i in 5..7 {
+    h = N { own: null };
+    h.own = if i == 5 { D { k: 5, log: &l } } else { D { k: 6, log: &l } };
+    t += small(h.own!.k, l);
+  }
+  t
+}
+fn in_closure(l: Log, c: boolean) -> text {
+  h = N { own: null };
+  f = fn() { h.own = if c { D { k: 5, log: &l } } else { D { k: 6, log: &l } }; };
+  f();
+  small(h.own!.k, l)
+}
+
+fn test_the_place() {
+  l = Log { said: "" };
+  check("deeper, first", deeper(l, true), "5 []", l, "d5 ");
+  check("deeper, second", deeper(l, false), "6 []", l, "d6 ");
+  check("item, first", item(l, true), "5 []", l, "d5 ");
+  check("item, second", item(l, false), "6 []", l, "d6 ");
+  check("item, present", item_default(l, 5), "5 []", l, "d5 ");
+  check("item, default", item_default(l, 55), "6 []", l, "d6 ");
+  check("list, present", first(l, 5), "5 []", l, "d5 ");
+  check("list, default", first(l, 55), "6 []", l, "d6 ");
+  check("enum, present", in_enum(l, 5), "5 []", l, "d5 ");
+  check("enum, default", in_enum(l, 55), "6 []", l, "d6 ");
+  check("branch, present", in_branch(l, 5), "5 []", l, "d5 ");
+  check("branch, default", in_branch(l, 55), "6 []", l, "d6 ");
+  check("loop", in_loop(l), "5 []6 [d5 ]", l, "d5 d6 ");
+  check("closure, first", in_closure(l, true), "5 []", l, "d5 ");
+  check("closure, second", in_closure(l, false), "6 []", l, "d6 ");
+}
+
+fn main() {
+  test_the_choice();
+  test_the_place();
+}

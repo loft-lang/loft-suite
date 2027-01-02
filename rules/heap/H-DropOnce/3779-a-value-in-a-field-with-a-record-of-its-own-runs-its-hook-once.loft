@@ -1,0 +1,169 @@
+// Copyright (c) 2027 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3779, `@FR-H-DropOnce` — a value that is placed in a `D?` field runs its drop hook once, when the
+// holder ends, whatever record the field keeps it in.  A program that holds a `reference<D>` anywhere (here
+// `Link`) keeps the value of a `D?` field in a record of its own, and a recursive field always does.  The
+// write into such a record was read as a copy, so the hook ran for the source as well: at the end of the
+// function that filled the field, while the field still held the value.
+//
+// Axes it MOVES: what is placed (a call's answer, one that may be null, a literal, a local, an arm, a default,
+// a match, a block) and where (a field of a parameter, of a local, of a record in a
+// record, of a literal, of an enum, an item of a list, a recursive field, inside a closure and a branch).
+// Axes it HOLDS FIXED: one value for each holder, and a `reference<D>` in the program.
+//
+// Each check reads the value and the hooks that ran while the holder lives, and the hooks after it.
+//
+// Cross-backend; `main` runs every test so the leak gate reads the file.
+//
+// @falsified-at: 3effb36abe — interpret exit 1 -> 0, interpret 5 assertion failures -> 0, native exit 1 -> 0, native 5 assertion failures -> 0
+// CHANNEL: the hooks that ran, interpreted and on `--native`.
+// ARMED: no instrument.  `LOFT_NO_CHILD_WRITE_MOVES=1` reads the write into such a record as a copy.
+// WITNESS: on the control the hook of a call's answer runs as soon as the field is filled (`got 5 [d5 ], want 5 []`), and
+//   that of a local runs twice (`d5 d5`).
+// HOLDS: the value of the field is right on both builds.  Leak and panic are unmoved.
+// @catches: LOFT_NO_CHILD_WRITE_MOVES
+
+struct Log { said: text }
+struct D { k: integer, log: reference<Log>? }
+struct Link { r: reference<D>? }
+struct N { own: D? }
+struct Deep { n: N }
+struct Items { all: vector<D?> }
+enum Kept { Has { d: D? }, Nothing }
+struct Tree { k: integer, log: reference<Log>?, left: Tree? }
+
+operator drop(self: D) { if self.log != null { self.log.said += "d{self.k} "; } }
+operator drop(self: Tree) { if self.log != null { self.log.said += "t{self.k} "; } }
+
+fn mk(l: Log, k: integer) -> D { D { k: k, log: &l } }
+fn may(l: Log, k: integer) -> D? { if k > 50 { return null; } mk(l, k) }
+fn tree(l: Log, k: integer) -> Tree { Tree { k: k, log: &l, left: null } }
+
+fn seen(d: D?, l: Log) -> text { if d == null { "none [{l.said}]" } else { "{d!.k} [{l.said}]" } }
+fn check(what: text, got: text, want: text, l: Log, hooks: text) {
+  assert(got == want, "{what}: got {got}, want {want}");
+  assert(l.said == hooks, "{what}: hooks {l.said}, want {hooks}");
+  l.said = "";
+}
+
+fn from_call(h: N, l: Log) { h.own = mk(l, 5); }
+fn from_maybe(h: N, l: Log) { h.own = may(l, 5); }
+fn from_none(h: N, l: Log) { h.own = may(l, 55); }
+fn from_literal(h: N, l: Log) { h.own = D { k: 5, log: &l }; }
+fn from_local(h: N, l: Log) { x = mk(l, 5); h.own = x; }
+fn from_arm(h: N, l: Log, c: boolean) { h.own = if c { mk(l, 5) } else { mk(l, 6) }; }
+fn from_literal_arm(h: N, l: Log, c: boolean) { h.own = if c { D { k: 5, log: &l } } else { D { k: 6, log: &l } }; }
+fn from_local_arm(h: N, l: Log, c: boolean) { x = mk(l, 5); h.own = if c { x } else { mk(l, 6) }; }
+fn from_default(h: N, l: Log, k: integer) { h.own = may(l, k) ?? mk(l, 6); }
+fn from_match(h: N, l: Log, k: integer) { h.own = match k { 1 => mk(l, 5), _ => mk(l, 6) }; }
+fn from_block(h: N, l: Log) { h.own = { z = mk(l, 5); z }; }
+
+fn placed(way: integer, l: Log) -> text {
+  h = N { own: null };
+  match way {
+    1 => from_call(h, l),
+    2 => from_maybe(h, l),
+    3 => from_none(h, l),
+    4 => from_literal(h, l),
+    5 => from_local(h, l),
+    6 => from_arm(h, l, true),
+    7 => from_arm(h, l, false),
+    8 => from_literal_arm(h, l, true),
+    9 => from_literal_arm(h, l, false),
+    10 => from_local_arm(h, l, true),
+    11 => from_local_arm(h, l, false),
+    12 => from_default(h, l, 5),
+    13 => from_default(h, l, 55),
+    14 => from_match(h, l, 1),
+    15 => from_match(h, l, 2),
+    _ => from_block(h, l)
+  }
+  seen(h.own, l)
+}
+
+fn test_what_is_placed() {
+  l = Log { said: "" };
+  for way in [1, 2, 4, 5, 6, 8, 10, 12, 14, 16] {
+    check("way {way}", placed(way, l), "5 []", l, "d5 ");
+  }
+  for way in [7, 9, 13, 15] {
+    check("way {way}", placed(way, l), "6 []", l, "d6 ");
+  }
+  check("none", placed(3, l), "none []", l, "");
+  // The value of the local is the one the arm did not take.
+  check("the other arm", placed(11, l), "6 [d5 ]", l, "d5 d6 ");
+}
+
+fn in_local(l: Log) -> text { h = N { own: null }; h.own = mk(l, 5); seen(h.own, l) }
+fn in_literal(l: Log) -> text { h = N { own: mk(l, 5) }; seen(h.own, l) }
+fn in_literal_of_literal(l: Log) -> text { h = N { own: D { k: 5, log: &l } }; seen(h.own, l) }
+fn in_literal_default(l: Log, k: integer) -> text { h = N { own: may(l, k) ?? mk(l, 6) }; seen(h.own, l) }
+fn in_deeper(l: Log) -> text { h = Deep { n: N { own: null } }; h.n.own = mk(l, 5); seen(h.n.own, l) }
+fn answered(l: Log) -> N { N { own: mk(l, 5) } }
+fn in_answer(l: Log) -> text { h = answered(l); seen(h.own, l) }
+fn in_enum(l: Log) -> text {
+  h: Kept = Has { d: mk(l, 5) };
+  match h { Has { d } => seen(d, l), _ => "nothing" }
+}
+fn in_branch(l: Log, c: boolean) -> text { h = N { own: null }; if c { h.own = mk(l, 5); } seen(h.own, l) }
+fn in_closure(l: Log) -> text { h = N { own: null }; f = fn() { h.own = mk(l, 5); }; f(); seen(h.own, l) }
+
+fn test_where_it_goes() {
+  l = Log { said: "" };
+  check("local", in_local(l), "5 []", l, "d5 ");
+  check("literal", in_literal(l), "5 []", l, "d5 ");
+  check("literal of a literal", in_literal_of_literal(l), "5 []", l, "d5 ");
+  check("literal, present", in_literal_default(l, 5), "5 []", l, "d5 ");
+  check("literal, default", in_literal_default(l, 55), "6 []", l, "d6 ");
+  check("deeper", in_deeper(l), "5 []", l, "d5 ");
+  check("answer", in_answer(l), "5 []", l, "d5 ");
+  check("enum", in_enum(l), "5 []", l, "d5 ");
+  check("branch taken", in_branch(l, true), "5 []", l, "d5 ");
+  check("branch not taken", in_branch(l, false), "none []", l, "");
+  check("closure", in_closure(l), "5 []", l, "d5 ");
+}
+
+fn put(h: Items, l: Log, k: integer) { h.all[0] = may(l, k) ?? mk(l, 6); }
+fn as_item(l: Log, k: integer) -> text { h = Items { all: [null] }; put(h, l, k); seen(h.all[0], l) }
+fn as_item_call(l: Log) -> text { h = Items { all: [null] }; h.all[0] = mk(l, 5); seen(h.all[0], l) }
+fn as_item_literal(l: Log) -> text { h = Items { all: [null] }; h.all[0] = D { k: 5, log: &l }; seen(h.all[0], l) }
+fn as_appended(l: Log) -> text { h = Items { all: [] }; h.all += [mk(l, 5)]; seen(h.all[0], l) }
+fn as_first(l: Log) -> text { all: vector<D?> = [mk(l, 5), null]; seen(all[0], l) }
+
+fn test_an_item_of_a_list() {
+  l = Log { said: "" };
+  check("item, present", as_item(l, 5), "5 []", l, "d5 ");
+  check("item, default", as_item(l, 55), "6 []", l, "d6 ");
+  check("item, call", as_item_call(l), "5 []", l, "d5 ");
+  check("item, literal", as_item_literal(l), "5 []", l, "d5 ");
+  check("appended", as_appended(l), "5 []", l, "d5 ");
+  check("first", as_first(l), "5 []", l, "d5 ");
+}
+
+fn grow(t: Tree, l: Log) { t.left = tree(l, 5); }
+fn grow_local(t: Tree, l: Log) { x = tree(l, 5); t.left = x; }
+fn grown(l: Log, by_name: boolean) -> text {
+  t = tree(l, 1);
+  if by_name { grow_local(t, l); } else { grow(t, l); }
+  "{t.left!.k} [{l.said}]"
+}
+
+fn test_a_recursive_field() {
+  l = Log { said: "" };
+  check("call", grown(l, false), "5 []", l, "t1 t5 ");
+  check("local", grown(l, true), "5 []", l, "t1 t5 ");
+}
+
+fn test_a_reference_to_the_type_is_in_the_program() {
+  z = Link { r: null };
+  assert(z.r == null, "no record named");
+}
+
+fn main() {
+  test_what_is_placed();
+  test_where_it_goes();
+  test_an_item_of_a_list();
+  test_a_recursive_field();
+  test_a_reference_to_the_type_is_in_the_program();
+}
