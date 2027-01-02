@@ -1,0 +1,117 @@
+// Copyright (c) 2027 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// A CHOICE COPIES WHAT THE VARIANT IT HOLDS OWNS (`@FR-R-FlatCopy` crossed with `@FR-B-Copy`).  A
+// variant of numbers alone is its bytes, which the copy of the list moved; one that holds a text, a
+// list, a reference, a closure or another choice has something of its own, and the copy gets its
+// own.  The two stand beside each other in one list, so leaving one out reads the other's data.
+//
+// Axes it MOVES: what the variant owns (nothing, a text, a list, a reference, a closure, a choice
+// that owns nothing, a choice that owns a text, a child), where the choice lies (a list, a field, a
+// child, a hash entry), which side is written after the copy.
+//
+// @falsified-at: none — no build had the fault.  With every variant taken for its bytes in the
+//   emitted C (`loft_copy_claims_one`), the list below the record reads another record's texts.
+// CHANNEL: the asserts, the leak check.
+// ARMED: `LOFT_LEAK_CHECK=1`, `LOFT_NATIVE_LEAK_CHECK=1`.
+// WITNESS: each message prints the value read.
+// HOLDS: `a-record-that-owns-no-heap-copies-as-its-bytes` beside it.
+
+struct P { v: integer }
+enum Flat { Off, On { n: integer } }
+enum Own { Bare { n: integer }, Named { t: text } }
+enum E {
+  Nul,
+  Num { n: integer },
+  Txt { t: text },
+  Lst { l: vector<integer> },
+  Txts { l: vector<text> },
+  Ref { r: reference<P>? },
+  Fun { f: fn(integer) -> integer },
+  Sub { s: Flat },
+  Sown { s: Own },
+  Kid { k: E? }
+}
+enum Act { Idle { n: integer }, Run { f: fn(integer) -> integer } }
+struct Job { a: Act, b: Act }
+struct H { e: E, name: text, rest: vector<E> }
+struct K { key: integer, e: E }
+struct Db { h: hash<K[key]> }
+
+fn show(e: E) -> text {
+  match e {
+    Nul => "nul",
+    Num { n } => "num {n}",
+    Txt { t } => "txt {t}",
+    Lst { l } => "lst {l}",
+    Txts { l } => "txts {l}",
+    Ref { r } => "ref {r.v ?? -1}",
+    Fun { f } => "fun {f(1)}",
+    Sub { s } => match s { Off => "off", On { n } => "on {n}" },
+    Sown { s } => match s { Bare { n } => "bare {n}", Named { t } => "named {t}" },
+    Kid { k } => if k == null { "kid none" } else { "kid {show(k!)}" }
+  }
+}
+fn all(l: vector<E>) -> text { r = ""; for e in l { r += show(e) + "; "; } r }
+
+fn make(p: P) -> vector<E> {
+  [Nul, Num { n: 1 }, Txt { t: "a text of some length" }, Num { n: 2 }, Lst { l: [1, 2, 3] },
+   Txts { l: ["one", "two"] }, Ref { r: &p }, Nul, Fun { f: fn(x: integer) -> integer { x + 40 } }, Sub { s: On { n: 5 } },
+   Sub { s: Off }, Sown { s: Bare { n: 6 } }, Sown { s: Named { t: "inner" } },
+   Kid { k: Txt { t: "below" } }, Kid { k: Num { n: 7 } }, Kid { k: null }]
+}
+fn want() -> text {
+  "nul; num 1; txt a text of some length; num 2; lst [1,2,3]; txts [\"one\",\"two\"]; ref 9; nul; fun 41; on 5; off; bare 6; named inner; kid txt below; kid num 7; kid none; "
+}
+
+#test
+fn test_a_list_copied_and_its_source_written() {
+  p = P { v: 9 };
+  a = make(p);
+  b = a;
+  assert(len(b) == 16, "length {len(b)}");
+  for i in 0..len(a) { a[i] = Txt { t: "overwritten {i}" }; }
+  assert(all(b) == want(), "the copy: {all(b)}");
+  assert(show(a[4]!) == "txt overwritten 4", "the source: {show(a[4]!)}");
+}
+
+#test
+fn test_the_copy_written() {
+  p = P { v: 9 };
+  a = make(p);
+  b = a;
+  for i in 0..len(b) { b[i] = Lst { l: [i] }; }
+  assert(all(a) == want(), "the source: {all(a)}");
+  assert(show(b[2]!) == "lst [2]", "the copy: {show(b[2]!)}");
+}
+
+#test
+fn test_in_a_record_and_a_hash() {
+  p = P { v: 9 };
+  for i in 0..16 {
+    h = H { e: make(p)[i]!, name: "h{i}", rest: make(p) };
+    l = [h, h];
+    db = Db { h: [K { key: i, e: make(p)[i]! }] };
+    d2 = db;
+    before = show(h.e);
+    h.e = Txt { t: "gone" };
+    h.rest = [];
+    db.h[i]!.e = Num { n: 0 };
+    assert(show(l[1]!.e) == before && l[1]!.name == "h{i}", "{i}: {show(l[1]!.e)}, not {before}");
+    assert(all(l[1]!.rest) == want(), "{i}: the list below: {all(l[1]!.rest)}");
+    assert(show(d2.h[i]!.e) == before, "{i}: the entry: {show(d2.h[i]!.e)}, not {before}");
+  }
+}
+
+// (A collection holds no closure with captures, so this one lies in a record.)
+#test
+fn test_a_closure_in_a_record() {
+  n = 40;
+  a = Job { a: Idle { n: 3 }, b: Run { f: fn(x: integer) -> integer { x + n } } };
+  b = a;
+  a.b = Idle { n: 0 };
+  a.a = Idle { n: 4 };
+  got = if b.b is Run { b.b.f(1) } else { -1 };
+  kept = if b.a is Idle { n } { n } else { -1 };
+  assert(got == 41 && kept == 3, "{got}, {kept}");
+}
