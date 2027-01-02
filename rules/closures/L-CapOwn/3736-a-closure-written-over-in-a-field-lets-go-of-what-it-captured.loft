@@ -1,0 +1,136 @@
+// Copyright (c) 2027 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @catches: LOFT_NO_DISPLACED_OWNER_RELEASE — the switch leaves behind the store that the owner slot of a closure written over in a struct's field holds, one per pass, which the suite's leak gate reads.
+//
+// `@FR-L-CapOwn`: a closure written into a struct's field owns the struct it captured once the
+// local names another one, so writing the field again ends that struct, and never one that the
+// local still names.
+//
+// Every expected value is computed by hand.
+//
+// Axes this file MOVES:  where the local gets another value (each pass, some passes, after the
+//                        loop, never, a view of another struct); how many passes write the field;
+//                        whether the closure writes what it captured; one struct or two over one
+//                        value; one closure or two in the field, in a loop or one after the other.
+// Axes it HOLDS FIXED:   what is captured is a plain struct with no drop hook; the struct with the
+//                        field stays in the function; one file.
+//
+// @falsified-at: 244b2230c0 — interpret exit 1 -> 0, native exit 1 -> 0, native leaked kt=113 P×3 -> clean
+//   CHANNEL: "a store was freed twice" and the leak check at the end of a test.
+//   ARMED: LOFT_LEAK_CHECK=1, and LOFT_NATIVE_LEAK_CHECK=1 for the compiled run.
+//   WITNESS: "a store was freed twice" in `a_view_of_another_struct`; three `P` left by the loops.
+//   HOLDS: every value read is the same on both builds.
+
+struct H { f: fn() -> integer }
+struct P { n: integer }
+struct Q { p: P, k: integer }
+
+#test
+fn each_pass() {
+  p = P { n: 1 };
+  h = H { f: fn() -> integer { 0 } };
+  for i in 0..4 { h.f = fn() -> integer { p.n + i }; p = P { n: i * 10 }; }
+  assert(h.f() == 23 && p.n == 30, "the last closure reads 20 + 3: {h.f()} {p.n}");
+}
+
+#test
+fn some_passes() {
+  p = P { n: 1 };
+  h = H { f: fn() -> integer { 0 } };
+  for i in 0..4 { h.f = fn() -> integer { p.n + i }; if i % 2 == 1 { p = P { n: i * 10 }; } }
+  assert(h.f() == 13 && p.n == 30, "the last closure reads 10 + 3: {h.f()} {p.n}");
+}
+
+#test
+fn written_in_some_passes() {
+  p = P { n: 1 };
+  h = H { f: fn() -> integer { 0 } };
+  for i in 0..4 { if i != 2 { h.f = fn() -> integer { p.n + i }; } if i % 2 == 1 { p = P { n: i * 10 }; } }
+  assert(h.f() == 13 && p.n == 30, "the last closure reads 10 + 3: {h.f()} {p.n}");
+}
+
+#test
+fn the_local_keeps_its_value() {
+  p = P { n: 5 };
+  h = H { f: fn() -> integer { 0 } };
+  for i in 0..3 { h.f = fn() -> integer { p.n + i }; }
+  assert(h.f() == 7 && p.n == 5, "the last closure reads 5 + 2: {h.f()} {p.n}");
+}
+
+#test
+fn another_value_after_the_loop() {
+  p = P { n: 5 };
+  h = H { f: fn() -> integer { 0 } };
+  for i in 0..3 { h.f = fn() -> integer { p.n + i }; }
+  p = P { n: 8 };
+  assert(h.f() == 7 && p.n == 8, "the closure keeps 5 + 2: {h.f()} {p.n}");
+}
+
+#test
+fn a_view_of_another_struct() {
+  q = Q { p: P { n: 7 }, k: 1 };
+  p = P { n: 1 };
+  h = H { f: fn() -> integer { 0 } };
+  for i in 0..3 { h.f = fn() -> integer { p.n + i }; p = q.p; }
+  assert(h.f() == 9 && p.n == 7 && q.p.n == 7, "the closure reads 7 + 2: {h.f()} {p.n} {q.p.n}");
+}
+
+#test
+fn the_closure_writes_it() {
+  p = P { n: 1 };
+  h = H { f: fn() -> integer { 0 } };
+  for i in 0..3 { h.f = fn() -> integer { p.n += 1; p.n + i }; p = P { n: i * 10 }; }
+  a = h.f(); b = h.f();
+  assert(a == 13 && b == 14 && p.n == 20, "10 counted on twice, and 2: {a} {b} {p.n}");
+}
+
+#test
+fn two_structs_over_one_value() {
+  p = P { n: 1 };
+  h = H { f: fn() -> integer { 0 } };
+  g = H { f: fn() -> integer { 0 } };
+  for i in 0..3 { h.f = fn() -> integer { p.n + i }; g.f = fn() -> integer { p.n * 2 }; p = P { n: i * 10 }; }
+  assert(h.f() == 12 && g.f() == 20 && p.n == 20, "both read 10: {h.f()} {g.f()} {p.n}");
+}
+
+#test
+fn two_closures_for_one_field() {
+  p = P { n: 1 };
+  h = H { f: fn() -> integer { 0 } };
+  for i in 0..4 {
+    if i % 2 == 0 { h.f = fn() -> integer { p.n + i }; } else { h.f = fn() -> integer { p.n * 100 + i }; }
+    p = P { n: i * 10 };
+  }
+  assert(h.f() == 2003 && p.n == 30, "20 * 100 + 3: {h.f()} {p.n}");
+}
+
+#test
+fn one_after_the_other() {
+  p = P { n: 1 };
+  h = H { f: fn() -> integer { 0 } };
+  h.f = fn() -> integer { p.n };
+  a = h.f();
+  p = P { n: 2 };
+  h.f = fn() -> integer { p.n + 1 };
+  assert(a == 1 && h.f() == 3 && p.n == 2, "1, then 2 + 1: {a} {h.f()} {p.n}");
+}
+
+#test
+fn one_after_the_other_then_another_value() {
+  p = P { n: 1 };
+  h = H { f: fn() -> integer { 0 } };
+  h.f = fn() -> integer { p.n };
+  p = P { n: 2 };
+  h.f = fn() -> integer { p.n + 1 };
+  p = P { n: 7 };
+  assert(h.f() == 3 && p.n == 7, "the closure keeps 2 + 1: {h.f()} {p.n}");
+}
+
+#test
+fn one_after_the_other_over_one_value() {
+  p = P { n: 1 };
+  h = H { f: fn() -> integer { 0 } };
+  h.f = fn() -> integer { p.n };
+  h.f = fn() -> integer { p.n + 1 };
+  assert(h.f() == 2 && p.n == 1, "1 + 1: {h.f()} {p.n}");
+}
