@@ -1,0 +1,80 @@
+// Copyright (c) 2027 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// `@FR-H-Drop`: a struct captured by a closure runs its hook once, when its last holder lets go:
+// the closure is replaced, or ends with the function.
+//
+// Every expected value is computed by hand.  The pass that makes `i * 10 + 2` is pass `i`; the
+// closure built in the pass after it holds that struct until a later closure takes its place.
+//
+// Axes this file MOVES:  where the closure stands (a local, a struct's field); whether every pass
+//                        builds one.
+// Axes it HOLDS FIXED:   one captured struct; the closure only reads it; one function.
+//
+// @falsified-at: 244b2230c0 — interpret exit 1 -> 0, interpret 1 assertion failures -> 0, native exit 1 -> 0, native 1 assertion failures -> 0
+//   CHANNEL: the asserts on the trace of the hooks.
+//   ARMED: no instrument.
+//   WITNESS: "a local: d1,d2,d2,d12,end14,d22,d12,", where each hook runs once.
+//   HOLDS: the closure reads 12 + 2 on both builds.
+
+struct P { n: integer }
+struct H { f: fn() -> integer }
+
+fn trace_path() -> text { "loft_3736_drop_trace.tmp" }
+
+fn note(s: text) {
+  cur = file(trace_path()).content() ?? "";
+  cur += "{s},";
+  bytes: vector<u8> = [];
+  for c in cur { bytes += [c as u8 ?? 0]; }
+  if !write_bytes(trace_path(), bytes) { println("trace write failed"); }
+}
+
+fn drain() -> text {
+  cur = file(trace_path()).content() ?? "";
+  empty: vector<u8> = [];
+  if !write_bytes(trace_path(), empty) { println("trace clear failed"); }
+  cur
+}
+
+operator drop(self: P) { note("d{self.n}"); }
+
+// The two structs left at the end go with the function, each once, in either order.
+fn ends(got: text, before: text, a: integer, b: integer) -> boolean {
+  got == "{before}d{a},d{b}," || got == "{before}d{b},d{a},"
+}
+
+fn in_a_local() {
+  p = P { n: 1 };
+  f = fn() -> integer { 0 };
+  for i in 0..3 { f = fn() -> integer { p.n + i }; p = P { n: i * 10 + 2 }; }
+  note("end{f()}");
+}
+
+fn in_a_field() {
+  p = P { n: 1 };
+  h = H { f: fn() -> integer { 0 } };
+  for i in 0..3 { h.f = fn() -> integer { p.n + i }; p = P { n: i * 10 + 2 }; }
+  note("end{h.f()}");
+}
+
+fn in_some_passes() {
+  p = P { n: 1 };
+  h = H { f: fn() -> integer { 0 } };
+  for i in 0..3 { if i != 1 { h.f = fn() -> integer { p.n + i }; } p = P { n: i * 10 + 2 }; }
+  note("end{h.f()}");
+}
+
+fn main() {
+  _ = drain();
+  in_a_local();
+  got = drain();
+  assert(ends(got, "d1,d2,end14,", 12, 22), "a local: {got}");
+  in_a_field();
+  got = drain();
+  assert(ends(got, "d1,d2,end14,", 12, 22), "a field: {got}");
+  // Pass 1 builds none, so nothing holds the 2 once pass 1 gives `p` the 12; the 1 goes in pass 2.
+  in_some_passes();
+  got = drain();
+  assert(ends(got, "d2,d1,end14,", 12, 22), "a field, not in every pass: {got}");
+}
