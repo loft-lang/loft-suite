@@ -1,0 +1,83 @@
+// Copyright (c) 2027 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// @FR-O-Witness, @FR-L-CapOwn — the owner witness of a local names its value until a closure takes it.
+// A run that makes no closure leaves the value with the witness, and a later value with the buffer it
+// was made in: the local has no release of its own beside those (loft#3801).
+//
+// Every expected value is computed by hand: a closure that is not made leaves the first one, which
+// answers 0, so each sum is the last value alone.  `takes` is the same with the closure made.
+//
+// Axes this file MOVES:  the value (an enum with fields, a struct), where the closure goes (a local, a
+//                        struct's field that another function fills too), the next value (a literal, a
+//                        call's answer), the path (an `if`, a loop, a `match`).
+// Axes it HOLDS FIXED:   one captured value, one frame.  With a `drop`: `H-Drop/3736-…`.
+//
+// @falsified-at: abf9a9d2e5 — interpret exit 1 -> 0, native exit 1 -> 0
+// CHANNEL: exit status, a store freed twice.
+// ARMED: no instrument.
+// WITNESS: `no_closure_is_made` frees the last value as the local's and again as its buffer's.
+// HOLDS: `the_closure_takes`, which is right on both builds.
+
+enum E { A { n: integer }, B { k: integer } }
+struct P { n: integer }
+struct H { f: fn() -> integer }
+
+fn size(e: E) -> integer { match e { A { n } => n, B { k } => k } }
+fn made(n: integer) -> P { P { n: n } }
+fn fills_it_too() -> integer { q = P { n: 5 }; k = H { f: fn() -> integer { q.n } }; k.f() }
+
+fn an_enum_in_an_if(build: boolean) -> integer {
+  e = A { n: 1 };
+  g = fn() -> integer { 0 };
+  if build { g = fn() -> integer { size(e) }; }
+  e = B { k: 7 };
+  g() + size(e)
+}
+
+fn an_enum_in_a_match(which: integer) -> integer {
+  e = A { n: 1 };
+  g = fn() -> integer { 0 };
+  match which { 1 => { g = fn() -> integer { size(e) }; }, _ => {} }
+  e = B { k: 7 };
+  g() + size(e)
+}
+
+fn a_struct_in_a_loop(build: boolean) -> integer {
+  p = P { n: 1 };
+  h = H { f: fn() -> integer { 0 } };
+  for i in 0..3 {
+    if build { h.f = fn() -> integer { p.n + i }; }
+    p.n += 1;
+    p = P { n: i * 10 };
+  }
+  h.f() + p.n
+}
+
+fn a_call_in_a_loop(build: boolean) -> integer {
+  p = made(1);
+  h = H { f: fn() -> integer { 0 } };
+  for i in 0..3 {
+    if build { h.f = fn() -> integer { p.n + i }; }
+    p = made(i * 10);
+  }
+  h.f() + p.n
+}
+
+#test
+fn no_closure_is_made() {
+  assert(fills_it_too() == 5, "the other function");
+  assert(an_enum_in_an_if(false) == 7, "if: {an_enum_in_an_if(false)}");
+  assert(an_enum_in_a_match(0) == 7, "match: {an_enum_in_a_match(0)}");
+  assert(a_struct_in_a_loop(false) == 20, "loop: {a_struct_in_a_loop(false)}");
+  assert(a_call_in_a_loop(false) == 20, "call: {a_call_in_a_loop(false)}");
+}
+
+// The last closure is made in pass 2, over the 10 of pass 1: 10 + 2, and 1 more where `p.n += 1` follows.
+#test
+fn the_closure_takes() {
+  assert(an_enum_in_an_if(true) == 8, "if: {an_enum_in_an_if(true)}");
+  assert(an_enum_in_a_match(1) == 8, "match: {an_enum_in_a_match(1)}");
+  assert(a_struct_in_a_loop(true) == 33, "loop: {a_struct_in_a_loop(true)}");
+  assert(a_call_in_a_loop(true) == 32, "call: {a_call_in_a_loop(true)}");
+}
