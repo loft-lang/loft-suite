@@ -1,0 +1,150 @@
+// Copyright (c) 2027 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// @FR-H-RefHome @FR-F-Ret — `a = made(1); b = made(2); if c { return a; } b`: each record is handed
+// back in the store it has, so a reference into it names the same record at the caller, as with
+// `if c { a } else { b }` (loft#3687).
+// @falsified-at: 3effb36abe — interpret and native: the file is refused, so no test runs.
+// CHANNEL: the compiler refuses the file with "would outlive the record it names".
+// WITNESS: two locals, one returned early and one at the end.
+// HOLDS: a record with no reference, and the form with `else`; the store check of the run.
+// AXES moved: a reference to a record of its own, to a local and to an item of its own list; the
+// last answer a local, a literal, a call, a choice of literals; a reference written again; two and
+// three records; `return b;` and a bare `b`; a loop; the answer kept for a pass and for the function.
+
+struct Doc { n: integer }
+struct Bag { doc: reference<Doc>, k: integer }
+struct Docs { ds: vector<Doc>, r: reference<Doc>? }
+struct Plain { n: integer, s: text }
+
+fn made(i: integer) -> Bag { Bag { doc: Doc { n: i }, k: 5 } }
+
+fn first(i: integer) -> Bag { a = made(i); b = made(i + 1); if i < 50 { return a; } b }
+fn joined(i: integer) -> Bag { a = made(i); b = made(i + 1); if i < 50 { a } else { b } }
+fn stated(i: integer) -> Bag { a = made(i); b = made(i + 1); if i < 50 { return a; } return b; }
+fn literal(i: integer) -> Bag { a = made(i); if i < 50 { return a; } Bag { doc: Doc { n: i + 1 }, k: 6 } }
+fn called(i: integer) -> Bag { a = made(i); if i < 50 { return a; } made(i + 1) }
+fn item(i: integer) -> Docs {
+  a = Docs { ds: [Doc { n: i }, Doc { n: i + 100 }], r: null };
+  a.r = a.ds[1];
+  b = Docs { ds: [Doc { n: i + 1 }, Doc { n: i + 101 }], r: null };
+  b.r = b.ds[1];
+  if i < 50 { return a; }
+  b
+}
+fn choice(i: integer) -> Bag {
+  a = made(i);
+  if i < 50 { return a; }
+  if i == 70 { Bag { doc: Doc { n: i + 1 }, k: 6 } } else { Bag { doc: Doc { n: i + 2 }, k: 6 } }
+}
+fn named(i: integer) -> Bag {
+  a = made(i);
+  d = Doc { n: i + 1 };
+  if i < 50 { return a; }
+  if i == 70 { Bag { doc: d, k: 6 } } else { Bag { doc: Doc { n: i + 2 }, k: 6 } }
+}
+fn written(i: integer) -> Bag {
+  a = made(i);
+  b = Bag { doc: Doc { n: 3 }, k: 6 };
+  b.doc = Doc { n: i + 1 };
+  if i < 50 { return a; }
+  if i < 60 { return b; }
+  b
+}
+fn shared(i: integer) -> Bag {
+  d = Doc { n: i };
+  b = Bag { doc: d, k: 6 };
+  c = Bag { doc: d, k: 7 };
+  if i < 50 { return b; }
+  d.n += 1;
+  c
+}
+fn three(i: integer) -> Bag {
+  a = made(i);
+  b = made(i + 1);
+  c = made(i + 2);
+  if i < 50 { return a; }
+  if i < 60 { return b; }
+  c
+}
+fn walked(i: integer) -> Bag {
+  a = made(i);
+  for k in 1..4 { b = made(k + i); if k + i > 50 { return b; } }
+  a
+}
+fn plain(i: integer) -> Plain {
+  a = Plain { n: i, s: "a{i}" };
+  b = Plain { n: i + 1, s: "b{i}" };
+  if i < 50 { return a; }
+  b
+}
+
+fn test_each_answer_keeps_its_record() {
+  for f in [first, joined, stated, literal, called, choice, named, written, shared] {
+    x = f(1);
+    y = f(70);
+    assert(x.doc.n == 1 && y.doc.n == 71, "{f#index}: {x.doc.n} {y.doc.n}");
+  }
+}
+
+fn test_a_reference_to_an_item_of_its_own_list() {
+  x = item(1);
+  y = item(70);
+  assert(x.r!.n == 101 && y.r!.n == 171, "{x.r!.n} {y.r!.n}");
+  y.ds[1]!.n = 8;
+  assert(y.r!.n == 8, "the item itself {y.r!.n}");
+}
+
+fn test_three_records_and_a_loop() {
+  assert(three(1).doc.n == 1 && three(55).doc.n == 56 && three(70).doc.n == 72, "three");
+  assert(walked(1).doc.n == 1 && walked(49).doc.n == 51 && walked(70).doc.n == 71, "a loop");
+}
+
+fn in_a_tuple(i: integer) -> (Bag, integer) { d = Doc { n: i }; (Bag { doc: d, k: 1 }, 2) }
+fn copied_in_a_tuple(p: Plain) -> (Bag, integer) { q = Doc { n: p.n }; r = q; (Bag { doc: &r, k: 1 }, 2) }
+
+fn test_a_local_goes_with_a_tuple() {
+  x = in_a_tuple(3);
+  y = in_a_tuple(4);
+  z = copied_in_a_tuple(Plain { n: 5, s: "" });
+  w = copied_in_a_tuple(Plain { n: 6, s: "" });
+  out = "{x.0.doc.n} {y.0.doc.n} {z.0.doc.n} {w.0.doc.n} {x.1}";
+  assert(out == "3 4 5 6 2", "{out}");
+}
+
+fn two(i: integer) -> Bag {
+  a = made(i);
+  b = made(i + 1);
+  c = made(i + 2);
+  if i < 50 { return a; }
+  if i < 60 { b } else { c }
+}
+fn pick(i: integer) -> Bag {
+  a = made(i);
+  b = made(i + 1);
+  c = made(i + 2);
+  if i < 50 { return a; }
+  match i { 55 => b, _ => c }
+}
+fn maybe(i: integer) -> Bag? { a = made(i); b = made(i + 1); if i < 50 { return a; } if i < 60 { b } else { null } }
+
+fn test_a_choice_after_an_early_return() {
+  for f in [two, pick] {
+    assert(f(1).doc.n == 1 && f(55).doc.n == 56 && f(70).doc.n == 72, "{f#index}: {f(55).doc.n} {f(70).doc.n}");
+  }
+  assert(maybe(1)!.doc.n == 1 && maybe(55)!.doc.n == 56 && maybe(70) == null, "absent");
+}
+
+fn test_answers_taken_in_a_loop() {
+  out = "";
+  for i in 0..4 {
+    x = first(i * 30);
+    y = first(i * 30 + 1);
+    out += "{x.doc.n},{y.doc.n} ";
+  }
+  assert(out == "0,1 30,31 61,62 91,92 ", "{out}");
+}
+
+fn test_a_record_without_a_reference() {
+  assert(plain(1).s == "a1" && plain(70).s == "b70", "plain");
+}
