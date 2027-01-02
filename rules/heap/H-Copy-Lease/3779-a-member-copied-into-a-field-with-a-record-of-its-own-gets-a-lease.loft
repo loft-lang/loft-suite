@@ -1,0 +1,86 @@
+// Copyright (c) 2027 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3779, `@FR-H-Copy-Lease` — a member of a type with an `operator copy` that is written into another
+// record is copied, the copy hook runs on the copy, and each of the two runs its own drop hook.  That holds
+// also where a `C?` field keeps its value in a record of its own, which it does in a program with a
+// `reference<C>` (here `Link`).  With both records parameters, which may be one record, the write was refused.
+//
+// Axes it MOVES: the two records (two, one and the same), the holder of the source (a parameter, a local).
+// Axes it HOLDS FIXED: a `C?` field, a type with both hooks, a `reference<C>` in the program.
+//
+// Each check reads the values and the drop hooks that ran, in their order.
+//
+// Cross-backend; `main` runs every test so the leak gate reads the file.
+//
+// @falsified-at: 3effb36abe — interpret exit 1 -> 0, native exit 1 -> 0
+// CHANNEL: the program is accepted, its values and its hooks.
+// ARMED: no instrument.  `LOFT_NO_CHILD_WRITE_MOVES=1` judges the value the write holds aside as a view.
+// WITNESS: the control refuses `across` with "cannot write a value that may be null into a field of `o` while
+//   `__ref_1` references a place inside it", a name the program does not have.
+// HOLDS: the same program without `Link` is accepted on both builds.
+// @caught-by: LOFT_NO_CHILD_WRITE_MOVES — the control refuses the program, so no store of it is ever made.
+
+struct Log { said: text }
+struct C { k: integer, log: reference<Log> }
+struct Link { r: reference<C>? }
+struct M { own: C? }
+
+operator drop(self: C) { self.log.said += "c{self.k} "; }
+operator copy(self: C) { self.k += 100; }
+
+fn across(h: M, o: M) { h.own = o.own; }
+
+fn two_records(l: Log) -> text {
+  h = M { own: C { k: 1, log: &l } };
+  o = M { own: C { k: 2, log: &l } };
+  across(h, o);
+  o.own!.k = 9;
+  "{h.own!.k} {o.own!.k}"
+}
+
+fn one_record(l: Log) -> text {
+  h = M { own: C { k: 3, log: &l } };
+  across(h, h);
+  "{h.own!.k}"
+}
+
+fn from_a_local(l: Log) -> text {
+  h = M { own: null };
+  o = M { own: C { k: 4, log: &l } };
+  h.own = o.own;
+  o.own!.k = 5;
+  "{h.own!.k} {o.own!.k}"
+}
+
+fn check(what: text, got: text, want: text, l: Log, hooks: text) {
+  assert(got == want, "{what}: got {got}, want {want}");
+  assert(l.said == hooks, "{what}: hooks {l.said}, want {hooks}");
+}
+
+fn test_two_parameters() {
+  l = Log { said: "" };
+  check("two", two_records(l), "102 9", l, "c9 c102 ");
+}
+
+fn test_one_record_twice() {
+  l = Log { said: "" };
+  check("one", one_record(l), "103", l, "c103 ");
+}
+
+fn test_from_a_local() {
+  l = Log { said: "" };
+  check("local", from_a_local(l), "104 5", l, "c5 c104 ");
+}
+
+fn test_a_reference_to_the_type_is_in_the_program() {
+  z = Link { r: null };
+  assert(z.r == null, "no record named");
+}
+
+fn main() {
+  test_two_parameters();
+  test_one_record_twice();
+  test_from_a_local();
+  test_a_reference_to_the_type_is_in_the_program();
+}
