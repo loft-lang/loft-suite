@@ -1,0 +1,259 @@
+// Copyright (c) 2027 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3775, `@FR-H-Drop` — a list or a record that a call answers and nobody names ends after the
+// expression that reads it: `mk(1)[0]!.nm` reads the name first, and the drop hooks of the elements run
+// behind it.  The list ended with the check of the element, so a hook that changes its record changed
+// the answer.
+//
+// Axes it MOVES: what is read from (a call's list, one behind a `!`, either side of a `??`, an arm of an
+// `if`, a record out of a `??`), what is read (a number, a text, a field of a field, an item of a list in
+// the record) and where it goes (the answer, a sum, a local, a text, a test, an argument, a loop, a closure).
+// Axes it HOLDS FIXED: a list of one record, whose hook changes each of its fields.
+//
+// Each check reads the answer, and that as many hooks ran as records were made.
+//
+// Cross-backend; `main` runs every test so the leak gate reads the file.
+//
+// @falsified-at: 3effb36abe — interpret exit 1 -> 0, interpret 9 assertion failures -> 0, native exit 1 -> 0, native 9 assertion failures -> 0
+// CHANNEL: the answer, interpreted and on `--native`.
+// ARMED: no instrument.  `LOFT_NO_READ_HOLDER=1` ends the list with the check of its element.
+// WITNESS: on the control `plain_name` answers `gone` and `by_default_number` 0, and `a_record_there_shown` makes one
+//   record and releases none.
+// HOLDS: a number out of `mk(l, n)[0]!` and `maybe(l, n)![0]!` is right on both builds.  Leak and panic are unmoved.
+// @catches: LOFT_NO_READ_HOLDER
+
+struct Log { made: integer, released: integer }
+struct S { a: integer, b: text }
+struct R { id: integer, nm: text, sub: S, l: vector<integer>, m: vector<S>, log: reference<Log> }
+
+operator drop(self: R) {
+  self.log.released += 1;
+  self.id = 0;
+  self.nm = "gone";
+  self.sub.a = 0;
+  self.sub.b = "gone";
+  self.l[0] = 0;
+  self.m[0]!.a = 0;
+  self.m[0]!.b = "gone";
+}
+
+fn one(l: Log, id: integer) -> R {
+  l.made += 1;
+  R { id: id, nm: "name {id}", sub: S { a: id, b: "name {id}" }, l: [id], m: [S { a: id, b: "name {id}" }], log: &l }
+}
+fn mk(l: Log, id: integer) -> vector<R> { d = [one(l, id)]; d }
+fn maybe(l: Log, id: integer) -> vector<R>? { if id > 5 { return null; } mk(l, id) }
+fn mone(l: Log, id: integer) -> R? { if id > 5 { return null; } one(l, id) }
+fn same(t: text) -> text { t }
+
+fn check(what: text, got: text, want: text, l: Log) {
+  assert(got == want, "{what}: got {got}, want {want}");
+  assert(l.made == l.released && l.made > 0, "{what}: made {l.made}, released {l.released}");
+  l.made = 0;
+  l.released = 0;
+}
+
+fn plain_number(l: Log, n: integer) -> integer { mk(l, n)[0]!.id }
+fn plain_deeper(l: Log, n: integer) -> integer { mk(l, n)[0]!.sub.a + 100 }
+fn plain_item(l: Log, n: integer) -> integer { k = mk(l, n)[0]!.l[0]!; k }
+fn plain_name(l: Log, n: integer) -> text { mk(l, n)[0]!.nm }
+fn plain_bound(l: Log, n: integer) -> text { s = mk(l, n)[0]!.sub.b; s }
+fn plain_shown(l: Log, n: integer) -> text { "<{mk(l, n)[0]!.m[0]!.b}>" }
+fn plain_tested(l: Log, n: integer) -> integer { if mk(l, n)[0]!.m[0]!.a == 3 { 1 } else { 2 } }
+fn plain_handed(l: Log, n: integer) -> integer { len(same(mk(l, n)[0]!.nm)) }
+fn plain_looped(l: Log, n: integer) -> text { t = ""; for _i in 0..2 { t += mk(l, n)[0]!.nm; } t }
+fn plain_captured(l: Log, n: integer) -> text { f = fn() -> text { mk(l, n)[0]!.nm }; f() }
+fn checked_number(l: Log, n: integer) -> integer { maybe(l, n)![0]!.id }
+fn checked_deeper(l: Log, n: integer) -> integer { maybe(l, n)![0]!.sub.a + 100 }
+fn checked_item(l: Log, n: integer) -> integer { k = maybe(l, n)![0]!.l[0]!; k }
+fn checked_name(l: Log, n: integer) -> text { maybe(l, n)![0]!.nm }
+fn checked_bound(l: Log, n: integer) -> text { s = maybe(l, n)![0]!.sub.b; s }
+fn checked_shown(l: Log, n: integer) -> text { "<{maybe(l, n)![0]!.m[0]!.b}>" }
+fn checked_tested(l: Log, n: integer) -> integer { if maybe(l, n)![0]!.m[0]!.a == 3 { 1 } else { 2 } }
+fn checked_handed(l: Log, n: integer) -> integer { len(same(maybe(l, n)![0]!.nm)) }
+fn checked_looped(l: Log, n: integer) -> text { t = ""; for _i in 0..2 { t += maybe(l, n)![0]!.nm; } t }
+fn checked_captured(l: Log, n: integer) -> text { f = fn() -> text { maybe(l, n)![0]!.nm }; f() }
+fn last_number(l: Log, n: integer) -> integer { mk(l, n)[-1]!.id }
+fn last_deeper(l: Log, n: integer) -> integer { mk(l, n)[-1]!.sub.a + 100 }
+fn last_item(l: Log, n: integer) -> integer { k = mk(l, n)[-1]!.l[0]!; k }
+fn last_name(l: Log, n: integer) -> text { mk(l, n)[-1]!.nm }
+fn last_bound(l: Log, n: integer) -> text { s = mk(l, n)[-1]!.sub.b; s }
+fn last_shown(l: Log, n: integer) -> text { "<{mk(l, n)[-1]!.m[0]!.b}>" }
+fn last_tested(l: Log, n: integer) -> integer { if mk(l, n)[-1]!.m[0]!.a == 3 { 1 } else { 2 } }
+fn last_handed(l: Log, n: integer) -> integer { len(same(mk(l, n)[-1]!.nm)) }
+fn last_looped(l: Log, n: integer) -> text { t = ""; for _i in 0..2 { t += mk(l, n)[-1]!.nm; } t }
+fn last_captured(l: Log, n: integer) -> text { f = fn() -> text { mk(l, n)[-1]!.nm }; f() }
+fn by_default_number(l: Log, n: integer) -> integer { (maybe(l, n) ?? mk(l, 9))[0]!.id }
+fn by_default_deeper(l: Log, n: integer) -> integer { (maybe(l, n) ?? mk(l, 9))[0]!.sub.a + 100 }
+fn by_default_item(l: Log, n: integer) -> integer { k = (maybe(l, n) ?? mk(l, 9))[0]!.l[0]!; k }
+fn by_default_name(l: Log, n: integer) -> text { (maybe(l, n) ?? mk(l, 9))[0]!.nm }
+fn by_default_bound(l: Log, n: integer) -> text { s = (maybe(l, n) ?? mk(l, 9))[0]!.sub.b; s }
+fn by_default_shown(l: Log, n: integer) -> text { "<{(maybe(l, n) ?? mk(l, 9))[0]!.m[0]!.b}>" }
+fn by_default_tested(l: Log, n: integer) -> integer { if (maybe(l, n) ?? mk(l, 9))[0]!.m[0]!.a == 3 { 1 } else { 2 } }
+fn by_default_handed(l: Log, n: integer) -> integer { len(same((maybe(l, n) ?? mk(l, 9))[0]!.nm)) }
+fn by_default_looped(l: Log, n: integer) -> text { t = ""; for _i in 0..2 { t += (maybe(l, n) ?? mk(l, 9))[0]!.nm; } t }
+fn by_default_captured(l: Log, n: integer) -> text { f = fn() -> text { (maybe(l, n) ?? mk(l, 9))[0]!.nm }; f() }
+fn the_default_number(l: Log, n: integer) -> integer { (maybe(l, n + 6) ?? mk(l, n))[0]!.id }
+fn the_default_deeper(l: Log, n: integer) -> integer { (maybe(l, n + 6) ?? mk(l, n))[0]!.sub.a + 100 }
+fn the_default_item(l: Log, n: integer) -> integer { k = (maybe(l, n + 6) ?? mk(l, n))[0]!.l[0]!; k }
+fn the_default_name(l: Log, n: integer) -> text { (maybe(l, n + 6) ?? mk(l, n))[0]!.nm }
+fn the_default_bound(l: Log, n: integer) -> text { s = (maybe(l, n + 6) ?? mk(l, n))[0]!.sub.b; s }
+fn the_default_shown(l: Log, n: integer) -> text { "<{(maybe(l, n + 6) ?? mk(l, n))[0]!.m[0]!.b}>" }
+fn the_default_tested(l: Log, n: integer) -> integer { if (maybe(l, n + 6) ?? mk(l, n))[0]!.m[0]!.a == 3 { 1 } else { 2 } }
+fn the_default_handed(l: Log, n: integer) -> integer { len(same((maybe(l, n + 6) ?? mk(l, n))[0]!.nm)) }
+fn the_default_looped(l: Log, n: integer) -> text { t = ""; for _i in 0..2 { t += (maybe(l, n + 6) ?? mk(l, n))[0]!.nm; } t }
+fn the_default_captured(l: Log, n: integer) -> text { f = fn() -> text { (maybe(l, n + 6) ?? mk(l, n))[0]!.nm }; f() }
+fn chosen_number(l: Log, n: integer) -> integer { (if n < 5 { mk(l, n) } else { mk(l, 9) })[0]!.id }
+fn chosen_deeper(l: Log, n: integer) -> integer { (if n < 5 { mk(l, n) } else { mk(l, 9) })[0]!.sub.a + 100 }
+fn chosen_item(l: Log, n: integer) -> integer { k = (if n < 5 { mk(l, n) } else { mk(l, 9) })[0]!.l[0]!; k }
+fn chosen_name(l: Log, n: integer) -> text { (if n < 5 { mk(l, n) } else { mk(l, 9) })[0]!.nm }
+fn chosen_bound(l: Log, n: integer) -> text { s = (if n < 5 { mk(l, n) } else { mk(l, 9) })[0]!.sub.b; s }
+fn chosen_shown(l: Log, n: integer) -> text { "<{(if n < 5 { mk(l, n) } else { mk(l, 9) })[0]!.m[0]!.b}>" }
+fn chosen_tested(l: Log, n: integer) -> integer { if (if n < 5 { mk(l, n) } else { mk(l, 9) })[0]!.m[0]!.a == 3 { 1 } else { 2 } }
+fn chosen_handed(l: Log, n: integer) -> integer { len(same((if n < 5 { mk(l, n) } else { mk(l, 9) })[0]!.nm)) }
+fn chosen_looped(l: Log, n: integer) -> text { t = ""; for _i in 0..2 { t += (if n < 5 { mk(l, n) } else { mk(l, 9) })[0]!.nm; } t }
+fn chosen_captured(l: Log, n: integer) -> text { f = fn() -> text { (if n < 5 { mk(l, n) } else { mk(l, 9) })[0]!.nm }; f() }
+fn a_record_number(l: Log, n: integer) -> integer { (mone(l, n + 6) ?? one(l, n)).id }
+fn a_record_deeper(l: Log, n: integer) -> integer { (mone(l, n + 6) ?? one(l, n)).sub.a + 100 }
+fn a_record_item(l: Log, n: integer) -> integer { k = (mone(l, n + 6) ?? one(l, n)).l[0]!; k }
+fn a_record_name(l: Log, n: integer) -> text { (mone(l, n + 6) ?? one(l, n)).nm }
+fn a_record_bound(l: Log, n: integer) -> text { s = (mone(l, n + 6) ?? one(l, n)).sub.b; s }
+fn a_record_shown(l: Log, n: integer) -> text { "<{(mone(l, n + 6) ?? one(l, n)).m[0]!.b}>" }
+fn a_record_tested(l: Log, n: integer) -> integer { if (mone(l, n + 6) ?? one(l, n)).m[0]!.a == 3 { 1 } else { 2 } }
+fn a_record_handed(l: Log, n: integer) -> integer { len(same((mone(l, n + 6) ?? one(l, n)).nm)) }
+fn a_record_looped(l: Log, n: integer) -> text { t = ""; for _i in 0..2 { t += (mone(l, n + 6) ?? one(l, n)).nm; } t }
+fn a_record_captured(l: Log, n: integer) -> text { f = fn() -> text { (mone(l, n + 6) ?? one(l, n)).nm }; f() }
+fn a_record_there_number(l: Log, n: integer) -> integer { (mone(l, n) ?? one(l, 9)).id }
+fn a_record_there_deeper(l: Log, n: integer) -> integer { (mone(l, n) ?? one(l, 9)).sub.a + 100 }
+fn a_record_there_item(l: Log, n: integer) -> integer { k = (mone(l, n) ?? one(l, 9)).l[0]!; k }
+fn a_record_there_name(l: Log, n: integer) -> text { (mone(l, n) ?? one(l, 9)).nm }
+fn a_record_there_bound(l: Log, n: integer) -> text { s = (mone(l, n) ?? one(l, 9)).sub.b; s }
+fn a_record_there_shown(l: Log, n: integer) -> text { "<{(mone(l, n) ?? one(l, 9)).m[0]!.b}>" }
+fn a_record_there_tested(l: Log, n: integer) -> integer { if (mone(l, n) ?? one(l, 9)).m[0]!.a == 3 { 1 } else { 2 } }
+fn a_record_there_handed(l: Log, n: integer) -> integer { len(same((mone(l, n) ?? one(l, 9)).nm)) }
+fn a_record_there_looped(l: Log, n: integer) -> text { t = ""; for _i in 0..2 { t += (mone(l, n) ?? one(l, 9)).nm; } t }
+fn a_record_there_captured(l: Log, n: integer) -> text { f = fn() -> text { (mone(l, n) ?? one(l, 9)).nm }; f() }
+
+fn test_plain() {
+  l = Log { made: 0, released: 0 };
+  check("plain_number", "{plain_number(l, 3)}", "3", l);
+  check("plain_deeper", "{plain_deeper(l, 3)}", "103", l);
+  check("plain_item", "{plain_item(l, 3)}", "3", l);
+  check("plain_name", "{plain_name(l, 3)}", "name 3", l);
+  check("plain_bound", "{plain_bound(l, 3)}", "name 3", l);
+  check("plain_shown", "{plain_shown(l, 3)}", "<name 3>", l);
+  check("plain_tested", "{plain_tested(l, 3)}", "1", l);
+  check("plain_handed", "{plain_handed(l, 3)}", "6", l);
+  check("plain_looped", "{plain_looped(l, 3)}", "name 3name 3", l);
+  check("plain_captured", "{plain_captured(l, 3)}", "name 3", l);
+}
+
+fn test_checked() {
+  l = Log { made: 0, released: 0 };
+  check("checked_number", "{checked_number(l, 3)}", "3", l);
+  check("checked_deeper", "{checked_deeper(l, 3)}", "103", l);
+  check("checked_item", "{checked_item(l, 3)}", "3", l);
+  check("checked_name", "{checked_name(l, 3)}", "name 3", l);
+  check("checked_bound", "{checked_bound(l, 3)}", "name 3", l);
+  check("checked_shown", "{checked_shown(l, 3)}", "<name 3>", l);
+  check("checked_tested", "{checked_tested(l, 3)}", "1", l);
+  check("checked_handed", "{checked_handed(l, 3)}", "6", l);
+  check("checked_looped", "{checked_looped(l, 3)}", "name 3name 3", l);
+  check("checked_captured", "{checked_captured(l, 3)}", "name 3", l);
+}
+
+fn test_last() {
+  l = Log { made: 0, released: 0 };
+  check("last_number", "{last_number(l, 3)}", "3", l);
+  check("last_deeper", "{last_deeper(l, 3)}", "103", l);
+  check("last_item", "{last_item(l, 3)}", "3", l);
+  check("last_name", "{last_name(l, 3)}", "name 3", l);
+  check("last_bound", "{last_bound(l, 3)}", "name 3", l);
+  check("last_shown", "{last_shown(l, 3)}", "<name 3>", l);
+  check("last_tested", "{last_tested(l, 3)}", "1", l);
+  check("last_handed", "{last_handed(l, 3)}", "6", l);
+  check("last_looped", "{last_looped(l, 3)}", "name 3name 3", l);
+  check("last_captured", "{last_captured(l, 3)}", "name 3", l);
+}
+
+fn test_by_default() {
+  l = Log { made: 0, released: 0 };
+  check("by_default_number", "{by_default_number(l, 3)}", "3", l);
+  check("by_default_deeper", "{by_default_deeper(l, 3)}", "103", l);
+  check("by_default_item", "{by_default_item(l, 3)}", "3", l);
+  check("by_default_name", "{by_default_name(l, 3)}", "name 3", l);
+  check("by_default_bound", "{by_default_bound(l, 3)}", "name 3", l);
+  check("by_default_shown", "{by_default_shown(l, 3)}", "<name 3>", l);
+  check("by_default_tested", "{by_default_tested(l, 3)}", "1", l);
+  check("by_default_handed", "{by_default_handed(l, 3)}", "6", l);
+  check("by_default_looped", "{by_default_looped(l, 3)}", "name 3name 3", l);
+  check("by_default_captured", "{by_default_captured(l, 3)}", "name 3", l);
+}
+
+fn test_the_default() {
+  l = Log { made: 0, released: 0 };
+  check("the_default_number", "{the_default_number(l, 3)}", "3", l);
+  check("the_default_deeper", "{the_default_deeper(l, 3)}", "103", l);
+  check("the_default_item", "{the_default_item(l, 3)}", "3", l);
+  check("the_default_name", "{the_default_name(l, 3)}", "name 3", l);
+  check("the_default_bound", "{the_default_bound(l, 3)}", "name 3", l);
+  check("the_default_shown", "{the_default_shown(l, 3)}", "<name 3>", l);
+  check("the_default_tested", "{the_default_tested(l, 3)}", "1", l);
+  check("the_default_handed", "{the_default_handed(l, 3)}", "6", l);
+  check("the_default_looped", "{the_default_looped(l, 3)}", "name 3name 3", l);
+  check("the_default_captured", "{the_default_captured(l, 3)}", "name 3", l);
+}
+
+fn test_chosen() {
+  l = Log { made: 0, released: 0 };
+  check("chosen_number", "{chosen_number(l, 3)}", "3", l);
+  check("chosen_deeper", "{chosen_deeper(l, 3)}", "103", l);
+  check("chosen_item", "{chosen_item(l, 3)}", "3", l);
+  check("chosen_name", "{chosen_name(l, 3)}", "name 3", l);
+  check("chosen_bound", "{chosen_bound(l, 3)}", "name 3", l);
+  check("chosen_shown", "{chosen_shown(l, 3)}", "<name 3>", l);
+  check("chosen_tested", "{chosen_tested(l, 3)}", "1", l);
+  check("chosen_handed", "{chosen_handed(l, 3)}", "6", l);
+  check("chosen_looped", "{chosen_looped(l, 3)}", "name 3name 3", l);
+  check("chosen_captured", "{chosen_captured(l, 3)}", "name 3", l);
+}
+
+fn test_a_record() {
+  l = Log { made: 0, released: 0 };
+  check("a_record_number", "{a_record_number(l, 3)}", "3", l);
+  check("a_record_deeper", "{a_record_deeper(l, 3)}", "103", l);
+  check("a_record_item", "{a_record_item(l, 3)}", "3", l);
+  check("a_record_name", "{a_record_name(l, 3)}", "name 3", l);
+  check("a_record_bound", "{a_record_bound(l, 3)}", "name 3", l);
+  check("a_record_shown", "{a_record_shown(l, 3)}", "<name 3>", l);
+  check("a_record_tested", "{a_record_tested(l, 3)}", "1", l);
+  check("a_record_handed", "{a_record_handed(l, 3)}", "6", l);
+  check("a_record_looped", "{a_record_looped(l, 3)}", "name 3name 3", l);
+  check("a_record_captured", "{a_record_captured(l, 3)}", "name 3", l);
+}
+
+fn test_a_record_there() {
+  l = Log { made: 0, released: 0 };
+  check("a_record_there_number", "{a_record_there_number(l, 3)}", "3", l);
+  check("a_record_there_deeper", "{a_record_there_deeper(l, 3)}", "103", l);
+  check("a_record_there_item", "{a_record_there_item(l, 3)}", "3", l);
+  check("a_record_there_name", "{a_record_there_name(l, 3)}", "name 3", l);
+  check("a_record_there_bound", "{a_record_there_bound(l, 3)}", "name 3", l);
+  check("a_record_there_shown", "{a_record_there_shown(l, 3)}", "<name 3>", l);
+  check("a_record_there_tested", "{a_record_there_tested(l, 3)}", "1", l);
+  check("a_record_there_handed", "{a_record_there_handed(l, 3)}", "6", l);
+  check("a_record_there_looped", "{a_record_there_looped(l, 3)}", "name 3name 3", l);
+  check("a_record_there_captured", "{a_record_there_captured(l, 3)}", "name 3", l);
+}
+
+fn main() {
+  test_plain();
+  test_checked();
+  test_last();
+  test_by_default();
+  test_the_default();
+  test_chosen();
+  test_a_record();
+  test_a_record_there();
+}
