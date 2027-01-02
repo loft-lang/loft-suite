@@ -1,0 +1,88 @@
+// Copyright (c) 2027 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// @catches: LOFT_NO_KEPT_MEMBER_OWNERS — the store a call answered is released ahead of the call that reads it.
+//
+// loft#3793, `@FR-O-Detach`, `@FR-G-Mono` — in a generic at a tuple, `acc = init; acc = f(acc, x)` holds a copy
+// at the first bind and lies in the call's answer after it.  The next call reads that answer, so its store is
+// released after the call.  `acc` named its first copy alone, the store was released ahead of the call, and the
+// list or record in it was read from freed room: `3 [2]` where `3 [100,3,1,2]` is right.
+//
+// Axes it MOVES: the member (a list, two lists and a text, a record), who walks (`reduce`, a `for`, a `while`,
+//   plain statements), a second name that is read beside it, an arm, the answers kept in a list, an item that is a list.
+// Axes it HOLDS FIXED: the accumulator is a tuple local of a generic; its start is copied (`@FR-B-Copy`), and
+//   `s` is read after it.
+//
+// Hand-computed: each round adds its own value to what the round before it answered.
+//
+// @falsified-at: b0ac389c42 — interpret 5 failed -> 0, native 0 -> 0
+//   CHANNEL: the asserts, on the interpreter.  The C backend answered right.
+//   ARMED: `LOFT_NO_KEPT_MEMBER_OWNERS=1` brings it back.
+//   WITNESS: `for 3 [2]`, where the three rounds add to `[100]`.
+//   HOLDS: `test_statements_and_arms`, two rounds without a loop, passes there.
+
+struct P { n: integer, s: text }
+
+fn fold<T, U>(v: vector<T>, init: U, f: fn(U, T) -> U) -> U { acc = init; for x in v { acc = f(acc, x); } acc }
+fn fold_while<T, U>(v: vector<T>, init: U, f: fn(U, T) -> U) -> U {
+  acc = init;
+  i = 0;
+  while i < len(v) { acc = f(acc, v[i]!); i += 1; }
+  acc
+}
+fn twice<U>(init: U, f: fn(U) -> U) -> U { acc = init; acc = f(acc); acc = f(acc); acc }
+fn arm<U>(init: U, c: boolean, f: fn(U) -> U) -> U { acc = init; acc = if c { f(acc) } else { init }; acc = f(acc); acc }
+fn two<U>(a: U, b: U, f: fn(U, U) -> U) -> U { x = a; y = b; for i in 0..3 { x = f(x, y); y = f(y, x); } x }
+fn keep<T, U>(v: vector<T>, init: U, f: fn(U, T) -> U) -> vector<U> {
+  acc = init;
+  out: vector<U> = [];
+  for x in v { acc = f(acc, x); out += [acc]; }
+  out
+}
+fn held<U>(init: U, f: fn(U) -> U) -> (U, U) { acc = init; acc = f(acc); was = acc; acc = f(acc); (was, acc) }
+fn grow(a: (integer, vector<integer>)) -> (integer, vector<integer>) { (a.0 + 1, a.1 + [a.0]) }
+
+fn test_a_list_member() {
+  v = [3, 1, 2];
+  a = fold(v, (0, [100]), |acc, e| { (acc.0 + 1, acc.1 + [e]) });
+  assert("{a.0} {a.1}" == "3 [100,3,1,2]", "for {a.0} {a.1}");
+  b = fold_while(v, (0, [100]), |acc, e| { (acc.0 + 1, acc.1 + [e]) });
+  assert("{b.0} {b.1}" == "3 [100,3,1,2]", "while {b.0} {b.1}");
+  c = v.reduce((0, [100]), |acc, e| { (acc.0 + 1, acc.1 + [e]) });
+  assert("{c.0} {c.1}" == "3 [100,3,1,2]", "reduce {c.0} {c.1}");
+}
+
+fn test_other_members() {
+  v = [3, 1, 2];
+  a = fold(v, (0, P { n: 0, s: "-" }), |acc, e| { (acc.0 + 1, P { n: acc.1.n + e, s: "{acc.1.s}{e}" }) });
+  assert("{a.0} {a.1.n} {a.1.s}" == "3 6 -312", "record {a.0} {a.1.n} {a.1.s}");
+  b = fold(v, ([7], [8], "t"), |acc, e| { (acc.0 + [e], acc.1 + [e * 2], "{acc.2}{e}") });
+  assert("{b.0} {b.1} {b.2}" == "[7,3,1,2] [8,6,2,4] t312", "three {b.0} {b.1} {b.2}");
+}
+
+fn test_statements_and_arms() {
+  s = (5, [9]);
+  a = twice(s, grow);
+  b = arm(s, true, grow);
+  c = arm(s, false, grow);
+  assert("{a.0} {a.1}" == "7 [9,5,6]", "twice {a.0} {a.1}");
+  assert("{b.0} {b.1} {c.0} {c.1}" == "7 [9,5,6] 6 [9,5]", "arm {b.0} {b.1} {c.0} {c.1}");
+  assert("{s.0} {s.1}" == "5 [9]", "the start {s.0} {s.1}");
+}
+
+fn test_two_names_read_each_other() {
+  a = two((1, [1]), (2, [2]), |x, y| { (x.0 + y.0, x.1 + [y.0]) });
+  assert("{a.0} {a.1}" == "21 [1,2,5,13]", "{a.0} {a.1}");
+}
+
+fn test_answers_that_are_kept() {
+  k = keep([3, 1, 2], (0, [100]), |acc, e| { (acc.0 + 1, acc.1 + [e]) });
+  assert(len(k) == 3, "{len(k)}");
+  assert("{k[0]!.1} {k[1]!.1} {k[2]!.1}" == "[100,3] [100,3,1] [100,3,1,2]", "{k[0]!.1} {k[1]!.1} {k[2]!.1}");
+  m = held((5, [9]), grow);
+  assert("{m.0.0} {m.0.1} {m.1.0} {m.1.1}" == "6 [9,5] 7 [9,5,6]", "{m.0.0} {m.0.1} {m.1.0} {m.1.1}");
+}
+
+fn test_items_that_are_lists() {
+  n = [[1], [2, 3]].reduce((0, [0]), |acc, e| { (acc.0 + len(e), acc.1 + e) });
+  assert("{n.0} {n.1}" == "3 [0,1,2,3]", "{n.0} {n.1}");
+}
