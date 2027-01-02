@@ -1,0 +1,107 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// @FR-F-Order (@C168), @FR-O-Complete, @FR-H-DropOnce — a `??` over a callee declared below its
+// caller (`z = (step_below(p, k, d - 1) ?? p); z`) owns the callee's answer once in `__ncc` and
+// views it on pass 1 as on pass 2, so `z` is neither renamed onto the caller's return buffer on
+// pass 1 nor released twice on exit.
+// @falsified-at: cc77301889
+// @ARMED: default; LOFT_STRICT_STORES=1; LOFT_POISON=1
+
+enum Node {
+  Leaf { v: integer },
+  Pair { items: vector<integer>, w: integer },
+  Branch { w: integer, kids: vector<Node> }
+}
+
+fn show_node(n: Node) -> text {
+  match n {
+    Leaf { v } => "L{v}",
+    Pair { items, w } => "P{items}{w}",
+    Branch { w, kids } => "B{w}({show_node(kids[0]!)})"
+  }
+}
+
+fn choose_enum(p: Node, k: integer, d: integer) -> Node {
+  if d <= 0 {
+    return Leaf { v: d };
+  }
+  if k == 0 {
+    return Branch { w: k, kids: [Leaf { v: k }] };
+  }
+  z = (step_enum_below(p, k, d - 1) ?? p);
+  z
+}
+
+fn step_enum_below(p: Node, k: integer, d: integer) -> Node? {
+  if d <= 0 {
+    return Leaf { v: d };
+  }
+  if k == 2 {
+    return null;
+  }
+  z = (inner_enum_below(p, k, d - 1) ?? p);
+  z
+}
+
+fn inner_enum_below(p: Node, k: integer, d: integer) -> Node? {
+  if d <= 0 {
+    return Branch { w: d, kids: [Leaf { v: d }] };
+  }
+  if k == 2 {
+    return null;
+  }
+  if k > 3 {
+    (step_enum_below(p, k, d - 1) ?? p)
+  } else {
+    Branch { w: k, kids: [(step_enum_below(p, k, d - 1) ?? Leaf { v: 40 })] }
+  }
+}
+
+struct Holder {
+  items: vector<integer>,
+  w: integer
+}
+
+fn choose_record(p: Holder, k: integer, d: integer) -> Holder {
+  if d <= 0 {
+    return Holder { items: [d], w: 0 };
+  }
+  z = (step_record_below(p, k, d - 1) ?? p);
+  z
+}
+
+fn step_record_below(p: Holder, k: integer, d: integer) -> Holder? {
+  if k == 2 {
+    return null;
+  }
+  if d <= 1 {
+    return Holder { items: [k, d], w: k + 10 };
+  }
+  (step_record_below(p, k, d - 1) ?? p)
+}
+
+#test
+fn test_enum_coalesce_with_callee_below_releases_each_store_once() {
+  out: vector<text> = [];
+  for k in 0..5 {
+    s = Pair { items: [k, 4], w: 6 };
+    r = choose_enum(s, k, 3);
+    t = Pair { items: [7, 8], w: 5 };
+    out += ["{show_node(s)}:{show_node(r)}:{show_node(t)}"];
+  }
+  assert(out[0] == "P[0,4]6:B0(L0):P[7,8]5", "k=0: {out[0]}");
+  assert(out[1] == "P[1,4]6:B1(L0):P[7,8]5", "k=1: {out[1]}");
+  assert(out[2] == "P[2,4]6:P[2,4]6:P[7,8]5", "k=2: {out[2]}");
+  assert(out[3] == "P[3,4]6:B3(L0):P[7,8]5", "k=3: {out[3]}");
+  assert(out[4] == "P[4,4]6:L0:P[7,8]5", "k=4: {out[4]}");
+}
+
+#test
+fn test_record_coalesce_with_callee_below_releases_each_store_once() {
+  a = Holder { items: [1, 2], w: 9 };
+  r1 = choose_record(a, 1, 3);
+  r2 = choose_record(a, 2, 3);
+  assert("{r1.items}:{r1.w}" == "[1,1]:11", "present arm: {r1}");
+  assert("{r2.items}:{r2.w}" == "[1,2]:9", "fallback arm: {r2}");
+}
