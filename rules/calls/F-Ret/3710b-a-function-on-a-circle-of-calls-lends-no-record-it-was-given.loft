@@ -1,0 +1,93 @@
+// Copyright (c) 2026 Jurjen Stellingwerff
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//
+// loft#3710, `@FR-F-Ret`, `@FR-O-Owner` — two functions that call each other, where one exit answers a part of
+// an argument, each answer a record of their own.  Lent, the class of an answer hung on which of the two was
+// asked first, and the compiled program copied the lent record and released nothing.
+//
+// Every answer by hand: the lists hold 50 and 60, a step round the circle that reaches `mk(u.n + 1, …)` adds
+// one, and each caller adds one to what it got, which the list does not see.
+//
+// Axes it MOVES: what is answered (an element, a field, the parameter, a name that holds an element, an
+// element that is not there, a record of several kinds), where (an early `return`, the last exit, an arm beside
+// a partner's answer), how many times round, which of the two is called.
+// Axes it HOLDS FIXED: one file; a circle of two; the two are called by name.
+//
+// Cross-backend; `main` runs every cell so the leak gate reads the file.
+//
+// CHANNEL: stores left at exit, on the compiled program; the store records name the leak on both.
+// ARMED: `LOFT_NO_CIRCLE_COPY=1` puts the fault back.
+// @catches: LOFT_NO_CIRCLE_COPY — the switch lends the record again, and the compiled program leaves the partner's answers behind.
+// WITNESS: the loop over `lead` in `main`.
+// HOLDS: every answer is the caller's own on both builds, so the asserts pass before and after.
+struct Set { n: integer, why: text }
+enum Shape { Dot { at: Set }, Line { a: integer, b: text } }
+struct Hold { s: Set, more: vector<Set> }
+
+fn mk(n: integer, why: text) -> Set { Set { n: n, why: why } }
+fn same(got: text, want: text) { assert(got == want, "got {got}, want {want}"); }
+
+// An element, before the last exit, which a partner answers; the caller stands above and below.
+fn up(k: integer, c: &vector<Set>) -> Set { u = el(k - 1, c); if u.why != "" { return u; } mk(u.n + 1, "") }
+fn el(k: integer, c: &vector<Set>) -> Set { if k <= 0 { return c[0]!; } if k == 9 { c += [mk(1, "")]; } up(k - 1, c) }
+
+// The same, entered from one side only: whose the answer is was settled by who was asked first.
+fn lead(k: integer, c: &vector<Set>) -> Set { u = trail(k - 1, c); if u.why != "" { return u; } mk(u.n + 1, "") }
+fn trail(k: integer, c: &vector<Set>) -> Set { if k <= 0 { return c[0]!; } if k == 9 { c += [mk(1, "")]; } lead(k - 1, c) }
+
+// The element as the last exit, and in an arm beside a partner's answer.
+fn early(k: integer, c: vector<Set>) -> Set { if k > 0 { return late(k - 1, c); } mk(7, "e") }
+fn late(k: integer, c: vector<Set>) -> Set { if k == 2 { return early(k - 1, c); } c[1]! }
+fn arm(k: integer, c: vector<Set>) -> Set { if k > 3 { c[0]! } else { arm2(k + 1, c) } }
+fn arm2(k: integer, c: vector<Set>) -> Set { if k == 2 { mk(2, "arm2") } else { arm(k + 1, c) } }
+
+// A field of a record, and the parameter itself.
+fn fld(k: integer, h: Hold) -> Set { if k > 0 { return whole(k - 1, h.s, h); } h.s }
+fn whole(k: integer, s: Set, h: Hold) -> Set { if k == 1 { return fld(k - 1, h); } s }
+
+// A record that may be absent.
+fn may(k: integer, c: vector<Set>) -> Set? { if k > 0 { return may2(k - 1, c); } c[5] }
+fn may2(k: integer, c: vector<Set>) -> Set? { if k == 3 { return null; } if k == 1 { return may(0, c); } c[0] }
+
+// A record of several kinds.
+fn sh(k: integer, v: vector<Shape>) -> Shape { if k > 0 { return sh2(k - 1, v); } v[0]! }
+fn sh2(k: integer, v: vector<Shape>) -> Shape { if k == 1 { return sh(0, v); } v[1]! }
+fn shown(s: Shape) -> text { match s { Dot { at } => "dot {at.n}{at.why}", Line { a, b } => "line {a}{b}" } }
+
+// Through a name that holds the element.
+fn nam(k: integer, c: vector<Set>) -> Set { x = c[1]!; if k > 0 { return nam2(k - 1, c); } x }
+fn nam2(k: integer, c: vector<Set>) -> Set { if k == 0 { x = c[0]!; return x; } nam(k - 1, c) }
+
+fn elements() {
+  c = [mk(50, ""), mk(60, "b")];
+  for i in 0..6 { s = up(i, c); s.n += 1; same("{s.n}", "{52 + i / 2}"); same("{c[0]!.n}", "50"); }
+  for i in 0..4 { s = el(i, c); s.n += 1; same("{s.n}", "{51 + (i + 1) / 2}"); same("{c[0]!.n}", "50"); }
+  for i in 0..4 { s = early(i, c); s.n += 1; same("{s.n}{s.why}", if i == 0 { "8e" } else { "61b" }); same("{c[1]!.n}", "60"); }
+  for i in 0..6 { s = arm(i, c); s.n += 1; same("{s.n}{s.why}", if i == 1 { "3arm2" } else { "51" }); same("{c[0]!.n}", "50"); }
+  for i in 0..3 { s = nam(i, c); s.n += 1; same("{s.n}{s.why}", if i == 1 { "51" } else { "61b" }); same("{c[1]!.n}", "60"); }
+}
+
+fn fields() {
+  h = Hold { s: mk(5, "f"), more: [] };
+  for i in 0..4 { s = fld(i, h); s.n += 1; same("{s.n}{s.why}", "6f"); same("{h.s.n}", "5"); }
+}
+
+fn absent() {
+  c = [mk(50, "")];
+  same("{may(0, c) == null} {may(1, c) == null} {may(2, c) == null} {may(4, c) == null}", "true false true true");
+  m = may(1, c)!;
+  m.n += 1;
+  same("{m.n} {c[0]!.n}", "51 50");
+}
+
+fn kinds() {
+  v = [Dot { at: mk(1, "d") }, Line { a: 2, b: "l" }];
+  for i in 0..3 { s = sh(i, v); same(shown(s), if i == 1 { "line 2l" } else { "dot 1d" }); }
+}
+
+// `lead` is called from here: only then did the fault show in a run.
+fn main() {
+  c = [mk(50, ""), mk(60, "b")];
+  for i in 0..6 { s = lead(i, c); s.n += 1; same("{s.n}", "{52 + i / 2}"); same("{c[0]!.n}", "50"); }
+  for _ in 0..2 { elements(); fields(); absent(); kinds(); }
+}
